@@ -35,9 +35,7 @@ jobs:
         # The same layout as a developer machine; verify_foundation.py expects .venv
         run: |
           python -m venv .venv
-          .venv\Scripts\python.exe -m pip install --upgrade pip
-          .venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
-          .venv\Scripts\python.exe -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.17.6 mypy==2.4.1 bandit==1.9.4 pip-audit==2.10.1
+          .venv\Scripts\python.exe -m pip install --require-hashes -r requirements-dev.txt
 
       - name: Ruff
         run: .venv\Scripts\ruff.exe check .
@@ -55,4 +53,4 @@ jobs:
         run: .venv\Scripts\python.exe scripts/verify_foundation.py
 
       - name: Known vulnerabilities in dependencies
-        run: .venv\Scripts\pip-audit.exe -r requirements.txt --require-hashes
+        run: .venv\Scripts\pip-audit.exe -r requirements-dev.txt --require-hashes

@@ -25,6 +25,7 @@ EXPECTED_DIRS: Final[tuple[str, ...]] = (
 EXPECTED_FILES: Final[tuple[str, ...]] = (
     "pyproject.toml",
     "requirements.txt",
+    "requirements-dev.txt",
     "uniload.py",
     "uniload_core/__init__.py",
     "uniload_core/config.py",

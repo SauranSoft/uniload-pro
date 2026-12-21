@@ -33,6 +33,7 @@
 | `brand/` | Фирменный стиль: логотипы и шрифт Manrope (SIL OFL 1.1, `brand/fonts/OFL-Manrope.txt`); в программу не входит |
 | `installer/` | Установщик Inno Setup: `UniLoadPro.iss`, казахские сообщения `Kazakh.isl` |
 | `requirements.txt` | Lock-файл: точные версии зависимостей с SHA-256 |
+| `requirements-dev.txt` | Lock-файл инструментов разработки и сборки (включает `requirements.txt`) |
 
 ## Окружение разработчика
 
@@ -40,9 +41,11 @@
 
 ```powershell
 py -3.15 -m venv .venv
-.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
-.venv\Scripts\python.exe -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.17.6 mypy==2.4.1 bandit==1.9.4 pip-audit==2.10.1 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-dev.txt
 ```
+
+`requirements-dev.txt` включает `requirements.txt` и добавляет инструменты разработки и сборки
+(pytest, ruff, mypy, bandit, pip-audit, PyInstaller) — тоже с точными версиями и SHA-256.
 
 ## Проверки перед выпуском
 
@@ -99,6 +102,11 @@ ZIP-архив больше не собирается по умолчанию: �
 
 1. Обновить пакеты в `.venv` и прогнать все проверки.
 2. Перегенерировать `requirements.txt` (имя==версия + хеши всех Windows-файлов и sdist с PyPI).
+   Обычно это делает Dependabot: раз в неделю он открывает запросы на слияние в `develop`
+   и сам обновляет хеши в `requirements.txt` и `requirements-dev.txt`. Инструменты разработки
+   пересобираются так: `uv pip compile` с `-c requirements.txt --generate-hashes
+   --python-version 3.15 --python-platform windows`, затем общие с `requirements.txt` пакеты
+   удаляются из результата (они подключаются строкой `-r requirements.txt`).
 3. Если yt-dlp обновился, убедиться, что проходит `tests/test_hardening.py::test_guard_installs_on_bundled_ytdlp`.
    Без этого сетевая защита медиа-движка не включится, и загрузка медиа будет остановлена.
 4. FFmpeg закреплён в `uniload_core/config.py` (`FFMPEG_PINS_BY_ARCH`): URL месячной сборки
