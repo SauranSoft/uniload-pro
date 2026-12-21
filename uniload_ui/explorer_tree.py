@@ -6,13 +6,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from PySide6.QtCore import QPoint, Qt, QUrl, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem, QWidget
 
 from uniload_core.i18n import tr
 from uniload_core.models import DownloadTask, MediaCategory, TaskStatus
 from uniload_core.storage import AppPaths, get_category_root_dir
+from uniload_ui.icons import icon
+from uniload_ui.theme import scaled, theme_notifier
 
 _ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
     {
@@ -47,6 +49,17 @@ class TreeFilterKey(StrEnum):
     VIDEO = "video"
     AUDIO = "audio"
     FILES = "files"
+
+
+_NODE_ICONS: dict[str, str] = {
+    "all": "inbox",
+    "active": "bolt",
+    "completed": "check_circle",
+    "errors": "alert",
+    "video": "film",
+    "audio": "headphones",
+    "files": "package",
+}
 
 
 def _node_label(key: TreeFilterKey) -> str:
@@ -102,13 +115,17 @@ class ExplorerTree(QTreeWidget):
         self.setAnimated(True)
         self.setUniformRowHeights(True)
         self.setRootIsDecorated(True)
-        self.setMinimumWidth(230)
-        self.setMaximumWidth(340)
+        # The splitter lets people widen it; a small minimum leaves room for the table
+        self.setMinimumWidth(scaled(170))
+        self.setMaximumWidth(scaled(340))
         self.setAccessibleName(tr("tree.accessible"))
         self.setAccessibleDescription(tr("tree.description"))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
+        self.setIconSize(QSize(scaled(16), scaled(16)))
         self._populate_tree()
+        self._apply_icons()
+        theme_notifier().changed.connect(self._apply_icons)
         self.currentItemChanged.connect(self._on_current_item_changed)
         self.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.customContextMenuRequested.connect(self._on_context_menu)
@@ -146,6 +163,11 @@ class ExplorerTree(QTreeWidget):
             self._nodes[key] = item
 
         self.setCurrentItem(self._nodes[TreeFilterKey.ALL])
+
+    def _apply_icons(self) -> None:
+        """Give every filter node its icon in the current theme's colours."""
+        for key, node in self._nodes.items():
+            node.setIcon(0, icon(_NODE_ICONS.get(key.name.lower(), "inbox")))
 
     def set_paths(self, paths: AppPaths) -> None:
         """Follow new download folders after the user changes them in the settings."""
@@ -239,7 +261,7 @@ class ExplorerTree(QTreeWidget):
 
         target_folder: Path = folder
         menu = QMenu(self)
-        action_open = menu.addAction(tr("tree.open_folder"))
+        action_open = menu.addAction(icon("folder"), tr("tree.open_folder"))
         if action_open is not None:
             action_open.triggered.connect(lambda: self._open_and_emit(target_folder))
         viewport = self.viewport()

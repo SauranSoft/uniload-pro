@@ -22,6 +22,20 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.tools.components": "Компоненты…",
     "menu.help.contents": "Справка\tF1",
     "menu.help.check_updates": "Проверить обновления программы…",
+    "menu.file.focus_url": "Перейти к строке ссылки\tCtrl+L",
+    "menu.download": "&Загрузка",
+    "menu.download.pause": "Приостановить",
+    "menu.download.resume": "Продолжить",
+    "menu.download.cancel": "Отменить загрузку…",
+    "menu.download.restart": "Начать заново…",
+    "menu.download.reveal": "Показать в Проводнике\tCtrl+Shift+O",
+    "menu.download.copy_sha": "Скопировать SHA-256",
+    "menu.download.copy_url": "Скопировать ссылку",
+    "menu.download.clear": "Очистить историю…",
+    "menu.view": "&Вид",
+    "menu.view.details": "Панель сведений\tCtrl+I",
+    "menu.view.refresh": "Обновить список\tF5",
+    "menu.tools.lan": "Разрешить загрузку из локальной сети",
     # Settings window
     "settings.title": "Настройки",
     "settings.sections.accessible": "Разделы настроек",
@@ -118,15 +132,12 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "Что нового в версии {version}",
     "about.whats_new_accessible": "Список изменений в этой версии",
     "about.whats_new_body": (
-        "• Установщик на казахском, русском и английском языках. Устанавливает программу "
-        "для текущего пользователя без прав администратора, создаёт ярлык в меню «Пуск» и, "
-        "по желанию, на рабочем столе. Удаляется через «Параметры Windows → Приложения»; "
-        "скачанные файлы, история и настройки при этом остаются.\n• Язык, выбранный в "
-        "установщике, становится языком программы при первом запуске.\n• Обновление "
-        "программы: «Справка → Проверить обновления программы…». Новая версия "
-        "устанавливается, только если её подпись Саурансофт и контрольная сумма "
-        "установщика верны.\n• Новый значок программы.\n• В справке новый раздел "
-        "«Установка и обновление»."
+        "• Тёмная тема стала контрастнее: текст на кнопках, статусы и проценты читаются "
+        "легче.\n• Программа учитывает размер текста Windows («Специальные возможности → "
+        "Размер текста»).\n• Вместо цветных эмодзи — единые значки, которые меняются "
+        "вместе с темой.\n• «Отменить» и «Начать заново» спрашивают подтверждение, если "
+        "скачано 50 МБ или больше.\n• Новые меню «Загрузка» и «Вид»: все команды окна "
+        "доступны из строки меню, с сочетаниями клавиш."
     ),
     "about.third_party_heading": "Сторонние компоненты",
     "about.third_party_body": (
@@ -267,28 +278,28 @@ MESSAGES: Final[dict[str, str]] = {
     "core.app_update.windows_only": "Обновление устанавливается только в Windows.",
     "core.app_update.start_failed": "Не удалось запустить установщик: {error}",
     # Main window
-    "main.url.placeholder": "🔗 Вставьте ссылку на файл, видео или музыку и нажмите Enter...",
+    "main.url.placeholder": "Вставьте ссылку на файл, видео или музыку и нажмите Enter...",
     "main.url.accessible": "Быстрый ввод ссылки для загрузки",
     "main.url.description": (
         "Вставьте ссылку и нажмите Enter, чтобы проверить её и выбрать качество."
     ),
-    "main.add": "🔍 Проверить и скачать",
+    "main.add": "Проверить и скачать",
     "main.add.accessible": "Проверить ссылку и начать загрузку",
     "main.add.tooltip": "Открыть окно проверки ссылки (Ctrl+N)",
-    "main.import": "📂 Импорт (.txt)",
+    "main.import": "Импорт (.txt)",
     "main.import.accessible": "Импортировать список ссылок из текстового файла",
     "main.import.tooltip": "Импорт списка ссылок (Ctrl+O)",
-    "main.pause": "⏸️ Пауза",
-    "main.resume": "▶️ Продолжить",
+    "main.pause": "Пауза",
+    "main.resume": "Продолжить",
     "main.pause.accessible": "Приостановить или продолжить активную загрузку",
     "main.pause.tooltip": "Пауза / Продолжить (Пробел в таблице)",
-    "main.cancel": "🛑 Отменить",
+    "main.cancel": "Отменить",
     "main.cancel.accessible": "Отменить текущую загрузку и удалить временные файлы",
-    "main.restart": "🔄 Сначала",
+    "main.restart": "Начать заново",
     "main.restart.accessible": "Перезапустить текущую загрузку с начала",
-    "main.clear": "🧹 Очистить",
+    "main.clear": "Очистить",
     "main.clear.accessible": "Очистить завершённые и ошибочные записи из истории",
-    "main.lan": "🏠 Локальная сеть",
+    "main.lan": "Локальная сеть",
     "main.lan.accessible": "Разрешить загрузку из локальной сети",
     "main.lan.tooltip": (
         "Разрешить ссылки на адреса домашней сети (NAS, роутер, 192.168.x.x, "
@@ -296,7 +307,7 @@ MESSAGES: Final[dict[str, str]] = {
         "заставить программу\nобратиться к устройствам внутри вашей сети."
     ),
     "main.status.ready": "Готово к работе",
-    "main.status.disk_free": "💾 Свободно: {free}  |  ",
+    "main.status.disk_free": "Свободно: {free}  |  ",
     "main.wait_or_cancel": "Дождитесь завершения или отмените текущую загрузку.",
     "main.busy_title": "Загрузка активна",
     "main.busy_text": "Сначала дождитесь завершения или остановите текущую загрузку.",
@@ -307,8 +318,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.import.empty_title": "Пустой список",
     "main.import.empty_text": "В выбранном файле не найдено ссылок.",
     "main.batch.starting": "Пакетная загрузка, ссылок: {count}...",
-    "main.paused_snapshot": "⏸️ Загрузка приостановлена",
-    "main.resuming_snapshot": "▶️ Возобновление загрузки...",
+    "main.paused_snapshot": "Загрузка приостановлена",
+    "main.resuming_snapshot": "Возобновление загрузки...",
     "main.paused": "Загрузка на паузе",
     "main.resumed": "Загрузка возобновлена",
     "main.cancelling": "Остановка и очистка временных файлов...",
@@ -319,8 +330,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.unknown": "неизвестно",
     "main.batch.cancelled": "Пакетная загрузка отменена",
     "main.batch.report": (
-        "Всего ссылок: {total}\n✅ Скачано: {success}\n📂 Пропущено: {skipped}\n❌ Ошибок: "
-        "{failed}"
+        "Всего ссылок: {total}\nСкачано: {success}\nПропущено: {skipped}\nОшибок: {failed}"
     ),
     "main.batch.with_errors": "Пакет завершён с замечаниями",
     "main.batch.done": "Пакетная загрузка завершена",
@@ -360,6 +370,22 @@ MESSAGES: Final[dict[str, str]] = {
     "main.already_running": (
         "UniLoad Pro уже запущен. Переключитесь на открытое окно программы."
     ),
+    "main.status.tools": "FFmpeg: {ffmpeg} · Deno: {deno} ({arch})",
+    "main.status.tool_ready": "есть",
+    "main.status.tool_missing": "нет",
+    "main.status.tool_on_demand": "скачается при первой загрузке медиа",
+    "main.cancel_confirm_title": "Отменить загрузку?",
+    "main.cancel_confirm_text": (
+        "Уже скачано {size}. После отмены скачанная часть будет удалена, и продолжить "
+        "загрузку будет нельзя."
+    ),
+    "main.cancel_confirm_yes": "Отменить и удалить",
+    "main.restart_confirm_title": "Начать загрузку заново?",
+    "main.restart_confirm_text": (
+        "Уже скачано {size}. Скачанная часть будет удалена, и загрузка начнётся с нуля."
+    ),
+    "main.restart_confirm_yes": "Начать заново",
+    "main.confirm_keep": "Продолжить загрузку",
     # Units
     "unit.speed.mb": "{value} МБ/с",
     "unit.speed.kb": "{value} КБ/с",
@@ -370,23 +396,23 @@ MESSAGES: Final[dict[str, str]] = {
     "unit.mb": "{value} МБ",
     "unit.gb": "{value} ГБ",
     # Task statuses
-    "status.pending": "⏳ Ожидание",
-    "status.inspecting": "🔍 Проверка",
-    "status.downloading": "⬇️ Загрузка",
-    "status.paused": "⏸️ Пауза",
-    "status.assembling": "⚙️ Сборка",
-    "status.completed": "✅ Готово",
-    "status.skipped": "📂 Пропущено",
-    "status.cancelled": "🛑 Отменено",
-    "status.failed": "❌ Ошибка",
+    "status.pending": "Ожидание",
+    "status.inspecting": "Проверка",
+    "status.downloading": "Загрузка",
+    "status.paused": "Пауза",
+    "status.assembling": "Сборка",
+    "status.completed": "Готово",
+    "status.skipped": "Пропущено",
+    "status.cancelled": "Отменено",
+    "status.failed": "Ошибка",
     # Navigation tree
-    "tree.all": "📥 Все загрузки",
-    "tree.active": "⚡ Активные",
-    "tree.completed": "✅ Завершённые",
-    "tree.errors": "⚠️ С ошибками",
-    "tree.video": "🎬 Видео",
-    "tree.audio": "🎧 Музыка",
-    "tree.files": "📦 Файлы и архивы",
+    "tree.all": "Все загрузки",
+    "tree.active": "Активные",
+    "tree.completed": "Завершённые",
+    "tree.errors": "С ошибками",
+    "tree.video": "Видео",
+    "tree.audio": "Музыка",
+    "tree.files": "Файлы и архивы",
     "tree.accessible": "Навигация по категориям и папкам загрузки",
     "tree.description": (
         "Выберите категорию загрузок или папку сохранения. Двойной щелчок по папке "
@@ -395,7 +421,7 @@ MESSAGES: Final[dict[str, str]] = {
     "tree.overview": "Обзор",
     "tree.folders": "Папки загрузки",
     "tree.folder_tooltip": "Папка сохранения: {path}",
-    "tree.open_folder": "📁 Открыть папку в Проводнике",
+    "tree.open_folder": "Открыть папку в Проводнике",
     # Background workers
     "worker.inspect_failed": "Ошибка проверки ссылки: {error}",
     "worker.download_failed": "Сбой загрузки: {error}",
@@ -415,80 +441,80 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} пот.)",
     "table.paused": "Пауза",
     "table.assembling": "Сборка / SHA-256",
-    "table.menu.open": "▶️ Открыть файл",
-    "table.menu.reveal": "📁 Показать в Проводнике",
-    "table.menu.retry": "🔄 Скачать заново",
-    "table.menu.copy_sha": "🔐 Скопировать SHA-256",
-    "table.menu.copy_url": "🔗 Скопировать ссылку",
-    "table.menu.delete": "🗑️ Удалить из списка",
+    "table.menu.open": "Открыть файл",
+    "table.menu.reveal": "Показать в Проводнике",
+    "table.menu.retry": "Скачать заново",
+    "table.menu.copy_sha": "Скопировать SHA-256",
+    "table.menu.copy_url": "Скопировать ссылку",
+    "table.menu.delete": "Удалить из списка",
     # Details panel
     "details.progress.accessible": "Прогресс текущей или выбранной загрузки",
-    "details.ready_paste": "✨ Система готова — вставьте ссылку выше для загрузки",
-    "details.more": "ℹ️ Подробнее",
-    "details.less": "🔽 Скрыть детали",
+    "details.ready_paste": "Система готова — вставьте ссылку выше для загрузки",
+    "details.more": "Подробнее",
+    "details.less": "Скрыть детали",
     "details.toggle.accessible": "Показать или скрыть подробные сведения о загрузке",
     "details.engine": "Движок и статус:",
     "details.size_source": "Размер и источник:",
     "details.path": "Путь на диске:",
-    "details.open_folder": "📁 Открыть папку",
-    "details.copy_sha": "🔐 Копировать SHA-256",
+    "details.open_folder": "Открыть папку",
+    "details.copy_sha": "Копировать SHA-256",
     "details.url_event": "Ссылка / Событие:",
-    "details.ready_select": "✨ Система готова — выберите задачу или вставьте ссылку",
-    "details.engine.turbo": "🚀 Турбо (curl_cffi)",
-    "details.engine.media": "🎬 Медиа (yt-dlp)",
+    "details.ready_select": "Система готова — выберите задачу или вставьте ссылку",
+    "details.engine.turbo": "Турбо (curl_cffi)",
+    "details.engine.media": "Медиа (yt-dlp)",
     "details.path_pending": "В процессе / не задан",
     "details.sha_later": "Будет вычислен после завершения",
     "details.threads": " | {threads} пот.",
-    "details.verifying": "⚙️ Проверка целостности...",
+    "details.verifying": "Проверка целостности...",
     "details.preparing": "Подготовка файла...",
     "details.sha_computing": "Вычисляется после завершения",
     # New download window
     "add.quality.best": "Максимальное",
     "add.window_title": "Новая загрузка — UniLoad Pro",
-    "add.title": "➕ Новая загрузка",
+    "add.title": "Новая загрузка",
     "add.subtitle": (
         "Вставьте ссылку на файл или видео. Программа проверит сервер, определит папку "
         "сохранения и покажет доступные варианты качества."
     ),
-    "add.url_label": "🔗 Ссылка для загрузки:",
+    "add.url_label": "Ссылка для загрузки:",
     "add.url_accessible": "Ссылка для загрузки",
-    "add.inspect": "🔍 Проверить",
+    "add.inspect": "Проверить",
     "add.inspect_accessible": "Проверить ссылку на сервере",
-    "add.badge_ready": "⚡ Готово к проверке",
+    "add.badge_ready": "Готово к проверке",
     "add.press_inspect": "Нажмите «Проверить» или Enter, чтобы проверить сервер.",
     "add.name": "Имя: {name}",
     "add.size": "Размер: {size}",
     "add.folder": "Папка: {folder}",
     "add.mode_pending": "Режим: определится после проверки",
     "add.type": "Тип загрузки:",
-    "add.video": "🎬 Видео",
-    "add.audio": "🎧 Аудио",
+    "add.video": "Видео",
+    "add.audio": "Аудио",
     "add.quality": "Качество с сервера:",
     "add.quality_accessible": "Выбор качества видео или аудио",
-    "add.start": "🚀 Начать загрузку",
+    "add.start": "Начать загрузку",
     "add.enter_url": "Введите ссылку для проверки.",
-    "add.badge_inspecting": "🔍 Проверка",
+    "add.badge_inspecting": "Проверка",
     "add.contacting": "Связь с сервером и анализ форматов...",
     "add.playlist": "{name} (плейлист: {count})",
-    "add.badge_media": "🎬 Медиа-движок",
+    "add.badge_media": "Медиа-движок",
     "add.media_recognized": "Медиаресурс распознан. Выберите формат и качество.",
     "add.size_depends": "зависит от качества",
     "add.media_engine_note": (
         "Движок: yt-dlp + FFmpeg (проверка TLS включена, файлы раскладываются по папкам "
         "«Видео» и «Музыка»)."
     ),
-    "add.badge_single": "🛡️ 1 поток",
+    "add.badge_single": "1 поток",
     "add.mode_single": (
         "Безопасный однопоточный режим (небольшой файл, ограничение сайта или сервер без "
         "поддержки Range)."
     ),
-    "add.badge_turbo": "🚀 Турбо, потоков: {threads}",
+    "add.badge_turbo": "Турбо, потоков: {threads}",
     "add.mode_turbo": "Турбо-режим, потоков: {threads}, с адаптивной защитой от блокировок.",
     "add.server_hash": " | Хеш сервера: {algo}",
     "add.auto_sha": " | Автоподсчёт SHA-256",
     "add.file_ready": "Файл проверен и готов к безопасной загрузке.",
-    "add.badge_failed": "❌ Ошибка проверки",
-    "add.best_auto": "⭐ Максимальное (автовыбор)",
+    "add.badge_failed": "Ошибка проверки",
+    "add.best_auto": "Максимальное (автовыбор)",
     # Components window
     "components.title": "Компоненты",
     "components.intro": (

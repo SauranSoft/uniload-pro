@@ -162,10 +162,10 @@ def test_applying_a_theme_repaints_and_notifies(qapp: QApplication) -> None:
     apply_app_theme(qapp, THEME_LIGHT)
     assert active_palette() is LIGHT
     assert LIGHT.window in qapp.styleSheet()
-    assert status_accent_color(TaskStatus.FAILED) == LIGHT.crimson
+    assert status_accent_color(TaskStatus.FAILED) == LIGHT.status_error
     apply_app_theme(qapp, THEME_DARK)
     assert active_palette() is DARK
-    assert status_accent_color(TaskStatus.FAILED) == DARK.crimson
+    assert status_accent_color(TaskStatus.FAILED) == DARK.status_error
     assert len(events) >= 2
 
 

@@ -1,6 +1,6 @@
 [project]
 name = "uniload-pro"
-version = "15.0.0"
+version = "15.0.1"
 description = "UniLoad Pro hybrid multi-threaded file and media downloader"
 requires-python = ">=3.15,<3.16"
 # Exact, hash-verified versions for builds live in requirements.txt (the lock file).
@@ -15,8 +15,8 @@ dependencies = [
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "ruff==0.17.6",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "bandit==1.9.4",
     "pip-audit==2.10.1",
 ]

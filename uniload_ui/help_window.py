@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from uniload_core.i18n import FALLBACK_LANGUAGE, active_language, tr
 from uniload_ui import messages
-from uniload_ui.theme import apply_windows_frame
+from uniload_ui.theme import apply_windows_frame, scaled
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +202,7 @@ class HelpWindow(QDialog):
         self.topic_list = QListWidget()
         self.topic_list.setObjectName("SettingsSections")
         self.topic_list.setAccessibleName(tr("help.topics.accessible"))
-        self.topic_list.setFixedWidth(250)
+        self.topic_list.setFixedWidth(scaled(250))
         self.topic_list.setWordWrap(True)
         self.topic_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.topic_list.currentItemChanged.connect(self._on_topic_changed)

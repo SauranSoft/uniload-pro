@@ -206,6 +206,6 @@ def test_menu_mnemonics_are_unique() -> None:
         catalog = i18n.catalog(language)
         letters = [
             re.search(r"&(\w)", catalog[key]).group(1).casefold()  # type: ignore[union-attr]
-            for key in ("menu.file", "menu.tools", "menu.help")
+            for key in ("menu.file", "menu.download", "menu.view", "menu.tools", "menu.help")
         ]
-        assert len(set(letters)) == 3, (language, letters)
+        assert len(set(letters)) == 5, (language, letters)

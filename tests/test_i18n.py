@@ -80,7 +80,7 @@ def test_every_language_formats_every_key() -> None:
         "minutes": 2, "seconds": 3, "actual": 1, "expected": 2, "algo": "md5",
         "threads": 4, "size": 1, "total": 2, "downloaded": 1, "free": "1 MB",
         "success": 1, "skipped": 0, "failed": 0, "source": "s", "value": "1.0",
-        "folder": "f",
+        "folder": "f", "ffmpeg": "yes", "deno": "yes",
     }  # fmt: skip
     for code in i18n.supported_languages():
         i18n.set_language(code)
@@ -216,9 +216,18 @@ def test_units_follow_the_language() -> None:
 
 def test_status_labels_follow_the_language() -> None:
     i18n.set_language("en")
-    assert status_display_label(TaskStatus.COMPLETED) == "✅ Done"
+    assert status_display_label(TaskStatus.COMPLETED) == "Done"
     i18n.set_language("kk")
-    assert status_display_label(TaskStatus.PAUSED) == "⏸️ Үзіліс"
+    assert status_display_label(TaskStatus.PAUSED) == "Үзіліс"
+
+
+def test_interface_text_has_no_emoji() -> None:
+    # Icons come from uniload_ui/icons.py: emoji were read aloud by screen readers
+    # and could not follow the theme (Apple HIG audit, 15.0.1)
+    emoji = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u23E9-\u23FF\uFE0F]")
+    for code in i18n.supported_languages():
+        for key, text in i18n.catalog(code).items():
+            assert not emoji.search(text), (code, key, text)
 
 
 def test_quality_presets_keep_the_tokens_the_core_parses() -> None:

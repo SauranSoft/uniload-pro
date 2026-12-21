@@ -29,8 +29,9 @@ from uniload_core.manager import DownloadManager
 from uniload_core.models import EngineKind, MediaCategory, MediaFormat, ProbeResult
 from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui.help_window import TOPIC_ADD, install_help_key
+from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.messages import force_plain_text_labels
-from uniload_ui.theme import apply_windows_frame, create_mono_font
+from uniload_ui.theme import active_palette, apply_windows_frame, create_mono_font
 from uniload_ui.workers import DownloadRequest, InspectWorker, format_bytes, play_ui_sound
 
 logger = logging.getLogger(__name__)
@@ -66,17 +67,10 @@ _FALLBACK_AUDIO_QUALITIES: Final[tuple[str, ...]] = (
 )
 
 
-_CATEGORY_ICONS: Final[dict[MediaCategory, str]] = {
-    MediaCategory.VIDEO: "🎬",
-    MediaCategory.AUDIO: "🎧",
-    MediaCategory.FILE: "📦",
-}
-
-
 def _category_destination_label(paths: AppPaths, category: MediaCategory, site_key: str) -> str:
     """Describe where a download will be saved, following the user's folder settings."""
     root = get_category_root_dir(paths, category)
-    return f"{_CATEGORY_ICONS[category]} {root / site_key}"
+    return str(root / site_key)
 
 
 def expected_turbo_threads(config: CoreConfig, probe: ProbeResult) -> int:
@@ -288,6 +282,12 @@ class AddDownloadDialog(QDialog):
         self.btn_start.clicked.connect(self._accept_download)
         footer.addWidget(self.btn_start)
         root.addLayout(footer)
+
+        text_color = active_palette().text_primary
+        self.btn_inspect.setIcon(icon("search", text_color))
+        self.btn_start.setIcon(on_accent_icon("download"))
+        self.radio_video.setIcon(icon("film", text_color))
+        self.radio_audio.setIcon(icon("headphones", text_color))
 
         # Explicit logical keyboard navigation order for NVDA
         self.setTabOrder(self.url_input, self.btn_inspect)

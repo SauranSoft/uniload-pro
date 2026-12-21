@@ -51,7 +51,7 @@ from uniload_core.settings import (
 from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui import messages
 from uniload_ui.help_window import SETTINGS_TOPICS, install_help_key
-from uniload_ui.theme import apply_windows_frame
+from uniload_ui.theme import apply_windows_frame, scaled
 
 _FOLDER_TEXT_KEYS: dict[MediaCategory, str] = {
     MediaCategory.VIDEO: "video",
@@ -193,7 +193,7 @@ class SettingsDialog(QDialog):
         self.section_list = QListWidget()
         self.section_list.setObjectName("SettingsSections")
         self.section_list.setAccessibleName(tr("settings.sections.accessible"))
-        self.section_list.setFixedWidth(170)
+        self.section_list.setFixedWidth(scaled(170))
         body.addWidget(self.section_list)
 
         self.pages = QStackedWidget()
