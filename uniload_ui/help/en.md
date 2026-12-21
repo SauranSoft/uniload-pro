@@ -305,8 +305,6 @@ No information about you or your computer is collected or sent.
 
 **Installation.** Run `UniLoadPro_v…_Setup_win_amd64.exe` and choose a language: both the installer and the program will use it. The program is installed for you only, without administrator rights, into `%LOCALAPPDATA%\Programs\UniLoad Pro`. The installer creates a Start menu shortcut and, if you like, a desktop shortcut.
 
-You do not have to install the program: the portable ZIP archive contains the same program. Extract it into any folder and run `UniLoadPro.exe`.
-
 **Updates.** If the Help menu has Check for program updates…, you can install a new version straight from the program. Before it starts the installer, the program:
 
 1. verifies the Sauransoft digital signature on the update description;

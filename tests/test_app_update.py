@@ -322,3 +322,16 @@ def test_about_box_shows_the_icon() -> None:
 
     dialog = AboutDialog()
     assert not dialog.logo.pixmap().isNull()
+
+
+def test_release_build_has_no_zip_by_default() -> None:
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "build_exe", PROJECT_ROOT / "scripts" / "build_exe.py"
+    )
+    assert spec is not None and spec.loader is not None
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    assert build.parse_args([]).zip is False
+    assert build.parse_args(["--zip"]).zip is True

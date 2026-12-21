@@ -61,6 +61,10 @@ py -3.15 -m venv .venv
 .venv\Scripts\python.exe scripts\build_exe.py --mode onedir --installer
 ```
 
+ZIP-архив больше не собирается по умолчанию: пользователям выдаётся установщик, а ZIP-копия
+не обновляется встроенной проверкой обновлений (новый установщик поставил бы вторую копию).
+Для внутренних нужд его можно собрать флагом `--zip`.
+
 `--installer` дополнительно собирает `UniLoadPro_v<версия>_Setup_win_amd64.exe` (нужен Inno Setup 6:
 `winget install JRSoftware.InnoSetup`). Установщик ставит программу для текущего пользователя
 без прав администратора в `%LOCALAPPDATA%\Programs\UniLoad Pro`, на казахском, русском или
@@ -78,18 +82,18 @@ py -3.15 -m venv .venv
    ```powershell
    .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.0.1_Setup_win_amd64.exe --version 15.0.1 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.0.1/UniLoadPro_v15.0.1_Setup_win_amd64.exe --notes notes.json --out site\uniload
    ```
-3. Создать выпуск `vX.Y.Z` в GitHub Releases и приложить установщик, ZIP, `SHA256SUMS.txt`,
+3. Создать выпуск `vX.Y.Z` в GitHub Releases и приложить установщик, `SHA256SUMS.txt`,
    `manifest.json` и `manifest.json.sig`. Программа берёт описание по адресу `UPDATE_SITE_BASE`
    (`uniload_core/config.py`) = `…/releases/latest/download`, то есть из последнего выпуска;
    поэтому `--url` установщика указывает на `…/releases/download/vX.Y.Z/<файл>`.
 
 Скрипт откажется собирать, если установленные пакеты расходятся с `requirements.txt`.
-Результат лежит в `release/`: ZIP-архив, `SHA256SUMS.txt` и `BUILD_INFO.txt` (точный
+Результат лежит в `release/`: установщик (с `--installer`), `SHA256SUMS.txt` и `BUILD_INFO.txt` (точный
 состав: версии Python и пакетов, версия и хеш встроенного Deno, закреплённая версия FFmpeg).
 
 Подпись кода пока не выполняется. Для коммерческого распространения нужен сертификат
-подписи кода (OV/EV или Azure Trusted Signing). Подписывать `UniLoadPro.exe` нужно до
-упаковки в ZIP, иначе SmartScreen будет предупреждать пользователей.
+подписи кода (OV/EV или Azure Trusted Signing). Подписывать нужно и `UniLoadPro.exe`, и
+установщик, иначе SmartScreen будет предупреждать пользователей.
 
 ## Обновление зависимостей
 
@@ -109,7 +113,7 @@ py -3.15 -m venv .venv
 - Qt и PySide6 не изменяются и остаются отдельными DLL/модулями (режим сборки `onedir`).
   Пользователь должен иметь возможность заменить их своей версией. Не переходите на `onefile`
   для выпусков и не объединяйте Qt со своим кодом.
-- Папка `licenses/` (уведомление и тексты LGPL-3.0/GPL-3.0) кладётся рядом с EXE и в ZIP;
+- Папка `licenses/` (уведомление и тексты LGPL-3.0/GPL-3.0) кладётся рядом с EXE;
   сборка без неё не запускается.
 - Лицензионное соглашение (EULA) и подписка не должны запрещать замену библиотек Qt
   и обратную разработку в объёме, нужном для отладки таких замен (п. 4 LGPL-3.0).
