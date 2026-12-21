@@ -31,26 +31,28 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Install locked dependencies
+      - name: Install locked dependencies into .venv
+        # The same layout as a developer machine; verify_foundation.py expects .venv
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install --require-hashes -r requirements.txt
-          python -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.17.6 mypy==2.4.1 bandit==1.9.4 pip-audit==2.10.1
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
+          .venv\Scripts\python.exe -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.17.6 mypy==2.4.1 bandit==1.9.4 pip-audit==2.10.1
 
       - name: Ruff
-        run: ruff check .
+        run: .venv\Scripts\ruff.exe check .
 
       - name: Mypy
-        run: mypy uniload.py uniload_core uniload_ui scripts
+        run: .venv\Scripts\mypy.exe uniload.py uniload_core uniload_ui scripts
 
       - name: Bandit
-        run: bandit -q -r uniload_core uniload_ui uniload.py scripts -ll
+        run: .venv\Scripts\bandit.exe -q -r uniload_core uniload_ui uniload.py scripts -ll
 
       - name: Tests
-        run: python -m pytest -q -p no:cacheprovider
+        run: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 
       - name: Architecture and contracts
-        run: python scripts/verify_foundation.py
+        run: .venv\Scripts\python.exe scripts/verify_foundation.py
 
       - name: Known vulnerabilities in dependencies
-        run: pip-audit -r requirements.txt --require-hashes
+        run: .venv\Scripts\pip-audit.exe -r requirements.txt --require-hashes
