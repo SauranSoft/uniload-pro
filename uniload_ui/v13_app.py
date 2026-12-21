@@ -16,7 +16,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Final
 
-from PySide6.QtCore import QLibraryInfo, QLockFile, Qt, QTimer, QTranslator, QUrl
+from PySide6.QtCore import QLibraryInfo, QLockFile, QSize, Qt, QTimer, QTranslator, QUrl
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -60,13 +60,17 @@ from uniload_ui.details_panel import DetailsPanel
 from uniload_ui.downloads_table import DownloadsTable
 from uniload_ui.explorer_tree import ExplorerTree, TreeFilterKey, open_folder_in_explorer
 from uniload_ui.help_window import TOPIC_START, open_help
+from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import (
+    active_palette,
     apply_app_icon,
     apply_app_theme,
     apply_windows_frame,
     create_mono_font,
     follow_windows_theme,
+    scaled,
+    theme_notifier,
 )
 from uniload_ui.workers import (
     BatchDownloadWorker,
@@ -94,6 +98,8 @@ _RISKY_OPEN_EXTENSIONS: Final[frozenset[str]] = frozenset(
     }
 )
 _LOCK_FILE_NAME: Final[str] = "uniload.lock"
+# Ask before Cancel or Start over throws away at least this much downloaded data
+CONFIRM_DISCARD_BYTES: Final[int] = 50 * 1024 * 1024
 
 
 class UniLoadV13Window(QMainWindow):
@@ -109,6 +115,8 @@ class UniLoadV13Window(QMainWindow):
         self._last_batch_urls: list[str] | None = None
         self._pending_restart = False
         self._pending_close = False
+        # Bytes the running download has already received (for the discard question)
+        self._active_downloaded = 0
         # Set when the user changes the interface language and agrees to restart now
         self.restart_requested = False
 
@@ -117,6 +125,8 @@ class UniLoadV13Window(QMainWindow):
         self.resize(1160, 740)
 
         self._build_ui()
+        self._apply_icons()
+        theme_notifier().changed.connect(self._apply_icons)
         self._bind_signals()
         self._bind_shortcuts()
         self._center_window()
@@ -129,18 +139,59 @@ class UniLoadV13Window(QMainWindow):
     def _build_menu_bar(self) -> None:
         menu_bar = self.menuBar()
 
+        # Every command of the window is in the menu bar, with its shortcut shown (Apple HIG,
+        # the-menu-bar.md). Shortcuts after "\t" are only shown: the window's QShortcuts
+        # handle them, so they also work while a menu is closed.
         file_menu = menu_bar.addMenu(tr("menu.file"))
-        # Shortcuts after "\t" are only shown: the window's QShortcuts already handle them
         file_menu.addAction(tr("menu.file.new"), self.open_add_dialog_empty)
+        file_menu.addAction(tr("menu.file.focus_url"), self._focus_quick_url)
         file_menu.addAction(tr("menu.file.import"), self.import_urls_file)
         file_menu.addSeparator()
         file_menu.addAction(tr("menu.file.exit"), self.close)
+
+        download_menu = menu_bar.addMenu(tr("menu.download"))
+        self.action_pause = download_menu.addAction(
+            tr("menu.download.pause"), self.toggle_pause_active
+        )
+        self.action_cancel = download_menu.addAction(
+            tr("menu.download.cancel"), self.cancel_active_download
+        )
+        self.action_restart = download_menu.addAction(
+            tr("menu.download.restart"), self.restart_active_download
+        )
+        download_menu.addSeparator()
+        self.action_reveal = download_menu.addAction(
+            tr("menu.download.reveal"), self._reveal_selected_folder
+        )
+        self.action_copy_sha = download_menu.addAction(
+            tr("menu.download.copy_sha"), self._copy_selected_sha256
+        )
+        self.action_copy_url = download_menu.addAction(
+            tr("menu.download.copy_url"), self._copy_selected_url
+        )
+        download_menu.addSeparator()
+        self.action_clear = download_menu.addAction(
+            tr("menu.download.clear"), self.clear_finished_history
+        )
+
+        view_menu = menu_bar.addMenu(tr("menu.view"))
+        self.action_details = view_menu.addAction(tr("menu.view.details"))
+        self.action_details.setCheckable(True)
+        self.action_details.triggered.connect(self._on_details_action)
+        view_menu.addAction(tr("menu.view.refresh"), self._refresh_history_now)
 
         tools_menu = menu_bar.addMenu(tr("menu.tools"))
         self.action_settings = tools_menu.addAction(tr("menu.tools.settings"), self.open_settings)
         self.action_components = tools_menu.addAction(
             tr("menu.tools.components"), self.open_components
         )
+        tools_menu.addSeparator()
+        self.action_lan = tools_menu.addAction(tr("menu.tools.lan"))
+        self.action_lan.setCheckable(True)
+        self.action_lan.triggered.connect(self._on_lan_action)
+
+        for menu in (download_menu, view_menu, tools_menu):
+            menu.aboutToShow.connect(self._sync_menu_actions)
 
         help_menu = menu_bar.addMenu(tr("menu.help"))
         self.action_help = help_menu.addAction(tr("menu.help.contents"), self.open_help)
@@ -177,6 +228,9 @@ class UniLoadV13Window(QMainWindow):
         self.quick_url_input.setPlaceholderText(tr("main.url.placeholder"))
         self.quick_url_input.setAccessibleName(tr("main.url.accessible"))
         self.quick_url_input.setAccessibleDescription(tr("main.url.description"))
+        self._url_icon = self.quick_url_input.addAction(
+            icon("link"), QLineEdit.ActionPosition.LeadingPosition
+        )
         url_row.addWidget(self.quick_url_input, 1)
 
         self.btn_add = QPushButton(tr("main.add"))
@@ -335,9 +389,15 @@ class UniLoadV13Window(QMainWindow):
             self.lbl_env_disk.setText("")
 
         comp = self.manager.inspect_components()
-        ffmpeg_badge = "FFmpeg ✅" if comp.has_ffmpeg_suite else "FFmpeg ⬇️"
-        deno_badge = "Deno ✅" if comp.deno_path is not None else "Deno ⚠️"
-        self.lbl_env_tools.setText(f"⚙️ {ffmpeg_badge} · {deno_badge} ({comp.arch})")
+        ready = tr("main.status.tool_ready")
+        self.lbl_env_tools.setText(
+            tr(
+                "main.status.tools",
+                ffmpeg=ready if comp.has_ffmpeg_suite else tr("main.status.tool_on_demand"),
+                deno=ready if comp.deno_path is not None else tr("main.status.tool_missing"),
+                arch=comp.arch,
+            )
+        )
 
     @property
     def is_downloading(self) -> bool:
@@ -359,6 +419,78 @@ class UniLoadV13Window(QMainWindow):
             running and self._active_worker is not None and self._active_worker.is_paused
         )
         self.btn_pause.setText(tr("main.resume") if paused else tr("main.pause"))
+        self.btn_pause.setIcon(icon("play" if paused else "pause", active_palette().warning_fg))
+        self._sync_menu_actions()
+
+    def _apply_icons(self) -> None:
+        """Give the command buttons their icons in the current theme's colours."""
+        p = active_palette()
+        size = QSize(scaled(16), scaled(16))
+        self._url_icon.setIcon(icon("link"))
+        self.btn_add.setIcon(on_accent_icon("search"))
+        self.btn_import.setIcon(icon("folder", p.text_primary))
+        paused = self._active_worker is not None and self._active_worker.is_paused
+        self.btn_pause.setIcon(icon("play" if paused else "pause", p.warning_fg))
+        self.btn_cancel.setIcon(icon("stop", p.danger_fg))
+        self.btn_restart.setIcon(icon("restart", p.text_primary))
+        self.btn_clear.setIcon(icon("clear", p.text_primary))
+        self.btn_lan.setIcon(icon("network", p.text_primary))
+        for button in (
+            self.btn_add,
+            self.btn_import,
+            self.btn_pause,
+            self.btn_cancel,
+            self.btn_restart,
+            self.btn_clear,
+            self.btn_lan,
+        ):
+            button.setIconSize(size)
+
+    def _sync_menu_actions(self) -> None:
+        """Match the menu commands to the buttons and to the selected download."""
+        running = self.is_downloading
+        paused = running and self._active_worker is not None and self._active_worker.is_paused
+        self.action_pause.setText(
+            tr("menu.download.resume") if paused else tr("menu.download.pause")
+        )
+        for action, button in (
+            (self.action_pause, self.btn_pause),
+            (self.action_cancel, self.btn_cancel),
+            (self.action_restart, self.btn_restart),
+            (self.action_clear, self.btn_clear),
+            (self.action_lan, self.btn_lan),
+        ):
+            action.setEnabled(button.isEnabled())
+        self.action_lan.setChecked(self.btn_lan.isChecked())
+        self.action_details.setChecked(self.details_panel.btn_toggle.isChecked())
+        task = self._selected_task()
+        self.action_reveal.setEnabled(task is not None and task.target_path is not None)
+        self.action_copy_sha.setEnabled(task is not None and bool(task.sha256))
+        self.action_copy_url.setEnabled(task is not None)
+
+    def _selected_task(self) -> DownloadTask | None:
+        task_id = self.downloads_table.selected_task_id
+        return self.downloads_table.get_task(task_id) if task_id else None
+
+    def _copy_selected_sha256(self) -> None:
+        task_id = self.downloads_table.selected_task_id
+        if task_id:
+            self.copy_task_sha256(task_id)
+
+    def _copy_selected_url(self) -> None:
+        task_id = self.downloads_table.selected_task_id
+        if task_id:
+            self.copy_task_url(task_id)
+
+    def _on_details_action(self, checked: bool) -> None:
+        self.details_panel.set_expanded(checked)
+
+    def _on_lan_action(self, checked: bool) -> None:
+        # The button holds the state; its toggled signal saves it (and refuses while busy)
+        self.btn_lan.setChecked(checked)
+
+    def _refresh_history_now(self) -> None:
+        self.refresh_history()
 
     def refresh_history(self, *, select_task_id: str | None = None) -> None:
         """Reload all tasks from SQLite and synchronize tree counters and table."""
@@ -425,6 +557,7 @@ class UniLoadV13Window(QMainWindow):
         self._last_batch_urls = None
         self._pending_restart = False
         self._active_task_id = None
+        self._active_downloaded = 0
 
         worker = SingleDownloadWorker(self.manager, request)
         worker.progress_updated.connect(self._on_worker_progress)
@@ -470,6 +603,7 @@ class UniLoadV13Window(QMainWindow):
         self._last_batch_urls = list(urls)
         self._pending_restart = False
         self._active_task_id = None
+        self._active_downloaded = 0
 
         worker = BatchDownloadWorker(self.manager, urls)
         worker.progress_updated.connect(self._on_worker_progress)
@@ -504,9 +638,24 @@ class UniLoadV13Window(QMainWindow):
             self.details_panel.apply_live_snapshot(snapshot, task)
         self._show_status_message(tr("main.paused") if now_paused else tr("main.resumed"))
 
+    def _confirm_discard(self, *, restart: bool) -> bool:
+        """Ask before throwing away a large downloaded part; small ones go without asking."""
+        if self._active_downloaded < CONFIRM_DISCARD_BYTES:
+            return True
+        prefix = "main.restart_confirm" if restart else "main.cancel_confirm"
+        return messages.confirm_destructive(
+            self,
+            tr(f"{prefix}_title"),
+            tr(f"{prefix}_text", size=format_bytes(self._active_downloaded)),
+            confirm_label=tr(f"{prefix}_yes"),
+            keep_label=tr("main.confirm_keep"),
+        )
+
     def cancel_active_download(self) -> None:
         """Cancel the running worker and remove temporary staging files."""
         if self._active_worker is None or not self._active_worker.isRunning():
+            return
+        if not self._confirm_discard(restart=False) or not self.is_downloading:
             return
         self._pending_restart = False
         self.btn_pause.setEnabled(False)
@@ -519,6 +668,8 @@ class UniLoadV13Window(QMainWindow):
         """Cancel current download, wipe temporary parts, and restart from scratch."""
         if self._active_worker is None or not self._active_worker.isRunning():
             return
+        if not self._confirm_discard(restart=True) or not self.is_downloading:
+            return
         self._pending_restart = True
         self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
@@ -529,6 +680,9 @@ class UniLoadV13Window(QMainWindow):
     def _on_worker_progress(self, snapshot_obj: object) -> None:
         if not isinstance(snapshot_obj, ProgressSnapshot):
             return
+        if snapshot_obj.task_id != self._active_task_id:
+            self._active_downloaded = 0
+        self._active_downloaded = max(self._active_downloaded, snapshot_obj.downloaded_bytes or 0)
         self._active_task_id = snapshot_obj.task_id
         task = self.downloads_table.get_task(snapshot_obj.task_id)
         if task is None:

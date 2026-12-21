@@ -250,12 +250,12 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
 def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> None:
     del qapp
     dialog = AboutDialog()
-    assert dialog.lbl_version.text() == "Версия 15.0.0"
+    assert dialog.lbl_version.text() == "Версия 15.0.1"
     assert release_series("14.0.0") == "14.0"
     texts = [label.text() for label in dialog.findChildren(type(dialog.lbl_version))]
     assert any("Саурансофт" in text for text in texts)
     assert any("LGPL-3.0" in text for text in texts)
-    assert "Саурансофт" in dialog.whats_new.toPlainText()
+    assert "«Загрузка»" in dialog.whats_new.toPlainText()
     assert (find_licenses_dir() / "QT_LGPL_NOTICE.txt").is_file()
 
 
@@ -268,7 +268,7 @@ def test_main_window_has_menus_and_blocks_settings_while_busy(
     with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
         window = UniLoadV13Window(manager, owns_manager=False)
         titles = [action.text() for action in window.menuBar().actions()]
-        assert titles == ["&Файл", "С&ервис", "&Справка"]
+        assert titles == ["&Файл", "&Загрузка", "&Вид", "С&ервис", "&Справка"]
 
         shown: list[str] = []
         monkeypatch.setattr(

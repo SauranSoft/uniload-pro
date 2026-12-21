@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -18,11 +18,13 @@ from uniload_core.engines import format_eta, format_speed
 from uniload_core.i18n import tr
 from uniload_core.models import DownloadTask, EngineKind, ProgressSnapshot, TaskStatus
 from uniload_core.security import sanitize_url_for_log
+from uniload_ui.icons import icon
 from uniload_ui.messages import force_plain_text_labels
 from uniload_ui.theme import (
     active_palette,
     create_mono_font,
     progress_bar_qss_for_status,
+    scaled,
     status_display_label,
     theme_notifier,
 )
@@ -45,6 +47,7 @@ class DetailsPanel(QFrame):
         theme_notifier().changed.connect(self._apply_colors)
         self._mono_font = create_mono_font(9)
         self._build_ui()
+        self._apply_icons()
         # File names, titles and server errors are untrusted: show them literally
         force_plain_text_labels(self)
 
@@ -60,7 +63,7 @@ class DetailsPanel(QFrame):
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFixedWidth(180)
+        self.progress_bar.setFixedWidth(scaled(180))
         self.progress_bar.setAccessibleName(tr("details.progress.accessible"))
         strip_row.addWidget(self.progress_bar)
 
@@ -143,16 +146,29 @@ class DetailsPanel(QFrame):
     def _on_toggle_drawer(self, expanded: bool) -> None:
         self.drawer.setVisible(expanded)
         self.btn_toggle.setText(tr("details.less") if expanded else tr("details.more"))
+        self._apply_icons()
 
     def _set_bar_status(self, status: TaskStatus) -> None:
         self._bar_status = status
         self.progress_bar.setStyleSheet(progress_bar_qss_for_status(status))
 
+    def _apply_icons(self) -> None:
+        """Icons for the drawer buttons, in the current theme's colours."""
+        text = active_palette().text_primary
+        expanded = self.btn_toggle.isChecked()
+        self.btn_toggle.setIcon(icon("chevron_down" if expanded else "chevron_up", text))
+        self.btn_open_folder.setIcon(icon("folder", text))
+        self.btn_copy_sha.setIcon(icon("shield", text))
+        size = QSize(scaled(16), scaled(16))
+        for button in (self.btn_toggle, self.btn_open_folder, self.btn_copy_sha):
+            button.setIconSize(size)
+
     def _apply_colors(self) -> None:
         """Apply theme colours to the widgets that carry their own style."""
+        self._apply_icons()
         palette = active_palette()
         self.progress_bar.setStyleSheet(progress_bar_qss_for_status(self._bar_status))
-        color = palette.crimson if self._shows_error else palette.text_secondary
+        color = palette.status_error if self._shows_error else palette.text_secondary
         self.val_url_or_error.setStyleSheet(f"color: {color};")
 
     def set_expanded(self, expanded: bool) -> None:
@@ -203,7 +219,7 @@ class DetailsPanel(QFrame):
         self.val_sha.setText(task.sha256 or tr("details.sha_later"))
 
         if task.error_message:
-            self.val_url_or_error.setText(f"❌ {task.error_message}")
+            self.val_url_or_error.setText(task.error_message)
             self._shows_error = True
             self._apply_colors()
         else:

@@ -22,6 +22,20 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.tools.components": "Құрамдастар…",
     "menu.help.contents": "Анықтама\tF1",
     "menu.help.check_updates": "Бағдарлама жаңартуларын тексеру…",
+    "menu.file.focus_url": "Сілтеме жолына өту\tCtrl+L",
+    "menu.download": "&Жүктеу",
+    "menu.download.pause": "Кідірту",
+    "menu.download.resume": "Жалғастыру",
+    "menu.download.cancel": "Жүктеуден бас тарту…",
+    "menu.download.restart": "Басынан бастау…",
+    "menu.download.reveal": "Explorer-де көрсету\tCtrl+Shift+O",
+    "menu.download.copy_sha": "SHA-256 көшіру",
+    "menu.download.copy_url": "Сілтемені көшіру",
+    "menu.download.clear": "Тарихты тазалау…",
+    "menu.view": "&Көрініс",
+    "menu.view.details": "Мәліметтер тақтасы\tCtrl+I",
+    "menu.view.refresh": "Тізімді жаңарту\tF5",
+    "menu.tools.lan": "Жергілікті желіден жүктеуге рұқсат беру",
     # Settings window
     "settings.title": "Баптаулар",
     "settings.sections.accessible": "Баптаулар бөлімдері",
@@ -121,15 +135,12 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "{version} нұсқасындағы жаңалықтар",
     "about.whats_new_accessible": "Осы нұсқадағы өзгерістер тізімі",
     "about.whats_new_body": (
-        "• Қазақ, орыс және ағылшын тілдеріндегі орнатушы. Бағдарламаны әкімші "
-        "құқықтарынсыз ағымдағы пайдаланушыға орнатады, «Бастау» мәзірінде және қаласаңыз "
-        "жұмыс үстелінде таңбаша жасайды. «Windows параметрлері → Қолданбалар» арқылы "
-        "жойылады; бұл кезде жүктелген файлдар, тарих пен баптаулар сақталады.\n• "
-        "Орнатушыда таңдалған тіл бағдарламаны алғаш іске қосқанда оның тіліне "
-        "айналады.\n• Бағдарламаны жаңарту: «Анықтама → Бағдарлама жаңартуларын тексеру…». "
-        "Жаңа нұсқа Саурансофт қолтаңбасы мен орнатушының бақылау сомасы дұрыс болғанда "
-        "ғана орнатылады.\n• Бағдарламаның жаңа белгішесі.\n• Анықтамада жаңа «Орнату және "
-        "жаңарту» бөлімі."
+        "• Қараңғы тақырып анығырақ: батырмалардағы мәтін, күйлер мен пайыздар оңай "
+        "оқылады.\n• Бағдарлама Windows мәтін өлшемін ескереді («Арнайы мүмкіндіктер → "
+        "Мәтін өлшемі»).\n• Түрлі түсті эмодзи орнына тақырыппен бірге өзгеретін бірыңғай "
+        "белгішелер.\n• «Бас тарту» мен «Басынан бастау» 50 МБ немесе одан көп жүктелсе, "
+        "растауды сұрайды.\n• Жаңа «Жүктеу» және «Көрініс» мәзірлері: терезенің барлық "
+        "пәрмендері мәзір жолында, пернелер тіркесімдерімен."
     ),
     "about.third_party_heading": "Үшінші тарап құрамдастары",
     "about.third_party_body": (
@@ -274,30 +285,30 @@ MESSAGES: Final[dict[str, str]] = {
     "core.app_update.start_failed": "Орнатушыны іске қосу мүмкін болмады: {error}",
     # Main window
     "main.url.placeholder": (
-        "🔗 Файлға, бейнеге немесе музыкаға сілтемені қойып, Enter пернесін басыңыз..."
+        "Файлға, бейнеге немесе музыкаға сілтемені қойып, Enter пернесін басыңыз..."
     ),
     "main.url.accessible": "Жүктеуге арналған сілтемені жылдам енгізу",
     "main.url.description": (
         "Сілтемені қойып, Enter пернесін басыңыз: бағдарлама оны тексеріп, сапаны таңдауды "
         "ұсынады."
     ),
-    "main.add": "🔍 Тексеру және жүктеу",
+    "main.add": "Тексеру және жүктеу",
     "main.add.accessible": "Сілтемені тексеріп, жүктеуді бастау",
     "main.add.tooltip": "Сілтемені тексеру терезесін ашу (Ctrl+N)",
-    "main.import": "📂 Импорт (.txt)",
+    "main.import": "Импорт (.txt)",
     "main.import.accessible": "Мәтіндік файлдан сілтемелер тізімін импорттау",
     "main.import.tooltip": "Сілтемелер тізімін импорттау (Ctrl+O)",
-    "main.pause": "⏸️ Үзіліс",
-    "main.resume": "▶️ Жалғастыру",
+    "main.pause": "Үзіліс",
+    "main.resume": "Жалғастыру",
     "main.pause.accessible": "Белсенді жүктеуді кідірту немесе жалғастыру",
     "main.pause.tooltip": "Үзіліс / Жалғастыру (кестеде — Бос орын пернесі)",
-    "main.cancel": "🛑 Бас тарту",
+    "main.cancel": "Бас тарту",
     "main.cancel.accessible": "Ағымдағы жүктеуден бас тартып, уақытша файлдарды жою",
-    "main.restart": "🔄 Басынан бастау",
+    "main.restart": "Басынан бастау",
     "main.restart.accessible": "Ағымдағы жүктеуді басынан қайта бастау",
-    "main.clear": "🧹 Тазалау",
+    "main.clear": "Тазалау",
     "main.clear.accessible": "Аяқталған және қатемен біткен жазбаларды тарихтан тазалау",
-    "main.lan": "🏠 Жергілікті желі",
+    "main.lan": "Жергілікті желі",
     "main.lan.accessible": "Жергілікті желіден жүктеуге рұқсат беру",
     "main.lan.tooltip": (
         "Үй желісіндегі мекенжайларға (NAS, маршрутизатор, 192.168.x.x, localhost) "
@@ -305,7 +316,7 @@ MESSAGES: Final[dict[str, str]] = {
         "құрылғыларға қосылуға мәжбүрлейтін\nсайттардан қорғайды."
     ),
     "main.status.ready": "Жұмысқа дайын",
-    "main.status.disk_free": "💾 Бос орын: {free}  |  ",
+    "main.status.disk_free": "Бос орын: {free}  |  ",
     "main.wait_or_cancel": "Ағымдағы жүктеудің аяқталуын күтіңіз немесе одан бас тартыңыз.",
     "main.busy_title": "Жүктеу жүріп жатыр",
     "main.busy_text": "Алдымен ағымдағы жүктеудің аяқталуын күтіңіз немесе оны тоқтатыңыз.",
@@ -316,8 +327,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.import.empty_title": "Тізім бос",
     "main.import.empty_text": "Таңдалған файлдан сілтеме табылмады.",
     "main.batch.starting": "Топтық жүктеу, сілтеме саны: {count}...",
-    "main.paused_snapshot": "⏸️ Жүктеу кідіртілді",
-    "main.resuming_snapshot": "▶️ Жүктеу жалғасуда...",
+    "main.paused_snapshot": "Жүктеу кідіртілді",
+    "main.resuming_snapshot": "Жүктеу жалғасуда...",
     "main.paused": "Жүктеу кідіртілді",
     "main.resumed": "Жүктеу жалғасты",
     "main.cancelling": "Тоқтатылуда, уақытша файлдар жойылуда...",
@@ -328,8 +339,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.unknown": "белгісіз",
     "main.batch.cancelled": "Топтық жүктеуден бас тартылды",
     "main.batch.report": (
-        "Барлық сілтеме: {total}\n✅ Жүктелді: {success}\n📂 Өткізілді: {skipped}\n❌ Қате: "
-        "{failed}"
+        "Барлық сілтеме: {total}\nЖүктелді: {success}\nӨткізілді: {skipped}\nҚате: {failed}"
     ),
     "main.batch.with_errors": "Топтық жүктеу ескертулермен аяқталды",
     "main.batch.done": "Топтық жүктеу аяқталды",
@@ -369,6 +379,22 @@ MESSAGES: Final[dict[str, str]] = {
     "main.already_running": (
         "UniLoad Pro қазірдің өзінде іске қосылған. Бағдарламаның ашық терезесіне ауысыңыз."
     ),
+    "main.status.tools": "FFmpeg: {ffmpeg} · Deno: {deno} ({arch})",
+    "main.status.tool_ready": "бар",
+    "main.status.tool_missing": "жоқ",
+    "main.status.tool_on_demand": "алғашқы медиа жүктеуде жүктеледі",
+    "main.cancel_confirm_title": "Жүктеуден бас тарту керек пе?",
+    "main.cancel_confirm_text": (
+        "{size} жүктеліп қойды. Бас тартқаннан кейін жүктелген бөлік жойылады, жүктеуді "
+        "жалғастыру мүмкін болмайды."
+    ),
+    "main.cancel_confirm_yes": "Бас тарту және жою",
+    "main.restart_confirm_title": "Жүктеуді басынан бастау керек пе?",
+    "main.restart_confirm_text": (
+        "{size} жүктеліп қойды. Жүктелген бөлік жойылады, жүктеу басынан басталады."
+    ),
+    "main.restart_confirm_yes": "Басынан бастау",
+    "main.confirm_keep": "Жүктеуді жалғастыру",
     # Units
     "unit.speed.mb": "{value} МБ/с",
     "unit.speed.kb": "{value} КБ/с",
@@ -379,23 +405,23 @@ MESSAGES: Final[dict[str, str]] = {
     "unit.mb": "{value} МБ",
     "unit.gb": "{value} ГБ",
     # Task statuses
-    "status.pending": "⏳ Күтуде",
-    "status.inspecting": "🔍 Тексеру",
-    "status.downloading": "⬇️ Жүктелуде",
-    "status.paused": "⏸️ Үзіліс",
-    "status.assembling": "⚙️ Жинау",
-    "status.completed": "✅ Аяқталды",
-    "status.skipped": "📂 Өткізілді",
-    "status.cancelled": "🛑 Бас тартылды",
-    "status.failed": "❌ Қате",
+    "status.pending": "Күтуде",
+    "status.inspecting": "Тексеру",
+    "status.downloading": "Жүктелуде",
+    "status.paused": "Үзіліс",
+    "status.assembling": "Жинау",
+    "status.completed": "Аяқталды",
+    "status.skipped": "Өткізілді",
+    "status.cancelled": "Бас тартылды",
+    "status.failed": "Қате",
     # Navigation tree
-    "tree.all": "📥 Барлық жүктеулер",
-    "tree.active": "⚡ Белсенді",
-    "tree.completed": "✅ Аяқталғандар",
-    "tree.errors": "⚠️ Қатесі барлар",
-    "tree.video": "🎬 Бейне",
-    "tree.audio": "🎧 Музыка",
-    "tree.files": "📦 Файлдар мен мұрағаттар",
+    "tree.all": "Барлық жүктеулер",
+    "tree.active": "Белсенді",
+    "tree.completed": "Аяқталғандар",
+    "tree.errors": "Қатесі барлар",
+    "tree.video": "Бейне",
+    "tree.audio": "Музыка",
+    "tree.files": "Файлдар мен мұрағаттар",
     "tree.accessible": "Жүктеу санаттары мен қалталары бойынша шарлау",
     "tree.description": (
         "Жүктеулер санатын немесе сақтау қалтасын таңдаңыз. Қалтаны екі рет шерту оны "
@@ -404,7 +430,7 @@ MESSAGES: Final[dict[str, str]] = {
     "tree.overview": "Шолу",
     "tree.folders": "Жүктеу қалталары",
     "tree.folder_tooltip": "Сақтау қалтасы: {path}",
-    "tree.open_folder": "📁 Қалтаны Зерттеушіде ашу",
+    "tree.open_folder": "Қалтаны Зерттеушіде ашу",
     # Background workers
     "worker.inspect_failed": "Сілтемені тексеру қатесі: {error}",
     "worker.download_failed": "Жүктеу ақауы: {error}",
@@ -424,46 +450,46 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} ағын)",
     "table.paused": "Үзіліс",
     "table.assembling": "Жинау / SHA-256",
-    "table.menu.open": "▶️ Файлды ашу",
-    "table.menu.reveal": "📁 Зерттеушіде көрсету",
-    "table.menu.retry": "🔄 Қайта жүктеу",
-    "table.menu.copy_sha": "🔐 SHA-256 көшіру",
-    "table.menu.copy_url": "🔗 Сілтемені көшіру",
-    "table.menu.delete": "🗑️ Тізімнен жою",
+    "table.menu.open": "Файлды ашу",
+    "table.menu.reveal": "Зерттеушіде көрсету",
+    "table.menu.retry": "Қайта жүктеу",
+    "table.menu.copy_sha": "SHA-256 көшіру",
+    "table.menu.copy_url": "Сілтемені көшіру",
+    "table.menu.delete": "Тізімнен жою",
     # Details panel
     "details.progress.accessible": "Ағымдағы немесе таңдалған жүктеудің барысы",
-    "details.ready_paste": "✨ Жүйе дайын — жүктеу үшін жоғарыға сілтеме қойыңыз",
-    "details.more": "ℹ️ Толығырақ",
-    "details.less": "🔽 Мәліметтерді жасыру",
+    "details.ready_paste": "Жүйе дайын — жүктеу үшін жоғарыға сілтеме қойыңыз",
+    "details.more": "Толығырақ",
+    "details.less": "Мәліметтерді жасыру",
     "details.toggle.accessible": "Жүктеу туралы толық мәліметтерді көрсету немесе жасыру",
     "details.engine": "Қозғалтқыш және күйі:",
     "details.size_source": "Өлшемі және дереккөзі:",
     "details.path": "Дискідегі жолы:",
-    "details.open_folder": "📁 Қалтаны ашу",
-    "details.copy_sha": "🔐 SHA-256 көшіру",
+    "details.open_folder": "Қалтаны ашу",
+    "details.copy_sha": "SHA-256 көшіру",
     "details.url_event": "Сілтеме / Оқиға:",
-    "details.ready_select": "✨ Жүйе дайын — тапсырманы таңдаңыз немесе сілтеме қойыңыз",
-    "details.engine.turbo": "🚀 Турбо (curl_cffi)",
-    "details.engine.media": "🎬 Медиа (yt-dlp)",
+    "details.ready_select": "Жүйе дайын — тапсырманы таңдаңыз немесе сілтеме қойыңыз",
+    "details.engine.turbo": "Турбо (curl_cffi)",
+    "details.engine.media": "Медиа (yt-dlp)",
     "details.path_pending": "Орындалуда / көрсетілмеген",
     "details.sha_later": "Аяқталғаннан кейін есептеледі",
     "details.threads": " | {threads} ағын",
-    "details.verifying": "⚙️ Тұтастығы тексерілуде...",
+    "details.verifying": "Тұтастығы тексерілуде...",
     "details.preparing": "Файл дайындалуда...",
     "details.sha_computing": "Аяқталғаннан кейін есептеледі",
     # New download window
     "add.quality.best": "Ең жоғары",
     "add.window_title": "Жаңа жүктеу — UniLoad Pro",
-    "add.title": "➕ Жаңа жүктеу",
+    "add.title": "Жаңа жүктеу",
     "add.subtitle": (
         "Файлға немесе бейнеге сілтеме қойыңыз. Бағдарлама серверді тексеріп, сақтау "
         "қалтасын анықтайды және қолжетімді сапа нұсқаларын көрсетеді."
     ),
-    "add.url_label": "🔗 Жүктеу сілтемесі:",
+    "add.url_label": "Жүктеу сілтемесі:",
     "add.url_accessible": "Жүктеу сілтемесі",
-    "add.inspect": "🔍 Тексеру",
+    "add.inspect": "Тексеру",
     "add.inspect_accessible": "Сілтемені серверде тексеру",
-    "add.badge_ready": "⚡ Тексеруге дайын",
+    "add.badge_ready": "Тексеруге дайын",
     "add.press_inspect": (
         "Серверді тексеру үшін «Тексеру» батырмасын немесе Enter пернесін басыңыз."
     ),
@@ -472,34 +498,34 @@ MESSAGES: Final[dict[str, str]] = {
     "add.folder": "Қалта: {folder}",
     "add.mode_pending": "Режим: тексеруден кейін анықталады",
     "add.type": "Жүктеу түрі:",
-    "add.video": "🎬 Бейне",
-    "add.audio": "🎧 Аудио",
+    "add.video": "Бейне",
+    "add.audio": "Аудио",
     "add.quality": "Сервердегі сапа:",
     "add.quality_accessible": "Бейне немесе аудио сапасын таңдау",
-    "add.start": "🚀 Жүктеуді бастау",
+    "add.start": "Жүктеуді бастау",
     "add.enter_url": "Тексеру үшін сілтеме енгізіңіз.",
-    "add.badge_inspecting": "🔍 Тексеру",
+    "add.badge_inspecting": "Тексеру",
     "add.contacting": "Сервермен байланыс және пішімдерді талдау...",
     "add.playlist": "{name} (ойнату тізімі: {count})",
-    "add.badge_media": "🎬 Медиа қозғалтқышы",
+    "add.badge_media": "Медиа қозғалтқышы",
     "add.media_recognized": "Медиаресурс танылды. Пішім мен сапаны таңдаңыз.",
     "add.size_depends": "сапаға байланысты",
     "add.media_engine_note": (
         "Қозғалтқыш: yt-dlp + FFmpeg (TLS тексеруі қосулы, файлдар «Бейне» және «Музыка» "
         "қалталарына орналастырылады)."
     ),
-    "add.badge_single": "🛡️ 1 ағын",
+    "add.badge_single": "1 ағын",
     "add.mode_single": (
         "Қауіпсіз бір ағынды режим (шағын файл, сайт шектеуі немесе Range қолдамайтын "
         "сервер)."
     ),
-    "add.badge_turbo": "🚀 Турбо, ағын саны: {threads}",
+    "add.badge_turbo": "Турбо, ағын саны: {threads}",
     "add.mode_turbo": "Турбо режим, ағын саны: {threads}, бұғаттаудан бейімделгіш қорғаныспен.",
     "add.server_hash": " | Сервер хеші: {algo}",
     "add.auto_sha": " | SHA-256 автоматты түрде есептеледі",
     "add.file_ready": "Файл тексерілді және қауіпсіз жүктеуге дайын.",
-    "add.badge_failed": "❌ Тексеру қатесі",
-    "add.best_auto": "⭐ Ең жоғары (автоматты таңдау)",
+    "add.badge_failed": "Тексеру қатесі",
+    "add.best_auto": "Ең жоғары (автоматты таңдау)",
     # Components window
     "components.title": "Құрамдастар",
     "components.intro": (

@@ -62,11 +62,13 @@ Files are downloaded one after another. At the end the program shows a report: h
 ## Managing downloads
 <!-- id: manage -->
 
-The buttons under the link field act on the current download:
+The buttons under the link field and the Download menu act on the current download:
 
 - **Pause / Resume** — stop the download without losing what has been downloaded, and continue from the same place. Space does the same in the table.
 - **Cancel** — stop the download and delete its temporary files.
-- **Restart** — start the current download again from the beginning.
+- **Start over** — delete what has been downloaded and start the current download from the beginning.
+
+If 50 MB or more has been downloaded, the program asks before Cancel and Start over. Keep downloading is the default button, so Enter and Esc delete nothing.
 - **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk.
 
 One download, or one list of links, runs at a time.

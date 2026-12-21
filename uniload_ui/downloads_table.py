@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
 
 from uniload_core.engines import format_eta, format_speed
 from uniload_core.i18n import tr
-from uniload_core.models import DownloadTask, MediaCategory, ProgressSnapshot, TaskStatus
+from uniload_core.models import DownloadTask, ProgressSnapshot, TaskStatus
 from uniload_ui.explorer_tree import TreeFilterKey, task_matches_filter
+from uniload_ui.icons import category_icon, icon, status_icon
 from uniload_ui.theme import (
     active_palette,
     create_mono_font,
     progress_fill_color,
+    scaled,
     status_accent_color,
     status_display_label,
     theme_notifier,
@@ -61,15 +63,6 @@ _ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
         TaskStatus.ASSEMBLING,
     }
 )
-
-
-def _category_icon(category: MediaCategory) -> str:
-    """Return a single semantic emoji representing the file category."""
-    if category == MediaCategory.VIDEO:
-        return "🎬"
-    if category == MediaCategory.AUDIO:
-        return "🎧"
-    return "📦"
 
 
 def _compute_task_percent(task: DownloadTask) -> int:
@@ -168,11 +161,12 @@ class DownloadsTable(QTableWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.setAccessibleName(tr("table.accessible"))
         self.setAccessibleDescription(tr("table.description"))
+        self.setIconSize(QSize(scaled(16), scaled(16)))
 
         vheader = self.verticalHeader()
         if vheader is not None:
             vheader.setVisible(False)
-            vheader.setDefaultSectionSize(36)
+            vheader.setDefaultSectionSize(scaled(36))
 
         header = self.horizontalHeader()
         if header is not None:
@@ -183,7 +177,7 @@ class DownloadsTable(QTableWidget):
             header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeMode.ResizeToContents)
             header.setSectionResizeMode(COL_SPEED, QHeaderView.ResizeMode.ResizeToContents)
             header.setSectionResizeMode(COL_SOURCE, QHeaderView.ResizeMode.ResizeToContents)
-            self.setColumnWidth(COL_PROGRESS, 130)
+            self.setColumnWidth(COL_PROGRESS, scaled(130))
 
         self.setItemDelegateForColumn(COL_PROGRESS, ProgressBarDelegate(self))
 
@@ -294,17 +288,21 @@ class DownloadsTable(QTableWidget):
             except ValueError:
                 continue
             status_item.setForeground(QColor(status_accent_color(status)))
+            status_item.setIcon(status_icon(status))
+            name_item = self.item(row, COL_NAME)
+            task = self._task_map.get(str(name_item.data(_ROLE_TASK_ID))) if name_item else None
+            if name_item is not None and task is not None:
+                name_item.setIcon(category_icon(task.category))
         self.viewport().update()
 
     def _populate_row(self, row: int, task: DownloadTask) -> None:
         """Populate or refresh all 6 columns for a single DownloadTask."""
-        icon = _category_icon(task.category)
         display_name = task.filename or task.url
-        name_item = QTableWidgetItem(f"{icon} {display_name}")
+        name_item = QTableWidgetItem(category_icon(task.category), display_name)
         name_item.setData(_ROLE_TASK_ID, task.task_id)
         name_item.setToolTip(str(task.target_path or task.url))
 
-        status_item = QTableWidgetItem(status_display_label(task.status))
+        status_item = QTableWidgetItem(status_icon(task.status), status_display_label(task.status))
         status_item.setForeground(QColor(status_accent_color(task.status)))
 
         percent = self._live_percent.get(task.task_id, _compute_task_percent(task))
@@ -396,12 +394,12 @@ class DownloadsTable(QTableWidget):
 
         menu = QMenu(self)
 
-        act_open = menu.addAction(tr("table.menu.open"))
+        act_open = menu.addAction(icon("file"), tr("table.menu.open"))
         if act_open is not None:
             act_open.setEnabled(has_file)
             act_open.triggered.connect(lambda: self.open_file_requested.emit(task_id))
 
-        act_reveal = menu.addAction(tr("table.menu.reveal"))
+        act_reveal = menu.addAction(icon("folder"), tr("table.menu.reveal"))
         if act_reveal is not None:
             act_reveal.setEnabled(task.target_path is not None)
             act_reveal.triggered.connect(lambda: self.reveal_folder_requested.emit(task_id))
@@ -412,29 +410,30 @@ class DownloadsTable(QTableWidget):
             pause_label = (
                 tr("main.resume") if task.status == TaskStatus.PAUSED else tr("main.pause")
             )
-            act_pause = menu.addAction(pause_label)
+            paused = task.status == TaskStatus.PAUSED
+            act_pause = menu.addAction(icon("play" if paused else "pause"), pause_label)
             if act_pause is not None:
                 act_pause.triggered.connect(lambda: self.pause_toggle_requested.emit(task_id))
 
-        act_retry = menu.addAction(tr("table.menu.retry"))
+        act_retry = menu.addAction(icon("restart"), tr("table.menu.retry"))
         if act_retry is not None:
             act_retry.setEnabled(not is_active)
             act_retry.triggered.connect(lambda: self.retry_requested.emit(task_id))
 
         menu.addSeparator()
 
-        act_sha = menu.addAction(tr("table.menu.copy_sha"))
+        act_sha = menu.addAction(icon("shield"), tr("table.menu.copy_sha"))
         if act_sha is not None:
             act_sha.setEnabled(bool(task.sha256))
             act_sha.triggered.connect(lambda: self.copy_sha256_requested.emit(task_id))
 
-        act_url = menu.addAction(tr("table.menu.copy_url"))
+        act_url = menu.addAction(icon("link"), tr("table.menu.copy_url"))
         if act_url is not None:
             act_url.triggered.connect(lambda: self.copy_url_requested.emit(task_id))
 
         menu.addSeparator()
 
-        act_delete = menu.addAction(tr("table.menu.delete"))
+        act_delete = menu.addAction(icon("trash"), tr("table.menu.delete"))
         if act_delete is not None:
             act_delete.setEnabled(not is_active)
             act_delete.triggered.connect(lambda: self.delete_requested.emit(task_id))

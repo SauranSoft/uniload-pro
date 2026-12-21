@@ -69,6 +69,32 @@ def ask_yes_no(
     return answer == StandardButton.Yes
 
 
+def confirm_destructive(
+    parent: QWidget | None,
+    title: str,
+    text: str,
+    *,
+    confirm_label: str,
+    keep_label: str,
+) -> bool:
+    """Ask before an action that deletes data; return True only if the user confirms.
+
+    The buttons say what happens (Apple HIG, alerts.md: verbs, not Yes/No). The safe
+    button is the default and also answers Esc, so Enter or Esc never deletes anything.
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(title)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    confirm = box.addButton(confirm_label, QMessageBox.ButtonRole.DestructiveRole)
+    keep = box.addButton(keep_label, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(keep)
+    box.setEscapeButton(keep)
+    box.exec()
+    return box.clickedButton() is confirm
+
+
 def force_plain_text_labels(root: QWidget) -> None:
     """Make every QLabel under root render its text literally (no auto rich text)."""
     for label in root.findChildren(QLabel):

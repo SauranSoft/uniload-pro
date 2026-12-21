@@ -22,6 +22,20 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.tools.components": "Components…",
     "menu.help.contents": "Help\tF1",
     "menu.help.check_updates": "Check for program updates…",
+    "menu.file.focus_url": "Go to link field\tCtrl+L",
+    "menu.download": "&Download",
+    "menu.download.pause": "Pause",
+    "menu.download.resume": "Resume",
+    "menu.download.cancel": "Cancel download…",
+    "menu.download.restart": "Start over…",
+    "menu.download.reveal": "Show in File Explorer\tCtrl+Shift+O",
+    "menu.download.copy_sha": "Copy SHA-256",
+    "menu.download.copy_url": "Copy link",
+    "menu.download.clear": "Clear history…",
+    "menu.view": "&View",
+    "menu.view.details": "Details panel\tCtrl+I",
+    "menu.view.refresh": "Refresh list\tF5",
+    "menu.tools.lan": "Allow downloads from the local network",
     # Settings window
     "settings.title": "Settings",
     "settings.sections.accessible": "Settings sections",
@@ -118,14 +132,12 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "• An installer in Kazakh, Russian and English. It installs the program for the "
-        "current user without administrator rights and creates a Start menu shortcut and, "
-        "if you like, a desktop shortcut. Remove it in Windows Settings → Apps; downloaded "
-        "files, history and settings are kept.\n• The language chosen in the installer "
-        "becomes the program's language on first launch.\n• Program updates: Help → Check "
-        "for program updates…. A new version is installed only if its Sauransoft signature "
-        "and the installer's checksum are valid.\n• A new program icon.\n• Help has a new "
-        "topic, Installation and updates."
+        "• Higher contrast in the dark theme: button text, statuses and percentages are "
+        "easier to read.\n• The program follows the Windows text size (Accessibility → "
+        "Text size).\n• Colour emoji are replaced with consistent icons that follow the "
+        "theme.\n• Cancel and Start over ask first when 50 MB or more has been "
+        "downloaded.\n• New Download and View menus: every command of the window is in the "
+        "menu bar, with its shortcut."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -270,26 +282,26 @@ MESSAGES: Final[dict[str, str]] = {
     "core.app_update.windows_only": "Updates can only be installed on Windows.",
     "core.app_update.start_failed": "Could not start the installer: {error}",
     # Main window
-    "main.url.placeholder": "🔗 Paste a link to a file, video or music and press Enter...",
+    "main.url.placeholder": "Paste a link to a file, video or music and press Enter...",
     "main.url.accessible": "Quick link input for downloading",
     "main.url.description": "Paste a link and press Enter to check it and choose the quality.",
-    "main.add": "🔍 Check and download",
+    "main.add": "Check and download",
     "main.add.accessible": "Check the link and start downloading",
     "main.add.tooltip": "Open the link check window (Ctrl+N)",
-    "main.import": "📂 Import (.txt)",
+    "main.import": "Import (.txt)",
     "main.import.accessible": "Import a list of links from a text file",
     "main.import.tooltip": "Import a link list (Ctrl+O)",
-    "main.pause": "⏸️ Pause",
-    "main.resume": "▶️ Resume",
+    "main.pause": "Pause",
+    "main.resume": "Resume",
     "main.pause.accessible": "Pause or resume the active download",
     "main.pause.tooltip": "Pause / Resume (Space in the table)",
-    "main.cancel": "🛑 Cancel",
+    "main.cancel": "Cancel",
     "main.cancel.accessible": "Cancel the current download and delete temporary files",
-    "main.restart": "🔄 Restart",
+    "main.restart": "Start over",
     "main.restart.accessible": "Restart the current download from the beginning",
-    "main.clear": "🧹 Clear",
+    "main.clear": "Clear",
     "main.clear.accessible": "Clear finished and failed entries from the history",
-    "main.lan": "🏠 Local network",
+    "main.lan": "Local network",
     "main.lan.accessible": "Allow downloads from the local network",
     "main.lan.tooltip": (
         "Allow links to home network addresses (NAS, router, 192.168.x.x, localhost).\nOff "
@@ -297,7 +309,7 @@ MESSAGES: Final[dict[str, str]] = {
         "devices inside your network."
     ),
     "main.status.ready": "Ready",
-    "main.status.disk_free": "💾 Free: {free}  |  ",
+    "main.status.disk_free": "Free: {free}  |  ",
     "main.wait_or_cancel": "Wait for the current download to finish or cancel it.",
     "main.busy_title": "Download in progress",
     "main.busy_text": "Wait for the current download to finish or stop it first.",
@@ -308,8 +320,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.import.empty_title": "Empty list",
     "main.import.empty_text": "No links were found in the selected file.",
     "main.batch.starting": "Batch download, links: {count}...",
-    "main.paused_snapshot": "⏸️ Download paused",
-    "main.resuming_snapshot": "▶️ Resuming download...",
+    "main.paused_snapshot": "Download paused",
+    "main.resuming_snapshot": "Resuming download...",
     "main.paused": "Download paused",
     "main.resumed": "Download resumed",
     "main.cancelling": "Stopping and removing temporary files...",
@@ -320,8 +332,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.unknown": "unknown",
     "main.batch.cancelled": "Batch download cancelled",
     "main.batch.report": (
-        "Total links: {total}\n✅ Downloaded: {success}\n📂 Skipped: {skipped}\n❌ Errors: "
-        "{failed}"
+        "Total links: {total}\nDownloaded: {success}\nSkipped: {skipped}\nErrors: {failed}"
     ),
     "main.batch.with_errors": "Batch finished with issues",
     "main.batch.done": "Batch download complete",
@@ -362,6 +373,23 @@ MESSAGES: Final[dict[str, str]] = {
     "main.already_running": (
         "UniLoad Pro is already running. Switch to the open program window."
     ),
+    "main.status.tools": "FFmpeg: {ffmpeg} · Deno: {deno} ({arch})",
+    "main.status.tool_ready": "installed",
+    "main.status.tool_missing": "missing",
+    "main.status.tool_on_demand": "downloads with the first media download",
+    "main.cancel_confirm_title": "Cancel this download?",
+    "main.cancel_confirm_text": (
+        "{size} is already downloaded. Cancelling deletes the downloaded part, and the "
+        "download can't be resumed."
+    ),
+    "main.cancel_confirm_yes": "Cancel and delete",
+    "main.restart_confirm_title": "Start this download over?",
+    "main.restart_confirm_text": (
+        "{size} is already downloaded. The downloaded part is deleted and the download "
+        "starts from the beginning."
+    ),
+    "main.restart_confirm_yes": "Start over",
+    "main.confirm_keep": "Keep downloading",
     # Units
     "unit.speed.mb": "{value} MB/s",
     "unit.speed.kb": "{value} KB/s",
@@ -372,23 +400,23 @@ MESSAGES: Final[dict[str, str]] = {
     "unit.mb": "{value} MB",
     "unit.gb": "{value} GB",
     # Task statuses
-    "status.pending": "⏳ Waiting",
-    "status.inspecting": "🔍 Checking",
-    "status.downloading": "⬇️ Downloading",
-    "status.paused": "⏸️ Paused",
-    "status.assembling": "⚙️ Merging",
-    "status.completed": "✅ Done",
-    "status.skipped": "📂 Skipped",
-    "status.cancelled": "🛑 Cancelled",
-    "status.failed": "❌ Error",
+    "status.pending": "Waiting",
+    "status.inspecting": "Checking",
+    "status.downloading": "Downloading",
+    "status.paused": "Paused",
+    "status.assembling": "Merging",
+    "status.completed": "Done",
+    "status.skipped": "Skipped",
+    "status.cancelled": "Cancelled",
+    "status.failed": "Error",
     # Navigation tree
-    "tree.all": "📥 All downloads",
-    "tree.active": "⚡ Active",
-    "tree.completed": "✅ Completed",
-    "tree.errors": "⚠️ With errors",
-    "tree.video": "🎬 Video",
-    "tree.audio": "🎧 Music",
-    "tree.files": "📦 Files and archives",
+    "tree.all": "All downloads",
+    "tree.active": "Active",
+    "tree.completed": "Completed",
+    "tree.errors": "With errors",
+    "tree.video": "Video",
+    "tree.audio": "Music",
+    "tree.files": "Files and archives",
     "tree.accessible": "Navigation by download categories and folders",
     "tree.description": (
         "Choose a download category or a save folder. Double-click a folder to open it in "
@@ -397,7 +425,7 @@ MESSAGES: Final[dict[str, str]] = {
     "tree.overview": "Overview",
     "tree.folders": "Download folders",
     "tree.folder_tooltip": "Save folder: {path}",
-    "tree.open_folder": "📁 Open folder in File Explorer",
+    "tree.open_folder": "Open folder in File Explorer",
     # Background workers
     "worker.inspect_failed": "Link check error: {error}",
     "worker.download_failed": "Download failure: {error}",
@@ -417,82 +445,82 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} thr.)",
     "table.paused": "Paused",
     "table.assembling": "Merging / SHA-256",
-    "table.menu.open": "▶️ Open file",
-    "table.menu.reveal": "📁 Show in File Explorer",
-    "table.menu.retry": "🔄 Download again",
-    "table.menu.copy_sha": "🔐 Copy SHA-256",
-    "table.menu.copy_url": "🔗 Copy link",
-    "table.menu.delete": "🗑️ Remove from list",
+    "table.menu.open": "Open file",
+    "table.menu.reveal": "Show in File Explorer",
+    "table.menu.retry": "Download again",
+    "table.menu.copy_sha": "Copy SHA-256",
+    "table.menu.copy_url": "Copy link",
+    "table.menu.delete": "Remove from list",
     # Details panel
     "details.progress.accessible": "Progress of the current or selected download",
-    "details.ready_paste": "✨ Ready — paste a link above to download",
-    "details.more": "ℹ️ Details",
-    "details.less": "🔽 Hide details",
+    "details.ready_paste": "Ready — paste a link above to download",
+    "details.more": "Details",
+    "details.less": "Hide details",
     "details.toggle.accessible": "Show or hide download details",
     "details.engine": "Engine and status:",
     "details.size_source": "Size and source:",
     "details.path": "Path on disk:",
-    "details.open_folder": "📁 Open folder",
-    "details.copy_sha": "🔐 Copy SHA-256",
+    "details.open_folder": "Open folder",
+    "details.copy_sha": "Copy SHA-256",
     "details.url_event": "Link / Event:",
-    "details.ready_select": "✨ Ready — select a task or paste a link",
-    "details.engine.turbo": "🚀 Turbo (curl_cffi)",
-    "details.engine.media": "🎬 Media (yt-dlp)",
+    "details.ready_select": "Ready — select a task or paste a link",
+    "details.engine.turbo": "Turbo (curl_cffi)",
+    "details.engine.media": "Media (yt-dlp)",
     "details.path_pending": "In progress / not set",
     "details.sha_later": "Will be calculated after completion",
     "details.threads": " | {threads} thr.",
-    "details.verifying": "⚙️ Verifying integrity...",
+    "details.verifying": "Verifying integrity...",
     "details.preparing": "Preparing the file...",
     "details.sha_computing": "Calculated after completion",
     # New download window
     "add.quality.best": "Best",
     "add.window_title": "New download — UniLoad Pro",
-    "add.title": "➕ New download",
+    "add.title": "New download",
     "add.subtitle": (
         "Paste a link to a file or video. The program checks the server, determines the "
         "save folder and shows the available quality options."
     ),
-    "add.url_label": "🔗 Download link:",
+    "add.url_label": "Download link:",
     "add.url_accessible": "Download link",
-    "add.inspect": "🔍 Check",
+    "add.inspect": "Check",
     "add.inspect_accessible": "Check the link on the server",
-    "add.badge_ready": "⚡ Ready to check",
+    "add.badge_ready": "Ready to check",
     "add.press_inspect": "Press “Check” or Enter to check the server.",
     "add.name": "Name: {name}",
     "add.size": "Size: {size}",
     "add.folder": "Folder: {folder}",
     "add.mode_pending": "Mode: determined after the check",
     "add.type": "Download type:",
-    "add.video": "🎬 Video",
-    "add.audio": "🎧 Audio",
+    "add.video": "Video",
+    "add.audio": "Audio",
     "add.quality": "Quality from the server:",
     "add.quality_accessible": "Choose video or audio quality",
-    "add.start": "🚀 Start download",
+    "add.start": "Start download",
     "add.enter_url": "Enter a link to check.",
-    "add.badge_inspecting": "🔍 Checking",
+    "add.badge_inspecting": "Checking",
     "add.contacting": "Contacting the server and analyzing formats...",
     "add.playlist": "{name} (playlist: {count})",
-    "add.badge_media": "🎬 Media engine",
+    "add.badge_media": "Media engine",
     "add.media_recognized": "Media recognized. Choose the format and quality.",
     "add.size_depends": "depends on quality",
     "add.media_engine_note": (
         "Engine: yt-dlp + FFmpeg (TLS verification on, files are sorted into the Video and "
         "Music folders)."
     ),
-    "add.badge_single": "🛡️ 1 thread",
+    "add.badge_single": "1 thread",
     "add.mode_single": (
         "Safe single-thread mode (small file, site restriction, or a server without Range "
         "support)."
     ),
-    "add.badge_turbo": "🚀 Turbo, {threads} threads",
+    "add.badge_turbo": "Turbo, {threads} threads",
     "add.mode_turbo": (
         "Turbo mode, {threads} threads, with adaptive protection against blocking."
     ),
     "add.server_hash": " | Server hash: {algo}",
     "add.auto_sha": " | SHA-256 calculated automatically",
     "add.file_ready": "The file was checked and is ready for a safe download.",
-    "add.badge_failed": "❌ Check failed",
-    "add.best_auto": "⭐ Best (automatic)",
+    "add.badge_failed": "Check failed",
+    "add.best_auto": "Best (automatic)",
     # Components window
     "components.title": "Components",
     "components.intro": (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +54,14 @@ class Palette:
     amber: str
     crimson: str
     crimson_hover: str
+    # Fill behind on_accent text (primary button, selected menu or list item): 4.5:1 or more
+    accent_fill: str
+    accent_fill_hover: str
+    # Status text in the table and details: 4.5:1 or more on surface and alternate rows
+    status_info: str
+    status_check: str
+    status_error: str
+    status_idle: str
     # Buttons with a meaning
     primary_focus: str
     primary_disabled: str
@@ -107,6 +116,12 @@ DARK: Final[Palette] = Palette(
     amber="#F59E0B",
     crimson="#EF4444",
     crimson_hover="#DC2626",
+    accent_fill="#2563EB",
+    accent_fill_hover="#1D4ED8",
+    status_info="#60A5FA",
+    status_check="#A78BFA",
+    status_error="#F87171",
+    status_idle="#8B93A1",
     primary_focus="#BFDBFE",
     primary_disabled="#1E293B",
     danger_bg="#450A0A",
@@ -126,6 +141,18 @@ DARK: Final[Palette] = Palette(
     badge_amber_fg="#FCD34D",
     badge_crimson_bg="#450A0A",
     badge_crimson_fg="#FCA5A5",
+    # The percentage is drawn in text_primary (near white) over the fill: 4.5:1 or more
+    progress_fills={
+        TaskStatus.PENDING: "#4B5563",
+        TaskStatus.INSPECTING: "#6D28D9",
+        TaskStatus.DOWNLOADING: "#1D4ED8",
+        TaskStatus.PAUSED: "#B45309",
+        TaskStatus.ASSEMBLING: "#0E7490",
+        TaskStatus.COMPLETED: "#047857",
+        TaskStatus.SKIPPED: "#0E7490",
+        TaskStatus.CANCELLED: "#4B5563",
+        TaskStatus.FAILED: "#B91C1C",
+    },
 )
 
 # Light Windows 11 surfaces; accents darkened to keep text contrast of at least 4.5:1 on white
@@ -157,6 +184,12 @@ LIGHT: Final[Palette] = Palette(
     amber="#B45309",
     crimson="#DC2626",
     crimson_hover="#B91C1C",
+    accent_fill="#2563EB",
+    accent_fill_hover="#1D4ED8",
+    status_info="#2563EB",
+    status_check="#7C3AED",
+    status_error="#DC2626",
+    status_idle="#6B7280",
     primary_focus="#1E3A8A",
     primary_disabled="#E5E7EB",
     danger_bg="#FEE2E2",
@@ -197,6 +230,12 @@ _DWMWA_USE_IMMERSIVE_DARK_MODE: Final[int] = 20
 _DWMWA_CAPTION_COLOR: Final[int] = 35
 _DWMWA_TEXT_COLOR: Final[int] = 36
 _PERSONALIZE_KEY: Final[str] = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+# Settings > Accessibility > Text size: 100..225 (percent). Qt does not apply it by itself.
+_ACCESSIBILITY_KEY: Final[str] = r"Software\Microsoft\Accessibility"
+_TEXT_SCALE_VALUE: Final[str] = "TextScaleFactor"
+MAX_TEXT_SCALE: Final[float] = 2.25
+_FONT_SIZE_PX = re.compile(r"font-size:\s*(\d+)px")
+_text_scale: float = 1.0
 
 
 # Built by scripts/make_icon.py from assets/icon.svg; bundled next to the help files
@@ -260,6 +299,38 @@ def windows_prefers_dark() -> bool:
         return True
 
 
+def windows_text_scale() -> float:
+    """Return the Windows text size setting as a factor (1.0 = 100 %, up to 2.25)."""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _ACCESSIBILITY_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, _TEXT_SCALE_VALUE)
+        percent = int(value)
+    except (OSError, ValueError, TypeError):
+        return 1.0
+    return min(MAX_TEXT_SCALE, max(1.0, percent / 100.0))
+
+
+def text_scale() -> float:
+    """Return the text size factor the interface currently uses."""
+    return _text_scale
+
+
+def scaled(pixels: int) -> int:
+    """Scale a size that holds text (row height, column width) by the text size factor."""
+    return round(pixels * _text_scale)
+
+
+def scale_stylesheet_fonts(qss: str, factor: float) -> str:
+    """Multiply every "font-size: Npx" in a stylesheet by factor."""
+    if factor == 1.0:
+        return qss
+    return _FONT_SIZE_PX.sub(lambda m: f"font-size: {round(int(m.group(1)) * factor)}px", qss)
+
+
 def palette_for_mode(mode: str) -> Palette:
     """Return the palette a theme mode shows right now."""
     if mode == THEME_LIGHT:
@@ -288,8 +359,9 @@ def select_mono_font_family() -> str:
 
 
 def create_ui_font(point_size: int = 10, *, bold: bool = False) -> QFont:
-    """Create a configured UI font with crisp antialiasing."""
-    font = QFont(select_ui_font_family(), point_size)
+    """Create a configured UI font, enlarged by the Windows text size setting."""
+    font = QFont(select_ui_font_family())
+    font.setPointSizeF(point_size * _text_scale)
     if bold:
         font.setWeight(QFont.Weight.DemiBold)
     return font
@@ -297,7 +369,8 @@ def create_ui_font(point_size: int = 10, *, bold: bool = False) -> QFont:
 
 def create_mono_font(point_size: int = 10, *, bold: bool = False) -> QFont:
     """Create a monospaced font so speeds, ETA, and SHA-256 hashes never jitter."""
-    font = QFont(select_mono_font_family(), point_size)
+    font = QFont(select_mono_font_family())
+    font.setPointSizeF(point_size * _text_scale)
     if bold:
         font.setWeight(QFont.Weight.DemiBold)
     return font
@@ -308,16 +381,16 @@ def status_accent_color(status: TaskStatus) -> str:
     p = _active_palette
     mapping = {
         TaskStatus.PENDING: p.text_secondary,
-        TaskStatus.INSPECTING: p.violet,
-        TaskStatus.DOWNLOADING: p.blue,
+        TaskStatus.INSPECTING: p.status_check,
+        TaskStatus.DOWNLOADING: p.status_info,
         TaskStatus.PAUSED: p.amber,
         TaskStatus.ASSEMBLING: p.turbo,
         TaskStatus.COMPLETED: p.emerald,
         TaskStatus.SKIPPED: p.cyan,
-        TaskStatus.CANCELLED: p.text_muted,
-        TaskStatus.FAILED: p.crimson,
+        TaskStatus.CANCELLED: p.status_idle,
+        TaskStatus.FAILED: p.status_error,
     }
-    return mapping.get(status, p.blue)
+    return mapping.get(status, p.status_info)
 
 
 def progress_fill_color(status: TaskStatus) -> str:
@@ -471,7 +544,7 @@ QLineEdit, QComboBox, QSpinBox {{
     border-radius: 8px;
     padding: 8px 12px;
     min-height: 22px;
-    selection-background-color: {p.blue};
+    selection-background-color: {p.accent_fill};
     selection-color: {p.on_accent};
 }}
 
@@ -499,7 +572,7 @@ QComboBox QAbstractItemView {{
     background-color: {p.surface};
     color: {p.text_primary};
     border: 1px solid {p.border_strong};
-    selection-background-color: {p.blue};
+    selection-background-color: {p.accent_fill};
     selection-color: {p.on_accent};
     outline: 0;
     padding: 4px;
@@ -536,13 +609,13 @@ QPushButton:disabled {{
 }}
 
 QPushButton#PrimaryButton {{
-    background-color: {p.blue};
+    background-color: {p.accent_fill};
     color: {p.on_accent};
-    border: 1px solid {p.blue};
+    border: 1px solid {p.accent_fill};
 }}
 
 QPushButton#PrimaryButton:hover {{
-    background-color: {p.blue_hover};
+    background-color: {p.accent_fill_hover};
     border: 1px solid {p.focus};
 }}
 
@@ -691,7 +764,7 @@ QProgressBar {{
 }}
 
 QProgressBar::chunk {{
-    background-color: {p.blue};
+    background-color: {p.progress_fills.get(TaskStatus.DOWNLOADING, p.blue)};
     border-radius: 5px;
 }}
 
@@ -757,7 +830,7 @@ QMenu::item {{
 }}
 
 QMenu::item:selected {{
-    background-color: {p.blue};
+    background-color: {p.accent_fill};
     color: {p.on_accent};
 }}
 
@@ -825,12 +898,16 @@ def theme_notifier() -> ThemeNotifier:
 
 def apply_app_theme(app: QApplication, mode: str = THEME_SYSTEM) -> Palette:
     """Show a theme mode (system, dark or light) in every open window."""
-    global _active_palette, _active_mode
+    global _active_palette, _active_mode, _text_scale
     _active_mode = normalize_theme(mode)
     _active_palette = palette_for_mode(_active_mode)
+    _text_scale = windows_text_scale()
     app.setFont(create_ui_font(10))
     app.setStyleSheet(
-        build_stylesheet(select_ui_font_family(), select_mono_font_family(), _active_palette)
+        scale_stylesheet_fonts(
+            build_stylesheet(select_ui_font_family(), select_mono_font_family(), _active_palette),
+            _text_scale,
+        )
     )
     for widget in app.topLevelWidgets():
         if widget.isWindow() and widget.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
@@ -853,10 +930,11 @@ def follow_windows_theme(app: QApplication) -> None:
 def progress_bar_qss_for_status(status: TaskStatus) -> str:
     """Return a targeted QProgressBar stylesheet matching the task's semantic color."""
     p = _active_palette
-    return (
+    return scale_stylesheet_fonts(
         f"QProgressBar {{ background-color: {p.input}; color: {p.text_primary}; "
         f"border: 1px solid {p.border_strong}; border-radius: 6px; text-align: center; "
         f"font-size: 12px; font-weight: 600; min-height: 20px; }}"
         f"QProgressBar::chunk {{ background-color: {progress_fill_color(status)}; "
-        f"border-radius: 5px; }}"
+        f"border-radius: 5px; }}",
+        _text_scale,
     )
