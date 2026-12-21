@@ -1,0 +1,15 @@
+# Text files: LF in the repository, native line endings in the checkout
+* text=auto
+
+# Windows tooling reads these with CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.isl text eol=crlf
+
+# Binary assets
+*.ico binary
+*.png binary
+*.ttf binary
+*.zip binary
+*.exe binary

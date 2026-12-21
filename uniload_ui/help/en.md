@@ -1,0 +1,326 @@
+# UniLoad Pro Help
+
+## Getting started
+<!-- id: start -->
+
+UniLoad Pro downloads files, video and music. It has two engines:
+
+- **Turbo** — for ordinary files: programs, archives, disk images, documents. The file is split into parts, and the parts are downloaded at the same time over several connections (threads).
+- **Media** — for video sites: YouTube, VK, RuTube, TikTok and others. It runs on yt-dlp and FFmpeg.
+
+The engine is chosen automatically from the link. You do not need to pick it.
+
+**Download a file in three steps:**
+
+1. Copy the link in your browser.
+2. Paste it into the link field at the top of the window (Ctrl+L) and press Enter.
+3. The program checks the link and opens the New download window. For a video, choose the type and quality, then select Start download.
+
+Progress is shown in the table and on the panel below it. Press Enter or double-click to open a finished file.
+
+Press F1 in any window of the program to open Help at the topic for that window.
+
+## New download
+<!-- id: add -->
+
+The New download window opens from the Check and download button, from Enter in the link field, or with Ctrl+N.
+
+1. Paste the link and select Check or press Enter.
+2. The program contacts the server and shows the file name, size, destination folder and download mode.
+3. Select Start download.
+
+**An ordinary file.** The program tells you how many threads it will use. Single-thread mode turns on by itself when:
+
+- the file is smaller than 8 MB;
+- the server cannot send the file in parts;
+- it is a file-sharing service that damages files downloaded over several connections: Google Drive, Mega, Yandex Disk, Cloud Mail.ru.
+
+If the server publishes a checksum for the file, the program compares the download with it. The program also computes SHA-256 for every file.
+
+**Video and music.** Choose the download type:
+
+- Video — video with sound, saved as MP4;
+- Audio — sound only: MP3 at 320 or 192 kbit/s, or uncompressed WAV, as chosen in the quality list.
+
+The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded.
+
+The first video download may take longer than usual: the program downloads FFmpeg once and checks its checksum. See [Components](#components).
+
+## List of links
+<!-- id: import -->
+
+To download many files in a row, put the links into a text file and choose File → Import link list… (Ctrl+O), or select the Import (.txt) button.
+
+The file must have:
+
+- one link per line (empty lines, and lines that start with `#`, are skipped, so you can keep notes);
+- UTF-8 encoding (Notepad's default);
+- no more than 5,000 links and 5 MB.
+
+Files are downloaded one after another. At the end the program shows a report: how many were downloaded, how many were skipped (they were already on disk), and how many failed.
+
+## Managing downloads
+<!-- id: manage -->
+
+The buttons under the link field act on the current download:
+
+- **Pause / Resume** — stop the download without losing what has been downloaded, and continue from the same place. Space does the same in the table.
+- **Cancel** — stop the download and delete its temporary files.
+- **Restart** — start the current download again from the beginning.
+- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk.
+
+One download, or one list of links, runs at a time.
+
+**If a download was interrupted** by a lost connection, a shutdown or closing the program, the downloaded parts are kept for 7 days. Select the entry in the table and choose Download again from its context menu: the download continues from where it stopped, if the server allows it.
+
+**The entry's context menu** (right-click, Shift+F10 or the Menu key):
+
+- Open file (Enter);
+- Show in File Explorer;
+- Download again;
+- Copy SHA-256 — the checksum to verify the file;
+- Copy link;
+- Remove from list (Delete) — the entry leaves the history; the file stays on disk.
+
+On temporary server errors the program retries up to 5 times with pauses. If the server asks to reduce the load (errors 429 and 503), the program lowers the number of threads by itself.
+
+## Main window
+<!-- id: window -->
+
+**On the left is navigation.** The Overview section filters the table:
+
+- All downloads;
+- Active;
+- Completed;
+- With errors;
+- Video, Music, Files and archives.
+
+The Download folders section shows where files are saved. Double-click a folder to open it in File Explorer.
+
+**In the centre is the downloads table.** Its columns are: file name, status, progress, size, speed and time left, and source. Statuses:
+
+| Status | Meaning |
+|---|---|
+| Waiting | The download is queued |
+| Checking | The program is contacting the server |
+| Downloading | The file is being downloaded |
+| Paused | The download is paused |
+| Merging | Parts are being joined and SHA-256 computed |
+| Done | The file is downloaded and verified |
+| Skipped | This file is already on disk |
+| Cancelled | The download was cancelled |
+| Error | The download failed; the reason is on the details panel |
+
+**At the bottom is the details panel** for the selected or current download. Details (Ctrl+I) shows the engine, size, path on disk, link and SHA-256.
+
+**The status bar** shows free disk space and the state of the FFmpeg and Deno components.
+
+## Where files are saved
+<!-- id: files -->
+
+By default:
+
+- video goes to the Windows Videos folder;
+- music goes to the Windows Music folder;
+- other files go to Downloads\UniLoad.
+
+Inside these folders, files are sorted into per-site subfolders, for example `Videos\youtube.com`. You can change the folders in Settings: see [Settings: folders](#settings-folders).
+
+**Files with the same name are not overwritten.** If a file with the same name and the same size already exists, the download is skipped. If the file is different, a number is added to the new file's name: `file (1).zip`.
+
+**Protection from dangerous files.** Downloaded files get the Windows "from the internet" mark, so Windows SmartScreen checks them when they are run. UniLoad Pro also asks for confirmation before it opens a program, script or disk image.
+
+**Checksum.** SHA-256 is computed for every downloaded file. Copy it and compare it with the checksum on the file author's site: if they match, the file has not been altered.
+
+## Settings: language
+<!-- id: settings-language -->
+
+Tools → Settings… → Language (Ctrl+,). The interface is available in Kazakh, Russian and English.
+
+On first launch UniLoad Pro uses the Windows language. If Windows uses another language, English is used. A new language takes effect after a restart: the program offers to restart by itself.
+
+## Settings: appearance
+<!-- id: settings-appearance -->
+
+Tools → Settings… → Appearance. Themes:
+
+- **Same as Windows** (default) — light or dark, the same as Windows apps. The mode is set in Windows: Settings → Personalization → Colors. If you switch it there, the program switches straight away.
+- **Dark**.
+- **Light**.
+
+The theme changes immediately, without a restart.
+
+## Settings: downloads
+<!-- id: settings-downloads -->
+
+Tools → Settings… → Downloads. Here you set the number of threads per file: from 1 to 32, 8 by default. Default returns it to 8.
+
+- More threads speed up downloads from fast servers.
+- A file is split into parts of at least 8 MB, so small files get fewer threads: a 20 MB file downloads over 2 threads, a file under 8 MB over one.
+- Above 16 threads, some servers treat the download as an attack and block it for a while. If downloads start breaking off, lower the number of threads.
+- For video sites the program uses no more than 16 threads.
+- Google Drive, Mega, Yandex Disk and Cloud Mail.ru always download over a single thread.
+
+Settings cannot be changed while a download is running.
+
+## Settings: folders
+<!-- id: settings-folders -->
+
+Tools → Settings… → Folders. You can set separate folders for video, music and other files.
+
+- Browse… — choose a folder;
+- Default — return to the standard folder.
+
+The program does not let you choose:
+
+- a Windows system folder;
+- the folder where UniLoad Pro keeps its own data;
+- a folder on a drive that is disconnected or write-protected.
+
+If the drive with the chosen folder is disconnected (an external drive, for example), the program tells you when a download starts. Connect the drive or choose another folder.
+
+## Components
+<!-- id: components -->
+
+Tools → Components… shows the three components that video and music downloads need:
+
+- **yt-dlp** — downloads from video sites;
+- **FFmpeg** — merges video with sound and converts formats;
+- **Deno** — runs YouTube's checks.
+
+The window does not open while a download is running.
+
+**Updating yt-dlp.** Video sites often change, and yt-dlp is updated to keep up with them. If videos stop downloading, select Check for updates. Before installing, the program:
+
+1. verifies the yt-dlp developers' digital signature with a key built into UniLoad Pro;
+2. checks the checksum of the downloaded archive;
+3. tests the new version in a separate process.
+
+If any check fails, the update is not installed. The new version is used after a restart.
+
+If the updated yt-dlp fails to start, the program returns to the built-in version by itself and tells you. Return to the built-in version does the same by hand.
+
+**FFmpeg and Deno.** Reinstall (or Install) downloads a verified version whose checksum is built into the program. The working copy is replaced only after a successful check, so a failed attempt breaks nothing.
+
+FFmpeg is downloaded automatically with the first video download. Without Deno some YouTube videos may fail to download: if the status bar shows a warning next to Deno, select Install.
+
+## Security and local network
+<!-- id: security -->
+
+UniLoad Pro protects your computer and your home network:
+
+- **Certificate checks.** Every HTTPS connection is verified; the check cannot be turned off.
+- **Home network protection.** The program does not open links to addresses inside your network: a router, a network storage device, 192.168.x.x, localhost. This stops websites from using the downloader to reach your devices. The protection also covers redirects and video sites.
+- **Sign-in data.** When a site redirects to another site, sign-in data and cookies are not passed on.
+- **Safe file names.** Characters and reserved names that Windows forbids are replaced.
+- **The "from the internet" mark.** Downloaded files are marked the same way a browser marks them.
+
+**The Local network button.** To download from your own network storage or another device at home, select Local network. While the button is on, links to home addresses are allowed; its state is kept after a restart. Turn it on only for your own devices, and turn it off when you are done. It cannot be switched during a download.
+
+## Keyboard shortcuts
+<!-- id: keys -->
+
+| Keys | Action |
+|---|---|
+| F1 | Help for the current window |
+| Ctrl+L | Go to the link field |
+| Enter (in the link field) | Check the link |
+| Ctrl+N | New download |
+| Ctrl+O | Import a list of links |
+| Ctrl+, | Settings |
+| Ctrl+I | Show or hide details |
+| Ctrl+Shift+O | Open the folder of the selected download |
+| F5 | Refresh the list |
+| Enter (in the table) | Open the file |
+| Space (in the table) | Pause / Resume |
+| Delete (in the table) | Remove the entry from the list |
+| Shift+F10 or the Menu key | The entry's context menu |
+| Alt or F10 | Go to the menu bar |
+
+You can use the program without a mouse. It works with the NVDA and Windows Narrator screen readers: every control has a label, and progress is announced without extra noise.
+
+## Troubleshooting
+<!-- id: troubleshooting -->
+
+**A video does not download, or downloads without sound.**
+
+- Open Tools → Components….
+- Select Check for updates for yt-dlp.
+- If Deno is not found, install it.
+- If FFmpeg is damaged, reinstall it.
+
+**"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser.
+
+**Downloads often break off.** The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
+
+**"Connection to the internal address … was blocked".** Home network protection was triggered. If it is your own device, turn on Local network.
+
+**"Not enough disk space".** The program keeps a margin: free space must be at least 500 MB and at least twice the size of the file, because the parts and the finished file are on disk together for a while. Free up space or choose a folder on another drive.
+
+**"The download folder is unavailable".** Connect the drive or choose another folder in Settings.
+
+**"UniLoad Pro is already running".** Only one copy of the program can run at a time. Find its window on the taskbar.
+
+**An error keeps coming back.** Details are written to the program log: see [Program data](#data).
+
+## Program data
+<!-- id: data -->
+
+The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste this path into the File Explorer address bar.
+
+| What | Where |
+|---|---|
+| History and settings | `state.db` |
+| Activity log | `logs` folder |
+| Unfinished parts (kept for 7 days) | `staging` folder |
+| FFmpeg and Deno installed by the program | `bin` folder |
+| yt-dlp updates | `components\yt-dlp` folder |
+| Downloaded installer of a new version | `updates` folder |
+
+Links are masked in the log: access keys and their parameters are not written.
+
+The program itself only goes online:
+
+- to your links;
+- to download or check components (FFmpeg with the first video download; the others only when you ask in the Components window);
+- when you check for program updates.
+
+No information about you or your computer is collected or sent.
+
+## Key features
+<!-- id: features -->
+
+- **Two engines in one program.** A Turbo engine for files and a Media engine for video sites, chosen automatically.
+- **Speed with care.** Up to 32 threads per file. When a server limits downloads, the number of threads drops by itself, and file-sharing services that damage files downloaded over several connections use a single thread.
+- **Integrity.** Parts are checked, SHA-256 is computed for every file, and the file is compared with the server's checksum when the server provides one.
+- **Verified updates.** A yt-dlp update is installed only after its digital signature is verified and the update passes a self-test, and it rolls back by itself if it fails.
+- **Protection.** HTTPS checks, home network protection, the "from the internet" mark, and a warning before programs are run.
+- **Resume after a failure.** Unfinished parts are kept for 7 days.
+- **Three languages.** Kazakh, Russian and English interface and help.
+- **Accessibility.** Full keyboard control and screen reader support.
+- **Dark and light themes**, including an automatic one that follows Windows.
+
+## Installation and updates
+<!-- id: updates -->
+
+**Installation.** Run `UniLoadPro_v…_Setup_win_amd64.exe` and choose a language: both the installer and the program will use it. The program is installed for you only, without administrator rights, into `%LOCALAPPDATA%\Programs\UniLoad Pro`. The installer creates a Start menu shortcut and, if you like, a desktop shortcut.
+
+You do not have to install the program: the portable ZIP archive contains the same program. Extract it into any folder and run `UniLoadPro.exe`.
+
+**Updates.** If the Help menu has Check for program updates…, you can install a new version straight from the program. Before it starts the installer, the program:
+
+1. verifies the Sauransoft digital signature on the update description;
+2. checks the size and checksum of the downloaded installer.
+
+If any check fails, the update is not installed. During installation the program closes and then opens again. Settings, history and downloaded files are kept.
+
+**Uninstalling.** Windows Settings → Apps → Installed apps → UniLoad Pro → Uninstall. Downloaded files, history and settings are kept. To remove them as well, delete the `%LOCALAPPDATA%\UniLoadPro` folder: see [Program data](#data).
+
+## About
+<!-- id: about -->
+
+The program version and the list of changes are in Help → About UniLoad Pro.
+
+Developer: Sauransoft. © 2026 Sauransoft. All rights reserved.
+
+The interface is built on Qt and PySide6 under the LGPL-3.0 license: you may replace the Qt libraries in the program folder with your own version. Video and music are downloaded with yt-dlp, FFmpeg and Deno, files with curl_cffi. The license texts are in the `licenses` folder next to the program. Open the licenses folder in the About window opens it.

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Small sizes (16-24 px): the inner stream would blur, so one bold U and the arrow -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#065A51"/>
+      <stop offset="1" stop-color="#03302B"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="96" height="96" rx="20" fill="url(#bg)"/>
+  <path d="M23 18 V51 a27 27 0 0 0 54 0 V18" fill="none" stroke="#34D399" stroke-width="15" stroke-linecap="round"/>
+  <path d="M50 16 V62 M37 49 L50 62 L63 49" fill="none" stroke="#F8FAFC" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

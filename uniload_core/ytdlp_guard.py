@@ -1,0 +1,301 @@
+"""SSRF enforcement for every network connection yt-dlp makes.
+
+yt-dlp performs its own HTTP requests (pages, redirects, manifests, fragments, websockets),
+so checking only the URL handed to it is not enough. This module enforces the policy at
+the point of connection:
+
+* Python-socket handlers (urllib, requests/urllib3, websockets): the host is resolved once,
+  every resolved address is checked, and the socket is opened to the checked IP literal.
+  This covers every redirect hop and closes the DNS-rebinding window. TLS still verifies
+  the original hostname, because the HTTP clients pass it separately as SNI.
+* curl_cffi handler (browser impersonation): redirects are followed manually, each hop is
+  validated and its DNS pinned via CURLOPT_RESOLVE, credentials are dropped on origin change.
+
+Enforcement is active only while a guarded YoutubeDL is open with protection enabled, so the
+rest of the process (and LAN mode) is unaffected. If yt-dlp internals change so the guard
+cannot be installed, guarded sessions refuse to start (fail closed).
+"""
+
+from __future__ import annotations
+
+import logging
+import socket
+import threading
+import urllib.parse
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Final
+
+import curl_cffi.requests
+import yt_dlp
+from curl_cffi.requests.errors import RequestsError
+
+from uniload_core.i18n import tr
+from uniload_core.netpin import apply_resolve_pins
+from uniload_core.security import (
+    SecurityError,
+    is_forbidden_ip_text,
+    prepare_request_target,
+    strip_credentials_on_redirect,
+    validate_redirect,
+)
+
+logger = logging.getLogger(__name__)
+
+_REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_CURL_MAX_REDIRECTS: Final[int] = 5
+
+_state_lock = threading.Lock()
+_enforcing_sessions = 0
+_allowed_endpoints: Counter[tuple[str, int]] = Counter()
+_install_lock = threading.Lock()
+_installed = False
+_install_error: str | None = None
+# Deno chosen by the component manager (the program's own copy wins over others)
+_deno_path: str | None = None
+
+
+def configure_js_runtime(deno_path: Path | None) -> None:
+    """Tell every yt-dlp session opened from now on which Deno executable to use."""
+    global _deno_path
+    _deno_path = str(deno_path) if deno_path is not None else None
+
+
+class SSRFConnectionBlocked(ConnectionRefusedError):
+    """Raised instead of connecting yt-dlp to a local, private or reserved address."""
+
+
+class GuardUnavailableError(SecurityError):
+    """Raised when protection is required but yt-dlp internals could not be hooked."""
+
+
+def _is_enforcing() -> bool:
+    with _state_lock:
+        return _enforcing_sessions > 0
+
+
+def _is_allowed_endpoint(host: str, port: int) -> bool:
+    with _state_lock:
+        return _allowed_endpoints[(host.strip("[]").lower(), int(port))] > 0
+
+
+def _proxy_endpoint(proxy: str) -> tuple[str, int] | None:
+    """Return (host, port) of a proxy URL so connections to it are never blocked."""
+    parsed = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+    if not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    default_port = 443 if parsed.scheme.lower() == "https" else 1080 if "socks" in (
+        parsed.scheme.lower()
+    ) else 80
+    return parsed.hostname.lower(), port or default_port
+
+
+def resolve_checked_addresses(host: str, port: int) -> list[str]:
+    """Resolve host and return its addresses; raise if any of them is non-global."""
+    clean_host = host.strip("[]")
+    infos = socket.getaddrinfo(clean_host, port, 0, socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        ip_text = str(sockaddr[0]).split("%", 1)[0]
+        if is_forbidden_ip_text(ip_text):
+            raise SSRFConnectionBlocked(
+                tr("core.guard.internal_blocked", ip=ip_text, host=clean_host)
+            )
+        if ip_text not in addresses:
+            addresses.append(ip_text)
+    if not addresses:
+        raise OSError(tr("core.guard.resolve_failed", host=clean_host))
+    return addresses
+
+
+def _wrap_connect(original: Callable[..., socket.socket]) -> Callable[..., socket.socket]:
+    """Wrap a create_connection(address, ...) function with the SSRF policy."""
+
+    def guarded(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+        host, port = address
+        if not _is_enforcing() or _is_allowed_endpoint(host, port):
+            return original(address, *args, **kwargs)
+        last_error: OSError | None = None
+        for ip_text in resolve_checked_addresses(host, port):
+            try:
+                return original((ip_text, port), *args, **kwargs)
+            except OSError as exc:
+                last_error = exc
+        raise last_error or OSError(tr("core.guard.connect_failed", host=host, port=port))
+
+    guarded.__uniload_guard__ = True  # type: ignore[attr-defined]
+    return guarded
+
+
+def _patch_attr(module: Any, attr: str) -> None:
+    current = getattr(module, attr)
+    if getattr(current, "__uniload_guard__", False):
+        return
+    setattr(module, attr, _wrap_connect(current))
+
+
+def install_guard() -> None:
+    """Hook yt-dlp's connection functions once per process (idempotent)."""
+    global _installed, _install_error
+    with _install_lock:
+        if _installed or _install_error is not None:
+            return
+        try:
+            import urllib3.util.connection as urllib3_connection
+            from yt_dlp.networking import _helper, _urllib
+
+            _patch_attr(urllib3_connection, "create_connection")
+            _patch_attr(_urllib, "create_connection")
+            for optional in ("_requests", "_websockets"):
+                try:
+                    module = __import__(f"yt_dlp.networking.{optional}", fromlist=["x"])
+                except ImportError:
+                    continue
+                if hasattr(module, "create_connection"):
+                    _patch_attr(module, "create_connection")
+            if not hasattr(_helper, "create_connection"):
+                raise AttributeError("yt_dlp.networking._helper.create_connection missing")
+            _installed = True
+        except (ImportError, AttributeError) as exc:
+            _install_error = str(exc)
+            logger.error("yt-dlp network guard could not be installed: %s", exc)
+
+
+def guard_is_available() -> bool:
+    """Return True when connection-level SSRF enforcement is active for yt-dlp."""
+    install_guard()
+    return _installed
+
+
+@contextmanager
+def _enforcement(enabled: bool, proxy: str | None) -> Iterator[None]:
+    global _enforcing_sessions
+    endpoint = _proxy_endpoint(proxy) if proxy else None
+    with _state_lock:
+        if endpoint is not None:
+            _allowed_endpoints[endpoint] += 1
+        if enabled:
+            _enforcing_sessions += 1
+    try:
+        yield
+    finally:
+        with _state_lock:
+            if enabled:
+                _enforcing_sessions -= 1
+            if endpoint is not None:
+                _allowed_endpoints[endpoint] -= 1
+                if _allowed_endpoints[endpoint] <= 0:
+                    del _allowed_endpoints[endpoint]
+
+
+class _GuardedCurlSession(curl_cffi.requests.Session):
+    """curl_cffi Session that validates and pins every redirect hop itself."""
+
+    def __init__(self, *args: Any, uniload_enforce: bool = True, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._uniload_enforce = uniload_enforce
+
+    def request(self, method: Any, url: str, *args: Any, **kwargs: Any) -> Any:
+        if not self._uniload_enforce:
+            return super().request(method, url, *args, **kwargs)
+
+        max_redirects = kwargs.pop("max_redirects", None) or _DEFAULT_CURL_MAX_REDIRECTS
+        kwargs["allow_redirects"] = False
+        current_url = url
+        response: Any = None
+        for _ in range(max_redirects + 1):
+            try:
+                validated, pins = prepare_request_target(current_url, allow_private_ips=False)
+            except SecurityError as exc:
+                raise RequestsError(tr("core.guard.request_blocked", error=exc)) from exc
+            apply_resolve_pins(self, pins)
+            response = super().request(method, validated, *args, **kwargs)
+            status = int(response.status_code)
+            location = response.headers.get("location")
+            if status not in _REDIRECT_STATUSES or not location:
+                return response
+            try:
+                next_url = validate_redirect(validated, location, allow_private_ips=False)
+            except SecurityError as exc:
+                response.close()
+                raise RequestsError(tr("core.guard.redirect_blocked", error=exc)) from exc
+            response.close()
+            if status == 303 or (status in {301, 302} and str(method).upper() == "POST"):
+                method = "GET"
+                kwargs["data"] = None
+            headers = kwargs.get("headers")
+            if headers:
+                kwargs["headers"] = strip_credentials_on_redirect(
+                    dict(headers), validated, next_url
+                )
+            current_url = next_url
+        return response
+
+
+def _make_guarded_curl_handler() -> type | None:
+    try:
+        from yt_dlp.networking._curlcffi import CurlCFFIRH
+    except ImportError:
+        return None
+
+    class GuardedCurlCFFIRH(CurlCFFIRH):
+        """yt-dlp curl_cffi handler whose sessions enforce the SSRF policy per hop."""
+
+        uniload_enforce = True
+
+        def _create_instance(self, cookiejar: Any = None) -> Any:
+            return _GuardedCurlSession(cookies=cookiejar, uniload_enforce=self.uniload_enforce)
+
+    # yt-dlp derives RH_KEY from the class name: keep "CurlCFFI" so it replaces the original
+    GuardedCurlCFFIRH.__name__ = CurlCFFIRH.__name__
+    GuardedCurlCFFIRH.__qualname__ = CurlCFFIRH.__qualname__
+    return GuardedCurlCFFIRH
+
+
+_GUARDED_CURL_HANDLER = _make_guarded_curl_handler()
+
+
+class GuardedYoutubeDL(yt_dlp.YoutubeDL):
+    """YoutubeDL that swaps the curl_cffi handler for the policy-enforcing one."""
+
+    def __init__(self, params: dict[str, Any], *, enforce_ssrf: bool) -> None:
+        self._uniload_enforce = enforce_ssrf
+        super().__init__(params)
+
+    def build_request_director(self, handlers: Any, preferences: Any = None) -> Any:
+        guarded = _GUARDED_CURL_HANDLER
+        if guarded is not None:
+            base = guarded.__mro__[1]
+            handlers = [guarded if handler is base else handler for handler in handlers]
+        director = super().build_request_director(handlers, preferences)
+        if guarded is not None:
+            for handler in director.handlers.values():
+                if isinstance(handler, guarded):
+                    setattr(handler, "uniload_enforce", self._uniload_enforce)  # noqa: B010
+        return director
+
+
+@contextmanager
+def open_youtube_dl(
+    params: dict[str, Any],
+    *,
+    enforce_ssrf: bool,
+    proxy: str | None = None,
+) -> Iterator[GuardedYoutubeDL]:
+    """Open a YoutubeDL whose every connection obeys the SSRF policy while it is open."""
+    if enforce_ssrf and not guard_is_available():
+        raise GuardUnavailableError(
+            tr("core.guard.unavailable")
+        )
+    if _deno_path is not None and "js_runtimes" not in params:
+        params = {**params, "js_runtimes": {"deno": {"path": _deno_path}}}
+    with _enforcement(enforce_ssrf, proxy), GuardedYoutubeDL(
+        params, enforce_ssrf=enforce_ssrf
+    ) as ydl:
+        yield ydl

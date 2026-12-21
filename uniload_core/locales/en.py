@@ -1,0 +1,578 @@
+"""English interface text (same keys and placeholders as ru.py)."""
+
+from __future__ import annotations
+
+from typing import Final
+
+MESSAGES: Final[dict[str, str]] = {
+    # Storage
+    "storage.error.folder_unavailable": (
+        "The download folder is unavailable: {path}. Check that the drive is connected, or "
+        "choose another folder in Settings."
+    ),
+    # Menu bar
+    "menu.file": "&File",
+    "menu.file.new": "New download…\tCtrl+N",
+    "menu.file.import": "Import link list…\tCtrl+O",
+    "menu.file.exit": "Exit",
+    "menu.tools": "&Tools",
+    "menu.tools.settings": "Settings…\tCtrl+,",
+    "menu.help": "&Help",
+    "menu.help.about": "About UniLoad Pro",
+    "menu.tools.components": "Components…",
+    "menu.help.contents": "Help\tF1",
+    "menu.help.check_updates": "Check for program updates…",
+    # Settings window
+    "settings.title": "Settings",
+    "settings.sections.accessible": "Settings sections",
+    "settings.section.downloads": "Downloads",
+    "settings.section.folders": "Folders",
+    "settings.ok": "OK",
+    "settings.cancel": "Cancel",
+    "settings.reset_default": "Default",
+    "settings.saved_status": "Settings saved",
+    "settings.busy_title": "Download in progress",
+    "settings.busy_text": (
+        "Settings can be changed once the current download finishes or after you cancel it."
+    ),
+    "settings.threads.label": "&Threads per file:",
+    "settings.threads.accessible": "Number of threads per file, from {min} to {max}",
+    "settings.threads.hint": (
+        "Default is {default}. More threads speed up downloads from fast servers. A file "
+        "is split into parts of at least 8 MB, so small files get fewer threads: a 20 MB "
+        "file downloads in 2 threads, a file under 8 MB in one."
+    ),
+    "settings.threads.reset_accessible": "Restore the default number of threads",
+    "settings.threads.warning": (
+        "More than {threshold} threads: some servers treat this as an attack and "
+        "temporarily block the download. For video sites the program still uses at most "
+        "{media_max} threads."
+    ),
+    "settings.threads.single_thread_sites": (
+        "Google Drive, Mega, Yandex Disk and Cloud Mail.ru always download in a single "
+        "thread: these sites corrupt files downloaded in several threads."
+    ),
+    "settings.folders.intro": (
+        "Where to save downloads. Inside the chosen folder, files are sorted into "
+        "subfolders by site."
+    ),
+    "settings.folder.video": "&Video:",
+    "settings.folder.music": "&Music:",
+    "settings.folder.files": "&Other files:",
+    "settings.folder.video.name": "video",
+    "settings.folder.music.name": "music",
+    "settings.folder.files.name": "other files",
+    "settings.folder.path_accessible": "Folder for {name}",
+    "settings.folder.browse": "Browse…",
+    "settings.folder.browse_accessible": "Choose a folder for {name}",
+    "settings.folder.reset_accessible": "Restore the default folder for {name}",
+    "settings.folder.default_hint.video": "Default: the Windows Videos folder",
+    "settings.folder.default_hint.music": "Default: the Windows Music folder",
+    "settings.folder.default_hint.files": "Default: Downloads\\UniLoad",
+    "settings.folder.custom_hint": "Custom folder selected",
+    "settings.folder.pick_title": "Folder for {name}",
+    "settings.folder.invalid_title": "This folder cannot be used",
+    "settings.folder.error.not_absolute": "Enter the full path to the folder.",
+    "settings.folder.error.unavailable": (
+        "The folder is unavailable: {path}. Check that the drive is connected."
+    ),
+    "settings.folder.error.system": (
+        "This is a Windows system folder: {path}. Choose a folder for your own files."
+    ),
+    "settings.folder.error.app_data": (
+        "UniLoad Pro keeps its own service data in this folder: {path}. Choose another "
+        "folder."
+    ),
+    "settings.folder.error.not_dir": "This is not a folder: {path}.",
+    "settings.folder.error.read_only": (
+        "Files cannot be written to this folder: {path}. Choose another folder or check "
+        "the access permissions."
+    ),
+    "settings.section.language": "Language",
+    "settings.language.label": "Interface &language:",
+    "settings.language.accessible": "Interface language",
+    "settings.language.hint": (
+        "The language changes after the program restarts. On first launch UniLoad Pro uses "
+        "the Windows display language."
+    ),
+    "settings.language.restart_title": "Restart the program",
+    "settings.language.restart_text": (
+        "The interface language will change after a restart. Restart UniLoad Pro now?"
+    ),
+    "settings.section.appearance": "Appearance",
+    "settings.theme.label": "&Theme:",
+    "settings.theme.accessible": "Interface theme",
+    "settings.theme.system": "Same as Windows",
+    "settings.theme.dark": "Dark",
+    "settings.theme.light": "Light",
+    "settings.theme.hint": (
+        "The theme changes immediately, without a restart. “Same as Windows” follows the "
+        "Windows app mode (Settings → Personalization → Colors) and switches along with it."
+    ),
+    # About window
+    "about.title": "About UniLoad Pro",
+    "about.version": "Version {version}",
+    "about.developer": "Developer: {developer}",
+    "about.developer_name": "Sauransoft",
+    "about.copyright": "© {year} {developer}. All rights reserved.",
+    "about.whats_new_heading": "What's new in version {version}",
+    "about.whats_new_accessible": "List of changes in this version",
+    "about.whats_new_body": (
+        "• An installer in Kazakh, Russian and English. It installs the program for the "
+        "current user without administrator rights and creates a Start menu shortcut and, "
+        "if you like, a desktop shortcut. Remove it in Windows Settings → Apps; downloaded "
+        "files, history and settings are kept.\n• The language chosen in the installer "
+        "becomes the program's language on first launch.\n• Program updates verified with "
+        "the Sauransoft digital signature and the installer's checksum. Help → Check for "
+        "program updates… appears once the program's website is live.\n• Help has a new "
+        "topic, Installation and updates."
+    ),
+    "about.third_party_heading": "Third-party components",
+    "about.third_party_body": (
+        "The interface is built with Qt and PySide6 (Qt for Python) under the LGPL-3.0 "
+        "license. You may replace the Qt libraries in the program folder with your own "
+        "version. Media is downloaded with yt-dlp, FFmpeg and Deno, files with curl_cffi. "
+        "The license texts are in the licenses folder next to the program."
+    ),
+    "about.open_licenses": "Open the licenses folder",
+    "about.licenses_missing_title": "Folder not found",
+    "about.licenses_missing": (
+        "The licenses folder was not found: {path}. Reinstall the program from the "
+        "original archive."
+    ),
+    "about.close": "Close",
+    # Download core and engines
+    "core.component.bad_redirect": "Invalid redirect without a Location header.",
+    "core.component.http_status": "The server returned HTTP code {status}.",
+    "core.component.archive_too_large": "The archive exceeds the safe download size limit.",
+    "core.component.too_many_redirects": "Too many redirects while downloading a component.",
+    "core.component.member_too_large": "The file {name} exceeds the safe size limit.",
+    "core.component.unpack_overflow": "The archive exceeded the size limit while unpacking.",
+    "core.component.extracted_broken": "The extracted file {name} is damaged or empty.",
+    "core.component.checksum_mismatch": (
+        "The SHA-256 checksum of the {name} archive does not match the one built into the "
+        "program: the archive was rejected."
+    ),
+    "core.component.install_failed": "Could not install {name}: {error}",
+    "core.component.binaries_missing": (
+        "ffmpeg.exe and ffprobe.exe were not found in the FFmpeg archive."
+    ),
+    "core.db.interrupted": (
+        "Download interrupted: the program was closed or crashed. Choose “Download again” "
+        "to continue where it stopped."
+    ),
+    "core.inspect.audio_format": "Audio {bitrate} ({ext})",
+    "core.inspect.http_rejected": "The server rejected the inspection request (HTTP {status}).",
+    "core.too_many_redirects": "Too many redirects.",
+    "core.inspect.media_network_error": "Network error while analyzing the media link: {error}",
+    "core.import.not_found": "File not found: {path}",
+    "core.import.too_large": "The link list file is too large (maximum {max_mb} MB).",
+    "core.cancelled_by_user": "Download cancelled by the user.",
+    "core.progress.inspecting": "[{index}/{count}] Inspecting the link...",
+    "core.operation_cancelled": "Operation cancelled by the user.",
+    "core.internal_error": "Internal error: {error_type}: {error}",
+    "core.progress.error": "Error: {reason}",
+    "core.disk.insufficient": (
+        "Not enough disk space: {free_mb} MB available, {required_mb} MB required."
+    ),
+    "core.guard.internal_blocked": (
+        "Connection to the internal address {ip} (host {host}) was blocked. Turn on “Local "
+        "network” if this is your own resource."
+    ),
+    "core.guard.resolve_failed": "Could not resolve the address of host {host}.",
+    "core.guard.connect_failed": "Could not connect to {host}:{port}.",
+    "core.guard.request_blocked": "Request blocked by the security policy: {error}",
+    "core.guard.redirect_blocked": "Redirect blocked: {error}",
+    "core.guard.unavailable": (
+        "The yt-dlp network guard is unavailable (incompatible yt-dlp version). Media "
+        "download was stopped for security reasons."
+    ),
+    "core.eta.hours": "{hours} h {minutes:02d} min",
+    "core.eta.minutes": "{minutes} min {seconds:02d} s",
+    "core.eta.seconds": "{seconds} s",
+    "core.media.installing_components": "Installing verified FFmpeg/FFprobe components...",
+    "core.media.internal_blocked": "A request to the internal network was blocked: {error}",
+    "core.media.already_exists": "The file already exists (skipped)...",
+    "core.media.untitled": "Media",
+    "core.media.postprocessing": "Processing and merging (FFmpeg)...",
+    "core.media.preparing": "[{index}/{count}] Preparing the media stream...",
+    "core.media.nothing_downloaded": (
+        "Nothing was downloaded: the source returned no available file (empty playlist, or "
+        "all items were filtered out or unavailable)."
+    ),
+    "core.downloaded": "Downloaded: {name}",
+    "core.media.processing_done": "Processing complete",
+    "core.turbo.assembly_cancelled": "Merging cancelled by the user.",
+    "core.turbo.size_mismatch": (
+        "File integrity check failed: received {actual} bytes instead of {expected}."
+    ),
+    "core.turbo.checksum_mismatch": "The server checksum ({algo}) does not match.",
+    "core.turbo.already_exists": "The file already exists (skipped): {name}",
+    "core.turbo.mode_multi": "Turbo, {threads} threads",
+    "core.turbo.mode_single": "Safe single-thread mode",
+    "core.turbo.verifying": "Verifying integrity: {name}",
+    "core.turbo.segment_incomplete": "Segment {index} is incomplete ({size}/{expected} bytes).",
+    "core.turbo.rate_limited": "The server limited the speed (HTTP {status}).",
+    "core.turbo.segment_failed": "Segment {index} failed: {error}",
+    "core.turbo.assembling": "Merging parts: {name}",
+    "core.turbo.bad_redirect": "Invalid redirect without a Location header.",
+    "core.turbo.http_error": "The server returned HTTP error {status}.",
+    "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
+    "core.turbo.segment_status": "Unexpected HTTP status for a segment: {status}.",
+    "core.turbo.content_range_mismatch": "The Content-Range header does not match the request.",
+    "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
+    "core.turbo.segment_redirects": "Too many redirects while downloading a segment.",
+    "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
+    "core.turbo.resume_bad_range": (
+        "The server returned a wrong range while resuming; the file will be downloaded "
+        "again."
+    ),
+    "core.turbo.oversized": (
+        "The server sent more data than it announced ({total} bytes); the download was "
+        "stopped."
+    ),
+    "core.turbo.connection_dropped": "The connection dropped ({downloaded}/{total} bytes).",
+    "core.turbo.requests_limited": "The server limited requests (HTTP {status}).",
+    "core.turbo.download_error": "File download error: {error}",
+    "core.component.downloading": "Downloading {name} {version} ({arch})...",
+    "core.component.verifying": "Verifying the SHA-256 checksum of the {name} archive...",
+    "core.component.unpacking": "Unpacking {name}...",
+    "core.component.binary_missing": "The file {name} was not found in the archive.",
+    "core.ytdlp.broken_copy": "The downloaded copy of yt-dlp is damaged or incomplete.",
+    "core.ytdlp.bad_archive": "The yt-dlp archive has an invalid structure and was rejected.",
+    "core.ytdlp.signature_failed": (
+        "The yt-dlp digital signature did not verify: the files were rejected."
+    ),
+    "core.ytdlp.download_failed": "Could not download the yt-dlp update: {error}",
+    "core.ytdlp.self_test_failed": (
+        "The new yt-dlp version failed its self-test and was not installed: {reason}"
+    ),
+    "core.ytdlp.checking": "Looking for the latest yt-dlp version...",
+    "core.ytdlp.downloading": "Downloading yt-dlp {version}...",
+    "core.ytdlp.verifying": "Verifying the yt-dlp digital signature...",
+    "core.ytdlp.unpacking": "Unpacking yt-dlp...",
+    "core.ytdlp.self_testing": "Self-testing the new yt-dlp version...",
+    "core.app_update.signature_failed": (
+        "The update's signature did not verify with the Sauransoft key: the update was "
+        "rejected."
+    ),
+    "core.app_update.bad_manifest": (
+        "The update description is damaged or meant for another program."
+    ),
+    "core.app_update.not_configured": "The program update server is not connected yet.",
+    "core.app_update.download_failed": "Could not download the update: {error}",
+    "core.app_update.checking": "Checking for a new version of UniLoad Pro...",
+    "core.app_update.downloading": "Downloading UniLoad Pro {version}...",
+    "core.app_update.verifying": "Verifying the installer's checksum...",
+    "core.app_update.checksum_failed": (
+        "The installer does not match the signed update description: the file was rejected."
+    ),
+    "core.app_update.windows_only": "Updates can only be installed on Windows.",
+    "core.app_update.start_failed": "Could not start the installer: {error}",
+    # Main window
+    "main.url.placeholder": "🔗 Paste a link to a file, video or music and press Enter...",
+    "main.url.accessible": "Quick link input for downloading",
+    "main.url.description": "Paste a link and press Enter to check it and choose the quality.",
+    "main.add": "🔍 Check and download",
+    "main.add.accessible": "Check the link and start downloading",
+    "main.add.tooltip": "Open the link check window (Ctrl+N)",
+    "main.import": "📂 Import (.txt)",
+    "main.import.accessible": "Import a list of links from a text file",
+    "main.import.tooltip": "Import a link list (Ctrl+O)",
+    "main.pause": "⏸️ Pause",
+    "main.resume": "▶️ Resume",
+    "main.pause.accessible": "Pause or resume the active download",
+    "main.pause.tooltip": "Pause / Resume (Space in the table)",
+    "main.cancel": "🛑 Cancel",
+    "main.cancel.accessible": "Cancel the current download and delete temporary files",
+    "main.restart": "🔄 Restart",
+    "main.restart.accessible": "Restart the current download from the beginning",
+    "main.clear": "🧹 Clear",
+    "main.clear.accessible": "Clear finished and failed entries from the history",
+    "main.lan": "🏠 Local network",
+    "main.lan.accessible": "Allow downloads from the local network",
+    "main.lan.tooltip": (
+        "Allow links to home network addresses (NAS, router, 192.168.x.x, localhost).\nOff "
+        "by default: protects against websites that try to make the program\nconnect to "
+        "devices inside your network."
+    ),
+    "main.status.ready": "Ready",
+    "main.status.disk_free": "💾 Free: {free}  |  ",
+    "main.wait_or_cancel": "Wait for the current download to finish or cancel it.",
+    "main.busy_title": "Download in progress",
+    "main.busy_text": "Wait for the current download to finish or stop it first.",
+    "main.starting": "Starting download...",
+    "main.import.pick_title": "Choose a file with a list of links",
+    "main.import.filter": "Text files (*.txt)",
+    "main.import.error_title": "Import error",
+    "main.import.empty_title": "Empty list",
+    "main.import.empty_text": "No links were found in the selected file.",
+    "main.batch.starting": "Batch download, links: {count}...",
+    "main.paused_snapshot": "⏸️ Download paused",
+    "main.resuming_snapshot": "▶️ Resuming download...",
+    "main.paused": "Download paused",
+    "main.resumed": "Download resumed",
+    "main.cancelling": "Stopping and removing temporary files...",
+    "main.restarting": "Restarting the download from the beginning...",
+    "main.done": "Done: {name}",
+    "main.cancelled": "Download cancelled",
+    "main.failed": "Download error: {reason}",
+    "main.unknown": "unknown",
+    "main.batch.cancelled": "Batch download cancelled",
+    "main.batch.report": (
+        "Total links: {total}\n✅ Downloaded: {success}\n📂 Skipped: {skipped}\n❌ Errors: "
+        "{failed}"
+    ),
+    "main.batch.with_errors": "Batch finished with issues",
+    "main.batch.done": "Batch download complete",
+    "main.worker_failed_title": "Download engine error",
+    "main.lan.enabled": "Downloads from the local network are allowed",
+    "main.lan.disabled": "Downloads from the local network are blocked",
+    "main.folder_opened": "Folder opened: {path}",
+    "main.file_missing_title": "File not found",
+    "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
+    "main.risky_title": "Run a program",
+    "main.risky_text": (
+        "“{name}” is an executable file, script or disk image downloaded from the internet "
+        "({source}).\n\nOpen it only if you trust the source. Open it?"
+    ),
+    "main.unknown_source": "unknown source",
+    "main.file_opened": "File opened: {name}",
+    "main.sha_copied": "The SHA-256 checksum was copied to the clipboard.",
+    "main.url_copied": "The link was copied to the clipboard.",
+    "main.delete_title": "Remove from list",
+    "main.delete_text": (
+        "Remove the entry “{name}” from the history?\nThe downloaded file stays on the "
+        "disk."
+    ),
+    "main.deleted": "Entry removed from the history (the file on the disk was kept).",
+    "main.clear_title": "Clear history",
+    "main.clear_text": (
+        "Remove finished and failed entries from the list?\nDownloaded files stay in their "
+        "folders."
+    ),
+    "main.cleared": "History entries cleared: {count}",
+    "main.close_busy_text": "A file is being downloaded. Stop it and exit?",
+    "main.closing": "Finishing the active download...",
+    "main.crash_title": "Unexpected error",
+    "main.crash_text": (
+        "{error}\n\nThe details were written to the program log. If the error repeats, "
+        "restart UniLoad Pro."
+    ),
+    "main.already_running": (
+        "UniLoad Pro is already running. Switch to the open program window."
+    ),
+    # Units
+    "unit.speed.mb": "{value} MB/s",
+    "unit.speed.kb": "{value} KB/s",
+    "unit.speed.b": "{value} B/s",
+    "unit.unknown": "Unknown",
+    "unit.b": "{value} B",
+    "unit.kb": "{value} KB",
+    "unit.mb": "{value} MB",
+    "unit.gb": "{value} GB",
+    # Task statuses
+    "status.pending": "⏳ Waiting",
+    "status.inspecting": "🔍 Checking",
+    "status.downloading": "⬇️ Downloading",
+    "status.paused": "⏸️ Paused",
+    "status.assembling": "⚙️ Merging",
+    "status.completed": "✅ Done",
+    "status.skipped": "📂 Skipped",
+    "status.cancelled": "🛑 Cancelled",
+    "status.failed": "❌ Error",
+    # Navigation tree
+    "tree.all": "📥 All downloads",
+    "tree.active": "⚡ Active",
+    "tree.completed": "✅ Completed",
+    "tree.errors": "⚠️ With errors",
+    "tree.video": "🎬 Video",
+    "tree.audio": "🎧 Music",
+    "tree.files": "📦 Files and archives",
+    "tree.accessible": "Navigation by download categories and folders",
+    "tree.description": (
+        "Choose a download category or a save folder. Double-click a folder to open it in "
+        "File Explorer."
+    ),
+    "tree.overview": "Overview",
+    "tree.folders": "Download folders",
+    "tree.folder_tooltip": "Save folder: {path}",
+    "tree.open_folder": "📁 Open folder in File Explorer",
+    # Background workers
+    "worker.inspect_failed": "Link check error: {error}",
+    "worker.download_failed": "Download failure: {error}",
+    "worker.batch_failed": "Batch download failure: {error}",
+    # Downloads table
+    "table.col.name": "File name",
+    "table.col.status": "Status",
+    "table.col.progress": "Progress",
+    "table.col.size": "Size",
+    "table.col.speed": "Speed / Remaining",
+    "table.col.source": "Source",
+    "table.accessible": "Download list",
+    "table.description": (
+        "Table of active and finished files. Enter opens a file, Space pauses, Shift+F10 "
+        "opens the context menu."
+    ),
+    "table.threads_short": " ({threads} thr.)",
+    "table.paused": "Paused",
+    "table.assembling": "Merging / SHA-256",
+    "table.menu.open": "▶️ Open file",
+    "table.menu.reveal": "📁 Show in File Explorer",
+    "table.menu.retry": "🔄 Download again",
+    "table.menu.copy_sha": "🔐 Copy SHA-256",
+    "table.menu.copy_url": "🔗 Copy link",
+    "table.menu.delete": "🗑️ Remove from list",
+    # Details panel
+    "details.progress.accessible": "Progress of the current or selected download",
+    "details.ready_paste": "✨ Ready — paste a link above to download",
+    "details.more": "ℹ️ Details",
+    "details.less": "🔽 Hide details",
+    "details.toggle.accessible": "Show or hide download details",
+    "details.engine": "Engine and status:",
+    "details.size_source": "Size and source:",
+    "details.path": "Path on disk:",
+    "details.open_folder": "📁 Open folder",
+    "details.copy_sha": "🔐 Copy SHA-256",
+    "details.url_event": "Link / Event:",
+    "details.ready_select": "✨ Ready — select a task or paste a link",
+    "details.engine.turbo": "🚀 Turbo (curl_cffi)",
+    "details.engine.media": "🎬 Media (yt-dlp)",
+    "details.path_pending": "In progress / not set",
+    "details.sha_later": "Will be calculated after completion",
+    "details.threads": " | {threads} thr.",
+    "details.verifying": "⚙️ Verifying integrity...",
+    "details.preparing": "Preparing the file...",
+    "details.sha_computing": "Calculated after completion",
+    # New download window
+    "add.quality.best": "Best",
+    "add.window_title": "New download — UniLoad Pro",
+    "add.title": "➕ New download",
+    "add.subtitle": (
+        "Paste a link to a file or video. The program checks the server, determines the "
+        "save folder and shows the available quality options."
+    ),
+    "add.url_label": "🔗 Download link:",
+    "add.url_accessible": "Download link",
+    "add.inspect": "🔍 Check",
+    "add.inspect_accessible": "Check the link on the server",
+    "add.badge_ready": "⚡ Ready to check",
+    "add.press_inspect": "Press “Check” or Enter to check the server.",
+    "add.name": "Name: {name}",
+    "add.size": "Size: {size}",
+    "add.folder": "Folder: {folder}",
+    "add.mode_pending": "Mode: determined after the check",
+    "add.type": "Download type:",
+    "add.video": "🎬 Video",
+    "add.audio": "🎧 Audio",
+    "add.quality": "Quality from the server:",
+    "add.quality_accessible": "Choose video or audio quality",
+    "add.start": "🚀 Start download",
+    "add.enter_url": "Enter a link to check.",
+    "add.badge_inspecting": "🔍 Checking",
+    "add.contacting": "Contacting the server and analyzing formats...",
+    "add.playlist": "{name} (playlist: {count})",
+    "add.badge_media": "🎬 Media engine",
+    "add.media_recognized": "Media recognized. Choose the format and quality.",
+    "add.size_depends": "depends on quality",
+    "add.media_engine_note": (
+        "Engine: yt-dlp + FFmpeg (TLS verification on, files are sorted into the Video and "
+        "Music folders)."
+    ),
+    "add.badge_single": "🛡️ 1 thread",
+    "add.mode_single": (
+        "Safe single-thread mode (small file, site restriction, or a server without Range "
+        "support)."
+    ),
+    "add.badge_turbo": "🚀 Turbo, {threads} threads",
+    "add.mode_turbo": (
+        "Turbo mode, {threads} threads, with adaptive protection against blocking."
+    ),
+    "add.server_hash": " | Server hash: {algo}",
+    "add.auto_sha": " | SHA-256 calculated automatically",
+    "add.file_ready": "The file was checked and is ready for a safe download.",
+    "add.badge_failed": "❌ Check failed",
+    "add.best_auto": "⭐ Best (automatic)",
+    # Components window
+    "components.title": "Components",
+    "components.intro": (
+        "The components the program uses to download and process video and music. Every "
+        "download is verified: yt-dlp against its developers' digital signature, FFmpeg "
+        "and Deno against a checksum built into the program. Changes take effect "
+        "immediately; a yt-dlp update takes effect after a restart."
+    ),
+    "components.ytdlp.name": "yt-dlp — downloads from video sites",
+    "components.ffmpeg.name": "FFmpeg — merging and converting",
+    "components.deno.name": "Deno — YouTube checks",
+    "components.version_bundled": "Version {version} (built into the program)",
+    "components.version_updated": "Version {version} (update)",
+    "components.pending_restart": (
+        "Version {version} is installed and will be used after a restart."
+    ),
+    "components.pending_bundled": "The built-in version will be used after a restart.",
+    "components.managed": "Installed by the program, version {version}",
+    "components.found": "Found: {path}",
+    "components.missing.ffmpeg": (
+        "Not installed — downloaded automatically with the first video download."
+    ),
+    "components.missing.deno": "Not found — some YouTube videos may fail to download.",
+    "components.check_update": "Check for updates",
+    "components.reset": "Return to the built-in version",
+    "components.reinstall": "Reinstall",
+    "components.install": "Install",
+    "components.progress_accessible": "Progress",
+    "components.working": "Please wait…",
+    "components.busy_text": (
+        "Components can be updated once the current download finishes or after you cancel "
+        "it."
+    ),
+    "components.up_to_date": "The latest yt-dlp version is installed ({version}).",
+    "components.updated": "yt-dlp {version} was verified and installed.",
+    "components.updated_restart_text": (
+        "yt-dlp {version} was verified and installed. It will be used after a restart. "
+        "Restart UniLoad Pro now?"
+    ),
+    "components.reset_restart_text": (
+        "The built-in yt-dlp version will be used after a restart. Restart UniLoad Pro now?"
+    ),
+    "components.reinstalled": "{name} reinstalled: version {version}, checksum verified.",
+    "components.error_title": "Could not complete",
+    "components.failed_update_title": "yt-dlp update switched off",
+    "components.failed_update_text": (
+        "The yt-dlp {version} update did not start, so the program returned to the "
+        "built-in version. You can update again in Tools → Components."
+    ),
+    # Help window
+    "help.title": "Help — UniLoad Pro",
+    "help.search.label": "&Search Help:",
+    "help.search.placeholder": "For example: threads, playlist, folder",
+    "help.search.accessible": "Search Help",
+    "help.topics.accessible": "Help topics",
+    "help.content.accessible": "Help topic text",
+    "help.no_results": "Nothing found. Try another word.",
+    "help.missing": "The Help files were not found. Reinstall UniLoad Pro.",
+    # Program update window
+    "app_update.title": "Update UniLoad Pro",
+    "app_update.current": "Installed version: {version}",
+    "app_update.intro": (
+        "The program checks that the update is signed by Sauransoft and that the installer "
+        "matches the signed description. Only then is the installer started."
+    ),
+    "app_update.check": "Check for updates",
+    "app_update.install": "Download and install",
+    "app_update.notes_accessible": "What is new in the available version",
+    "app_update.up_to_date": "You have the latest version ({version}).",
+    "app_update.available": "Version {version} is available ({size} MB).",
+    "app_update.confirm": (
+        "The UniLoad Pro {version} installer has been verified. To install it, the program "
+        "will close and open again after the installation. Install now?"
+    ),
+    "app_update.ready_later": (
+        "The installer has been downloaded and verified. You can install it later from "
+        "this window."
+    ),
+    "app_update.busy_text": (
+        "The program can be updated once the current download finishes or after you cancel "
+        "it."
+    ),
+}

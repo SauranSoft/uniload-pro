@@ -1,0 +1,28 @@
+UniLoad Pro uses Qt and Qt for Python (PySide6, Shiboken6)
+==========================================================
+
+The UniLoad Pro user interface is built with Qt 6 and Qt for Python
+(PySide6-Essentials and Shiboken6, version 6.12.1), Copyright (C) The Qt Company Ltd.
+and other contributors.
+
+These libraries are used under the GNU Lesser General Public License version 3
+(LGPL-3.0). The full license text is in LGPL-3.0.txt. LGPL-3.0 supplements the GNU
+General Public License version 3, which is in GPL-3.0.txt.
+
+The libraries are NOT modified. They are distributed as separate, dynamically loaded
+files in the "_internal\PySide6" and "_internal\shiboken6" folders of this program
+(Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, the pyside6/shiboken6 modules and the Qt
+plugins). You may replace them with other compatible versions of the same libraries
+(for example, a version you built yourself from modified sources). The program will
+then use your version.
+
+Source code of Qt and Qt for Python:
+  https://download.qt.io/official_releases/QtForPython/
+  https://code.qt.io/cgit/pyside/pyside-setup.git/   (tag v6.12.1)
+  https://code.qt.io/cgit/qt/qtbase.git/             (Qt 6.12.1)
+
+You may also request a copy of the corresponding source code from the distributor
+of UniLoad Pro for at least three years after you received this copy of the program.
+
+Qt is a registered trademark of The Qt Company Ltd. UniLoad Pro is not affiliated with
+or endorsed by The Qt Company.

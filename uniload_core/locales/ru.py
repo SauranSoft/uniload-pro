@@ -1,0 +1,573 @@
+"""Russian interface text (reference catalog: every key must exist here)."""
+
+from __future__ import annotations
+
+from typing import Final
+
+MESSAGES: Final[dict[str, str]] = {
+    # Storage
+    "storage.error.folder_unavailable": (
+        "Папка сохранения недоступна: {path}. Проверьте, что диск подключён, или выберите "
+        "другую папку в окне «Настройки»."
+    ),
+    # Menu bar
+    "menu.file": "&Файл",
+    "menu.file.new": "Новая загрузка…\tCtrl+N",
+    "menu.file.import": "Импорт списка ссылок…\tCtrl+O",
+    "menu.file.exit": "Выход",
+    "menu.tools": "С&ервис",
+    "menu.tools.settings": "Настройки…\tCtrl+,",
+    "menu.help": "&Справка",
+    "menu.help.about": "О программе",
+    "menu.tools.components": "Компоненты…",
+    "menu.help.contents": "Справка\tF1",
+    "menu.help.check_updates": "Проверить обновления программы…",
+    # Settings window
+    "settings.title": "Настройки",
+    "settings.sections.accessible": "Разделы настроек",
+    "settings.section.downloads": "Загрузка",
+    "settings.section.folders": "Папки",
+    "settings.ok": "ОК",
+    "settings.cancel": "Отмена",
+    "settings.reset_default": "По умолчанию",
+    "settings.saved_status": "Настройки сохранены",
+    "settings.busy_title": "Идёт загрузка",
+    "settings.busy_text": (
+        "Настройки можно изменить, когда закончится текущая загрузка или после её отмены."
+    ),
+    "settings.threads.label": "&Потоков на один файл:",
+    "settings.threads.accessible": "Число потоков на один файл, от {min} до {max}",
+    "settings.threads.hint": (
+        "По умолчанию {default}. Больше потоков ускоряет загрузку с быстрых серверов. Файл "
+        "делится на части не меньше 8 МБ, поэтому небольшим файлам достаётся меньше "
+        "потоков: файл на 20 МБ качается в 2 потока, файл меньше 8 МБ — в один."
+    ),
+    "settings.threads.reset_accessible": "Вернуть число потоков по умолчанию",
+    "settings.threads.warning": (
+        "Больше {threshold} потоков: часть серверов примет это за атаку и временно "
+        "заблокирует загрузку. Для видеосайтов программа всё равно использует не больше "
+        "{media_max} потоков."
+    ),
+    "settings.threads.single_thread_sites": (
+        "Google Диск, Mega, Яндекс Диск и Облако Mail.ru всегда загружаются в один поток: "
+        "эти сайты повреждают файлы при многопоточной загрузке."
+    ),
+    "settings.folders.intro": (
+        "Куда сохранять загрузки. Внутри выбранной папки файлы раскладываются по подпапкам "
+        "сайтов."
+    ),
+    "settings.folder.video": "&Видео:",
+    "settings.folder.music": "&Музыка:",
+    "settings.folder.files": "&Другие файлы:",
+    "settings.folder.video.name": "видео",
+    "settings.folder.music.name": "музыки",
+    "settings.folder.files.name": "других файлов",
+    "settings.folder.path_accessible": "Папка для {name}",
+    "settings.folder.browse": "Обзор…",
+    "settings.folder.browse_accessible": "Выбрать папку для {name}",
+    "settings.folder.reset_accessible": "Вернуть папку по умолчанию для {name}",
+    "settings.folder.default_hint.video": "По умолчанию: папка «Видео» Windows",
+    "settings.folder.default_hint.music": "По умолчанию: папка «Музыка» Windows",
+    "settings.folder.default_hint.files": "По умолчанию: «Загрузки\\UniLoad»",
+    "settings.folder.custom_hint": "Выбрана своя папка",
+    "settings.folder.pick_title": "Папка для {name}",
+    "settings.folder.invalid_title": "Эту папку нельзя использовать",
+    "settings.folder.error.not_absolute": "Укажите полный путь к папке.",
+    "settings.folder.error.unavailable": (
+        "Папка недоступна: {path}. Проверьте, что диск подключён."
+    ),
+    "settings.folder.error.system": (
+        "Это системная папка Windows: {path}. Выберите папку для своих файлов."
+    ),
+    "settings.folder.error.app_data": (
+        "В этой папке UniLoad Pro хранит свои служебные данные: {path}. Выберите другую "
+        "папку."
+    ),
+    "settings.folder.error.not_dir": "Это не папка: {path}.",
+    "settings.folder.error.read_only": (
+        "В папку нельзя записывать файлы: {path}. Выберите другую папку или проверьте "
+        "права доступа."
+    ),
+    "settings.section.language": "Язык",
+    "settings.language.label": "&Язык интерфейса:",
+    "settings.language.accessible": "Язык интерфейса",
+    "settings.language.hint": (
+        "Язык меняется после перезапуска программы. При первом запуске UniLoad Pro "
+        "выбирает язык Windows."
+    ),
+    "settings.language.restart_title": "Перезапуск программы",
+    "settings.language.restart_text": (
+        "Язык интерфейса изменится после перезапуска. Перезапустить UniLoad Pro сейчас?"
+    ),
+    "settings.section.appearance": "Оформление",
+    "settings.theme.label": "&Тема:",
+    "settings.theme.accessible": "Тема оформления",
+    "settings.theme.system": "Как в Windows",
+    "settings.theme.dark": "Тёмная",
+    "settings.theme.light": "Светлая",
+    "settings.theme.hint": (
+        "Тема меняется сразу, без перезапуска. «Как в Windows» следует режиму приложений "
+        "Windows (Параметры → Персонализация → Цвета) и переключается вместе с ним."
+    ),
+    # About window
+    "about.title": "О программе",
+    "about.version": "Версия {version}",
+    "about.developer": "Разработчик: {developer}",
+    "about.developer_name": "Саурансофт",
+    "about.copyright": "© {year} {developer}. Все права защищены.",
+    "about.whats_new_heading": "Что нового в версии {version}",
+    "about.whats_new_accessible": "Список изменений в этой версии",
+    "about.whats_new_body": (
+        "• Установщик на казахском, русском и английском языках. Устанавливает программу "
+        "для текущего пользователя без прав администратора, создаёт ярлык в меню «Пуск» и, "
+        "по желанию, на рабочем столе. Удаляется через «Параметры Windows → Приложения»; "
+        "скачанные файлы, история и настройки при этом остаются.\n• Язык, выбранный в "
+        "установщике, становится языком программы при первом запуске.\n• Обновление "
+        "программы с проверкой цифровой подписи Саурансофт и контрольной суммы "
+        "установщика. Пункт «Справка → Проверить обновления программы…» появится, когда "
+        "заработает сайт программы.\n• В справке новый раздел «Установка и обновление»."
+    ),
+    "about.third_party_heading": "Сторонние компоненты",
+    "about.third_party_body": (
+        "Интерфейс построен на Qt и PySide6 (Qt for Python) по лицензии LGPL-3.0. Вы "
+        "вправе заменить библиотеки Qt в папке программы своей версией. Медиа загружаются "
+        "с помощью yt-dlp, FFmpeg и Deno, файлы — с помощью curl_cffi. Тексты лицензий "
+        "лежат в папке licenses рядом с программой."
+    ),
+    "about.open_licenses": "Открыть папку лицензий",
+    "about.licenses_missing_title": "Папка не найдена",
+    "about.licenses_missing": (
+        "Папка лицензий не найдена: {path}. Переустановите программу из исходного архива."
+    ),
+    "about.close": "Закрыть",
+    # Download core and engines
+    "core.component.bad_redirect": "Некорректное перенаправление без заголовка Location.",
+    "core.component.http_status": "Сервер вернул код HTTP {status}.",
+    "core.component.archive_too_large": "Размер архива превышает безопасный лимит загрузки.",
+    "core.component.too_many_redirects": (
+        "Превышен лимит перенаправлений при скачивании компонента."
+    ),
+    "core.component.member_too_large": "Размер файла {name} превышает безопасный лимит.",
+    "core.component.unpack_overflow": "Обнаружено превышение размера при распаковке архива.",
+    "core.component.extracted_broken": "Извлечённый файл {name} повреждён или пуст.",
+    "core.component.checksum_mismatch": (
+        "Контрольная сумма SHA-256 архива {name} не совпала с закреплённой в программе: "
+        "архив отклонён."
+    ),
+    "core.component.install_failed": "Не удалось установить {name}: {error}",
+    "core.component.binaries_missing": "В архиве FFmpeg не найдены ffmpeg.exe и ffprobe.exe.",
+    "core.db.interrupted": (
+        "Загрузка прервана: программа была закрыта или аварийно завершена. Выберите "
+        "«Скачать заново», чтобы продолжить с места остановки."
+    ),
+    "core.inspect.audio_format": "Аудио {bitrate} ({ext})",
+    "core.inspect.http_rejected": "Сервер отклонил запрос разведки (HTTP {status}).",
+    "core.too_many_redirects": "Превышено максимальное количество перенаправлений.",
+    "core.inspect.media_network_error": "Сетевая ошибка при анализе медиа-ссылки: {error}",
+    "core.import.not_found": "Файл не найден: {path}",
+    "core.import.too_large": "Файл списка слишком большой (максимум {max_mb} МБ).",
+    "core.cancelled_by_user": "Загрузка отменена пользователем.",
+    "core.progress.inspecting": "[{index}/{count}] Разведка ссылки...",
+    "core.operation_cancelled": "Операция отменена пользователем.",
+    "core.internal_error": "Внутренняя ошибка: {error_type}: {error}",
+    "core.progress.error": "Ошибка: {reason}",
+    "core.disk.insufficient": (
+        "Недостаточно места на диске: доступно {free_mb} МБ, требуется {required_mb} МБ."
+    ),
+    "core.guard.internal_blocked": (
+        "Заблокировано подключение к внутреннему адресу {ip} (узел {host}). Включите "
+        "«Локальная сеть», если это ваш ресурс."
+    ),
+    "core.guard.resolve_failed": "Не удалось определить адрес узла {host}.",
+    "core.guard.connect_failed": "Не удалось подключиться к {host}:{port}.",
+    "core.guard.request_blocked": "Запрос заблокирован политикой безопасности: {error}",
+    "core.guard.redirect_blocked": "Перенаправление заблокировано: {error}",
+    "core.guard.unavailable": (
+        "Сетевая защита yt-dlp недоступна (несовместимая версия yt-dlp). Загрузка медиа "
+        "остановлена из соображений безопасности."
+    ),
+    "core.eta.hours": "{hours} ч {minutes:02d} мин",
+    "core.eta.minutes": "{minutes} мин {seconds:02d} с",
+    "core.eta.seconds": "{seconds} с",
+    "core.media.installing_components": "Установка проверенных компонентов FFmpeg/FFprobe...",
+    "core.media.internal_blocked": "Заблокирован запрос во внутреннюю сеть: {error}",
+    "core.media.already_exists": "Файл уже существует (пропуск)...",
+    "core.media.untitled": "Медиа",
+    "core.media.postprocessing": "Обработка и склейка (FFmpeg)...",
+    "core.media.preparing": "[{index}/{count}] Подготовка медиа-потока...",
+    "core.media.nothing_downloaded": (
+        "Ничего не скачано: источник не вернул ни одного доступного файла (пустой "
+        "плейлист, все элементы отфильтрованы или недоступны)."
+    ),
+    "core.downloaded": "Загружено: {name}",
+    "core.media.processing_done": "Обработка завершена",
+    "core.turbo.assembly_cancelled": "Склейка отменена пользователем.",
+    "core.turbo.size_mismatch": (
+        "Нарушена целостность файла: получено {actual} байт вместо {expected}."
+    ),
+    "core.turbo.checksum_mismatch": "Контрольная сумма сервера ({algo}) не совпала.",
+    "core.turbo.already_exists": "Файл уже существует (пропуск): {name}",
+    "core.turbo.mode_multi": "Турбо, потоков: {threads}",
+    "core.turbo.mode_single": "Безопасный однопоточный режим",
+    "core.turbo.verifying": "Проверка целостности: {name}",
+    "core.turbo.segment_incomplete": "Сегмент {index} неполный ({size}/{expected} байт).",
+    "core.turbo.rate_limited": "Сервер ограничил скорость (HTTP {status}).",
+    "core.turbo.segment_failed": "Сбой сегмента {index}: {error}",
+    "core.turbo.assembling": "Склейка фрагментов: {name}",
+    "core.turbo.bad_redirect": "Некорректное перенаправление без заголовка Location.",
+    "core.turbo.http_error": "Сервер вернул ошибку HTTP {status}.",
+    "core.turbo.range_ignored": "Сервер проигнорировал Range (вернул 200 OK).",
+    "core.turbo.segment_status": "Неожиданный HTTP-статус сегмента: {status}.",
+    "core.turbo.content_range_mismatch": "Заголовок Content-Range не соответствует запросу.",
+    "core.turbo.range_overflow": "Сервер прислал больше байт, чем запрошенный диапазон.",
+    "core.turbo.segment_redirects": "Превышен лимит перенаправлений при скачивании сегмента.",
+    "core.turbo.unexpected_status": "Неожиданный код ответа HTTP {status}.",
+    "core.turbo.resume_bad_range": (
+        "Сервер вернул неверный диапазон при докачке; файл будет загружен заново."
+    ),
+    "core.turbo.oversized": (
+        "Сервер прислал больше данных, чем заявил ({total} байт); загрузка остановлена."
+    ),
+    "core.turbo.connection_dropped": "Соединение оборвалось ({downloaded}/{total} байт).",
+    "core.turbo.requests_limited": "Сервер ограничил запросы (HTTP {status}).",
+    "core.turbo.download_error": "Ошибка загрузки файла: {error}",
+    "core.component.downloading": "Загрузка {name} {version} ({arch})...",
+    "core.component.verifying": "Проверка контрольной суммы SHA-256 архива {name}...",
+    "core.component.unpacking": "Распаковка {name}...",
+    "core.component.binary_missing": "В архиве не найден файл {name}.",
+    "core.ytdlp.broken_copy": "Загруженная копия yt-dlp повреждена или неполна.",
+    "core.ytdlp.bad_archive": "Архив yt-dlp имеет недопустимую структуру и отклонён.",
+    "core.ytdlp.signature_failed": (
+        "Цифровая подпись yt-dlp не прошла проверку: файлы отклонены."
+    ),
+    "core.ytdlp.download_failed": "Не удалось скачать обновление yt-dlp: {error}",
+    "core.ytdlp.self_test_failed": (
+        "Новая версия yt-dlp не прошла самопроверку и не установлена: {reason}"
+    ),
+    "core.ytdlp.checking": "Поиск последней версии yt-dlp...",
+    "core.ytdlp.downloading": "Загрузка yt-dlp {version}...",
+    "core.ytdlp.verifying": "Проверка цифровой подписи yt-dlp...",
+    "core.ytdlp.unpacking": "Распаковка yt-dlp...",
+    "core.ytdlp.self_testing": "Самопроверка новой версии yt-dlp...",
+    "core.app_update.signature_failed": (
+        "Подпись обновления не прошла проверку ключом Саурансофт: обновление отклонено."
+    ),
+    "core.app_update.bad_manifest": (
+        "Описание обновления повреждено или предназначено для другой программы."
+    ),
+    "core.app_update.not_configured": "Сервер обновлений программы пока не подключён.",
+    "core.app_update.download_failed": "Не удалось скачать обновление: {error}",
+    "core.app_update.checking": "Проверка новой версии UniLoad Pro...",
+    "core.app_update.downloading": "Загрузка UniLoad Pro {version}...",
+    "core.app_update.verifying": "Проверка контрольной суммы установщика...",
+    "core.app_update.checksum_failed": (
+        "Установщик не совпал с подписанным описанием обновления: файл отклонён."
+    ),
+    "core.app_update.windows_only": "Обновление устанавливается только в Windows.",
+    "core.app_update.start_failed": "Не удалось запустить установщик: {error}",
+    # Main window
+    "main.url.placeholder": "🔗 Вставьте ссылку на файл, видео или музыку и нажмите Enter...",
+    "main.url.accessible": "Быстрый ввод ссылки для загрузки",
+    "main.url.description": (
+        "Вставьте ссылку и нажмите Enter, чтобы проверить её и выбрать качество."
+    ),
+    "main.add": "🔍 Проверить и скачать",
+    "main.add.accessible": "Проверить ссылку и начать загрузку",
+    "main.add.tooltip": "Открыть окно проверки ссылки (Ctrl+N)",
+    "main.import": "📂 Импорт (.txt)",
+    "main.import.accessible": "Импортировать список ссылок из текстового файла",
+    "main.import.tooltip": "Импорт списка ссылок (Ctrl+O)",
+    "main.pause": "⏸️ Пауза",
+    "main.resume": "▶️ Продолжить",
+    "main.pause.accessible": "Приостановить или продолжить активную загрузку",
+    "main.pause.tooltip": "Пауза / Продолжить (Пробел в таблице)",
+    "main.cancel": "🛑 Отменить",
+    "main.cancel.accessible": "Отменить текущую загрузку и удалить временные файлы",
+    "main.restart": "🔄 Сначала",
+    "main.restart.accessible": "Перезапустить текущую загрузку с начала",
+    "main.clear": "🧹 Очистить",
+    "main.clear.accessible": "Очистить завершённые и ошибочные записи из истории",
+    "main.lan": "🏠 Локальная сеть",
+    "main.lan.accessible": "Разрешить загрузку из локальной сети",
+    "main.lan.tooltip": (
+        "Разрешить ссылки на адреса домашней сети (NAS, роутер, 192.168.x.x, "
+        "localhost).\nВыключено по умолчанию: защищает от сайтов, которые пытаются "
+        "заставить программу\nобратиться к устройствам внутри вашей сети."
+    ),
+    "main.status.ready": "Готово к работе",
+    "main.status.disk_free": "💾 Свободно: {free}  |  ",
+    "main.wait_or_cancel": "Дождитесь завершения или отмените текущую загрузку.",
+    "main.busy_title": "Загрузка активна",
+    "main.busy_text": "Сначала дождитесь завершения или остановите текущую загрузку.",
+    "main.starting": "Запуск загрузки...",
+    "main.import.pick_title": "Выберите файл со списком ссылок",
+    "main.import.filter": "Текстовые файлы (*.txt)",
+    "main.import.error_title": "Ошибка импорта",
+    "main.import.empty_title": "Пустой список",
+    "main.import.empty_text": "В выбранном файле не найдено ссылок.",
+    "main.batch.starting": "Пакетная загрузка, ссылок: {count}...",
+    "main.paused_snapshot": "⏸️ Загрузка приостановлена",
+    "main.resuming_snapshot": "▶️ Возобновление загрузки...",
+    "main.paused": "Загрузка на паузе",
+    "main.resumed": "Загрузка возобновлена",
+    "main.cancelling": "Остановка и очистка временных файлов...",
+    "main.restarting": "Перезапуск загрузки с начала...",
+    "main.done": "Готово: {name}",
+    "main.cancelled": "Загрузка отменена",
+    "main.failed": "Ошибка загрузки: {reason}",
+    "main.unknown": "неизвестно",
+    "main.batch.cancelled": "Пакетная загрузка отменена",
+    "main.batch.report": (
+        "Всего ссылок: {total}\n✅ Скачано: {success}\n📂 Пропущено: {skipped}\n❌ Ошибок: "
+        "{failed}"
+    ),
+    "main.batch.with_errors": "Пакет завершён с замечаниями",
+    "main.batch.done": "Пакетная загрузка завершена",
+    "main.worker_failed_title": "Ошибка ядра загрузки",
+    "main.lan.enabled": "Загрузка из локальной сети разрешена",
+    "main.lan.disabled": "Загрузка из локальной сети запрещена",
+    "main.folder_opened": "Открыта папка: {path}",
+    "main.file_missing_title": "Файл не найден",
+    "main.file_missing_text": "Файл перемещён или удалён с диска:\n{path}",
+    "main.risky_title": "Запуск программы",
+    "main.risky_text": (
+        "«{name}» — исполняемый файл, сценарий или образ диска, скачанный из интернета "
+        "({source}).\n\nОткрывайте его, только если доверяете источнику. Открыть?"
+    ),
+    "main.unknown_source": "неизвестный источник",
+    "main.file_opened": "Открыт файл: {name}",
+    "main.sha_copied": "Контрольная сумма SHA-256 скопирована в буфер обмена.",
+    "main.url_copied": "Ссылка скопирована в буфер обмена.",
+    "main.delete_title": "Удалить из списка",
+    "main.delete_text": (
+        "Удалить запись «{name}» из истории?\nСкачанный файл на диске останется."
+    ),
+    "main.deleted": "Запись удалена из истории (файл на диске сохранён).",
+    "main.clear_title": "Очистить историю",
+    "main.clear_text": (
+        "Удалить завершённые и ошибочные записи из списка?\nСкачанные файлы в папках "
+        "Проводника останутся на месте."
+    ),
+    "main.cleared": "Очищено записей истории: {count}",
+    "main.close_busy_text": "Идёт скачивание файла. Остановить процесс и выйти?",
+    "main.closing": "Завершение активной загрузки...",
+    "main.crash_title": "Непредвиденная ошибка",
+    "main.crash_text": (
+        "{error}\n\nПодробности записаны в журнал программы. Если ошибка повторяется, "
+        "перезапустите UniLoad Pro."
+    ),
+    "main.already_running": (
+        "UniLoad Pro уже запущен. Переключитесь на открытое окно программы."
+    ),
+    # Units
+    "unit.speed.mb": "{value} МБ/с",
+    "unit.speed.kb": "{value} КБ/с",
+    "unit.speed.b": "{value} Б/с",
+    "unit.unknown": "Неизвестно",
+    "unit.b": "{value} Б",
+    "unit.kb": "{value} КБ",
+    "unit.mb": "{value} МБ",
+    "unit.gb": "{value} ГБ",
+    # Task statuses
+    "status.pending": "⏳ Ожидание",
+    "status.inspecting": "🔍 Проверка",
+    "status.downloading": "⬇️ Загрузка",
+    "status.paused": "⏸️ Пауза",
+    "status.assembling": "⚙️ Сборка",
+    "status.completed": "✅ Готово",
+    "status.skipped": "📂 Пропущено",
+    "status.cancelled": "🛑 Отменено",
+    "status.failed": "❌ Ошибка",
+    # Navigation tree
+    "tree.all": "📥 Все загрузки",
+    "tree.active": "⚡ Активные",
+    "tree.completed": "✅ Завершённые",
+    "tree.errors": "⚠️ С ошибками",
+    "tree.video": "🎬 Видео",
+    "tree.audio": "🎧 Музыка",
+    "tree.files": "📦 Файлы и архивы",
+    "tree.accessible": "Навигация по категориям и папкам загрузки",
+    "tree.description": (
+        "Выберите категорию загрузок или папку сохранения. Двойной щелчок по папке "
+        "открывает её в Проводнике."
+    ),
+    "tree.overview": "Обзор",
+    "tree.folders": "Папки загрузки",
+    "tree.folder_tooltip": "Папка сохранения: {path}",
+    "tree.open_folder": "📁 Открыть папку в Проводнике",
+    # Background workers
+    "worker.inspect_failed": "Ошибка проверки ссылки: {error}",
+    "worker.download_failed": "Сбой загрузки: {error}",
+    "worker.batch_failed": "Сбой пакетной загрузки: {error}",
+    # Downloads table
+    "table.col.name": "Имя файла",
+    "table.col.status": "Статус",
+    "table.col.progress": "Прогресс",
+    "table.col.size": "Размер",
+    "table.col.speed": "Скорость / Осталось",
+    "table.col.source": "Источник",
+    "table.accessible": "Список загрузок",
+    "table.description": (
+        "Таблица активных и завершённых файлов. Enter — открыть файл, Пробел — пауза, "
+        "Shift+F10 — контекстное меню."
+    ),
+    "table.threads_short": " ({threads} пот.)",
+    "table.paused": "Пауза",
+    "table.assembling": "Сборка / SHA-256",
+    "table.menu.open": "▶️ Открыть файл",
+    "table.menu.reveal": "📁 Показать в Проводнике",
+    "table.menu.retry": "🔄 Скачать заново",
+    "table.menu.copy_sha": "🔐 Скопировать SHA-256",
+    "table.menu.copy_url": "🔗 Скопировать ссылку",
+    "table.menu.delete": "🗑️ Удалить из списка",
+    # Details panel
+    "details.progress.accessible": "Прогресс текущей или выбранной загрузки",
+    "details.ready_paste": "✨ Система готова — вставьте ссылку выше для загрузки",
+    "details.more": "ℹ️ Подробнее",
+    "details.less": "🔽 Скрыть детали",
+    "details.toggle.accessible": "Показать или скрыть подробные сведения о загрузке",
+    "details.engine": "Движок и статус:",
+    "details.size_source": "Размер и источник:",
+    "details.path": "Путь на диске:",
+    "details.open_folder": "📁 Открыть папку",
+    "details.copy_sha": "🔐 Копировать SHA-256",
+    "details.url_event": "Ссылка / Событие:",
+    "details.ready_select": "✨ Система готова — выберите задачу или вставьте ссылку",
+    "details.engine.turbo": "🚀 Турбо (curl_cffi)",
+    "details.engine.media": "🎬 Медиа (yt-dlp)",
+    "details.path_pending": "В процессе / не задан",
+    "details.sha_later": "Будет вычислен после завершения",
+    "details.threads": " | {threads} пот.",
+    "details.verifying": "⚙️ Проверка целостности...",
+    "details.preparing": "Подготовка файла...",
+    "details.sha_computing": "Вычисляется после завершения",
+    # New download window
+    "add.quality.best": "Максимальное",
+    "add.window_title": "Новая загрузка — UniLoad Pro",
+    "add.title": "➕ Новая загрузка",
+    "add.subtitle": (
+        "Вставьте ссылку на файл или видео. Программа проверит сервер, определит папку "
+        "сохранения и покажет доступные варианты качества."
+    ),
+    "add.url_label": "🔗 Ссылка для загрузки:",
+    "add.url_accessible": "Ссылка для загрузки",
+    "add.inspect": "🔍 Проверить",
+    "add.inspect_accessible": "Проверить ссылку на сервере",
+    "add.badge_ready": "⚡ Готово к проверке",
+    "add.press_inspect": "Нажмите «Проверить» или Enter, чтобы проверить сервер.",
+    "add.name": "Имя: {name}",
+    "add.size": "Размер: {size}",
+    "add.folder": "Папка: {folder}",
+    "add.mode_pending": "Режим: определится после проверки",
+    "add.type": "Тип загрузки:",
+    "add.video": "🎬 Видео",
+    "add.audio": "🎧 Аудио",
+    "add.quality": "Качество с сервера:",
+    "add.quality_accessible": "Выбор качества видео или аудио",
+    "add.start": "🚀 Начать загрузку",
+    "add.enter_url": "Введите ссылку для проверки.",
+    "add.badge_inspecting": "🔍 Проверка",
+    "add.contacting": "Связь с сервером и анализ форматов...",
+    "add.playlist": "{name} (плейлист: {count})",
+    "add.badge_media": "🎬 Медиа-движок",
+    "add.media_recognized": "Медиаресурс распознан. Выберите формат и качество.",
+    "add.size_depends": "зависит от качества",
+    "add.media_engine_note": (
+        "Движок: yt-dlp + FFmpeg (проверка TLS включена, файлы раскладываются по папкам "
+        "«Видео» и «Музыка»)."
+    ),
+    "add.badge_single": "🛡️ 1 поток",
+    "add.mode_single": (
+        "Безопасный однопоточный режим (небольшой файл, ограничение сайта или сервер без "
+        "поддержки Range)."
+    ),
+    "add.badge_turbo": "🚀 Турбо, потоков: {threads}",
+    "add.mode_turbo": "Турбо-режим, потоков: {threads}, с адаптивной защитой от блокировок.",
+    "add.server_hash": " | Хеш сервера: {algo}",
+    "add.auto_sha": " | Автоподсчёт SHA-256",
+    "add.file_ready": "Файл проверен и готов к безопасной загрузке.",
+    "add.badge_failed": "❌ Ошибка проверки",
+    "add.best_auto": "⭐ Максимальное (автовыбор)",
+    # Components window
+    "components.title": "Компоненты",
+    "components.intro": (
+        "Компоненты, с помощью которых программа скачивает и обрабатывает видео и музыку. "
+        "Каждая загрузка проверяется: yt-dlp — по цифровой подписи его разработчиков, "
+        "FFmpeg и Deno — по контрольной сумме, встроенной в программу. Изменения вступают "
+        "в силу сразу, обновление yt-dlp — после перезапуска."
+    ),
+    "components.ytdlp.name": "yt-dlp — скачивание с видеосайтов",
+    "components.ffmpeg.name": "FFmpeg — склейка и перекодирование",
+    "components.deno.name": "Deno — проверки YouTube",
+    "components.version_bundled": "Версия {version} (встроена в программу)",
+    "components.version_updated": "Версия {version} (обновление)",
+    "components.pending_restart": (
+        "Версия {version} установлена и заработает после перезапуска."
+    ),
+    "components.pending_bundled": "После перезапуска будет использоваться встроенная версия.",
+    "components.managed": "Установлен программой, версия {version}",
+    "components.found": "Найден: {path}",
+    "components.missing.ffmpeg": (
+        "Не установлен — скачается автоматически при первой загрузке видео."
+    ),
+    "components.missing.deno": "Не найден — часть видео с YouTube может не скачиваться.",
+    "components.check_update": "Проверить обновления",
+    "components.reset": "Вернуть встроенную версию",
+    "components.reinstall": "Переустановить",
+    "components.install": "Установить",
+    "components.progress_accessible": "Ход выполнения",
+    "components.working": "Подождите…",
+    "components.busy_text": (
+        "Компоненты можно обновить, когда закончится текущая загрузка или после её отмены."
+    ),
+    "components.up_to_date": "Установлена последняя версия yt-dlp ({version}).",
+    "components.updated": "yt-dlp {version} проверен и установлен.",
+    "components.updated_restart_text": (
+        "yt-dlp {version} проверен и установлен. Он заработает после перезапуска. "
+        "Перезапустить UniLoad Pro сейчас?"
+    ),
+    "components.reset_restart_text": (
+        "Встроенная версия yt-dlp будет использоваться после перезапуска. Перезапустить "
+        "UniLoad Pro сейчас?"
+    ),
+    "components.reinstalled": (
+        "{name} переустановлен: версия {version}, контрольная сумма проверена."
+    ),
+    "components.error_title": "Не удалось выполнить",
+    "components.failed_update_title": "Обновление yt-dlp отключено",
+    "components.failed_update_text": (
+        "Обновление yt-dlp {version} не запустилось, поэтому программа вернулась к "
+        "встроенной версии. Обновить ещё раз можно в окне «Сервис → Компоненты»."
+    ),
+    # Help window
+    "help.title": "Справка — UniLoad Pro",
+    "help.search.label": "&Поиск по справке:",
+    "help.search.placeholder": "Например: потоки, плейлист, папка",
+    "help.search.accessible": "Поиск по справке",
+    "help.topics.accessible": "Разделы справки",
+    "help.content.accessible": "Текст раздела справки",
+    "help.no_results": "Ничего не найдено. Попробуйте другое слово.",
+    "help.missing": "Файлы справки не найдены. Переустановите UniLoad Pro.",
+    # Program update window
+    "app_update.title": "Обновление UniLoad Pro",
+    "app_update.current": "Установлена версия {version}",
+    "app_update.intro": (
+        "Программа проверяет, что обновление подписано Саурансофт, а установщик совпадает "
+        "с подписанным описанием. Только после этого он запускается."
+    ),
+    "app_update.check": "Проверить обновления",
+    "app_update.install": "Скачать и установить",
+    "app_update.notes_accessible": "Что нового в доступной версии",
+    "app_update.up_to_date": "У вас последняя версия ({version}).",
+    "app_update.available": "Доступна версия {version} ({size} МБ).",
+    "app_update.confirm": (
+        "Установщик UniLoad Pro {version} проверен. Чтобы установить его, программа "
+        "закроется и после установки откроется снова. Установить сейчас?"
+    ),
+    "app_update.ready_later": (
+        "Установщик скачан и проверен. Установить его можно позже из этого окна."
+    ),
+    "app_update.busy_text": (
+        "Обновить программу можно, когда закончится текущая загрузка или после её отмены."
+    ),
+}

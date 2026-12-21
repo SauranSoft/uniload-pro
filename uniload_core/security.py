@@ -1,0 +1,741 @@
+"""Security primitives: SSRF defense, path sanitization, MotW, log redaction, hashing."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import logging
+import os
+import re
+import socket
+import sys
+import unicodedata
+import urllib.parse
+from collections.abc import Mapping
+from email.message import EmailMessage
+from pathlib import Path
+from typing import Final
+
+from uniload_core.config import MAX_FILENAME_LENGTH, MAX_URL_LENGTH
+
+logger = logging.getLogger(__name__)
+
+_ALLOWED_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
+
+_BLOCKED_HOSTNAMES: Final[frozenset[str]] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
+)
+
+_BLOCKED_HOST_SUFFIXES: Final[tuple[str, ...]] = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".home.arpa",
+)
+
+_WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        *(f"COM{i}" for i in range(10)),
+        *(f"LPT{i}" for i in range(10)),
+        # Windows also reserves superscript digit variants (COM¹..COM³, LPT¹..LPT³)
+        *(f"COM{d}" for d in "\u00b9\u00b2\u00b3"),
+        *(f"LPT{d}" for d in "\u00b9\u00b2\u00b3"),
+    }
+)
+
+_CONTROL_CHARS_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
+# Unicode categories that are invisible or reorder text (RTLO "exe.jpg" spoofing, ZWSP)
+_INVISIBLE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_JWT_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$"
+)
+# Headers that carry credentials and must never follow a redirect to another origin
+_CREDENTIAL_HEADERS: Final[frozenset[str]] = frozenset(
+    {"authorization", "proxy-authorization", "cookie"}
+)
+_WINDOWS_FORBIDDEN_CHARS_RE: Final[re.Pattern[str]] = re.compile(r'[<>:"/\\|?*]')
+_MULTI_SPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+_DISPOSITION_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
+    r'filename\*?=(?:"([^"\r\n]+)"|([^;\r\n]+))',
+    re.IGNORECASE,
+)
+_INLINE_URL_RE: Final[re.Pattern[str]] = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_TOKEN_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_\-=~%+.]+$")
+_MEDIA_INFO_URL_KEYS: Final[tuple[str, ...]] = (
+    "url",
+    "webpage_url",
+    "manifest_url",
+    "fragment_base_url",
+)
+_MEDIA_INFO_NESTED_KEYS: Final[tuple[str, ...]] = (
+    "formats",
+    "requested_formats",
+    "requested_downloads",
+    "entries",
+)
+
+_HASH_CHUNK_BYTES: Final[int] = 1024 * 1024
+
+
+class SecurityError(ValueError):
+    """Base exception for security validation failures."""
+
+
+class InvalidURLError(SecurityError):
+    """Raised when a URL is malformed, uses a forbidden scheme, or cannot be resolved."""
+
+
+class SSRFBlockedError(SecurityError):
+    """Raised when a URL resolves to a local, private, or non-global network address."""
+
+
+class PathSecurityError(SecurityError):
+    """Raised when a filesystem path escapes its permitted boundary directory."""
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is non-global, private, loopback, or link-local."""
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        elif ip_obj.is_site_local:  # deprecated fec0::/10, still routed by some LANs
+            return True
+
+    return (
+        not ip_obj.is_global
+        or ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def is_forbidden_ip_text(raw_ip: str) -> bool:
+    """Return True if a textual IP (zone index allowed) is a non-global destination."""
+    try:
+        return _is_forbidden_ip(ipaddress.ip_address(raw_ip.split("%", 1)[0]))
+    except ValueError:
+        return True
+
+
+def _normalize_ascii_hostname(hostname: str) -> str:
+    """Normalize a hostname using IDNA ASCII encoding and reject empty/invalid labels."""
+    cleaned = hostname.strip().rstrip(".").lower()
+    if not cleaned:
+        raise InvalidURLError("URL hostname is empty.")
+    try:
+        return cleaned.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise InvalidURLError(f"Invalid IDNA hostname: {hostname!r}") from exc
+
+
+def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False) -> str:
+    """Verify that a hostname and all its resolved IPs are safe global destinations.
+
+    Returns the normalized ASCII hostname when validation succeeds.
+    """
+    ascii_host = _normalize_ascii_hostname(hostname)
+
+    if allow_private_ips:
+        return ascii_host
+
+    if ascii_host in _BLOCKED_HOSTNAMES or ascii_host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise SSRFBlockedError(f"Blocked local hostname: {ascii_host}")
+
+    try:
+        literal_ip = ipaddress.ip_address(ascii_host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if _is_forbidden_ip(literal_ip):
+            raise SSRFBlockedError(f"Blocked non-global IP literal: {literal_ip}")
+        return ascii_host
+
+    _resolve_checked_ips(ascii_host, port)
+    return ascii_host
+
+
+def _resolve_checked_ips(ascii_host: str, port: int) -> list[str]:
+    """Resolve a hostname and return its addresses, failing if any address is non-global."""
+    try:
+        addr_infos = socket.getaddrinfo(ascii_host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise InvalidURLError(f"Failed to resolve hostname: {ascii_host}") from exc
+    except OSError as exc:
+        raise InvalidURLError(f"Network resolution error for {ascii_host}: {exc}") from exc
+
+    if not addr_infos:
+        raise InvalidURLError(f"No DNS records found for hostname: {ascii_host}")
+
+    safe_ips: list[str] = []
+    for _, _, _, _, sockaddr in addr_infos:
+        raw_ip = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise SSRFBlockedError(f"Unrecognized resolved address: {raw_ip}") from exc
+        if _is_forbidden_ip(resolved_ip):
+            raise SSRFBlockedError(
+                f"Host {ascii_host} resolves to forbidden IP address {resolved_ip}"
+            )
+        ip_text = str(resolved_ip)
+        if ip_text not in safe_ips:
+            safe_ips.append(ip_text)
+    return safe_ips
+
+
+def build_resolve_pins(url: str, *, allow_private_ips: bool = False) -> list[str]:
+    """Resolve and verify a URL host, returning libcurl CURLOPT_RESOLVE pin entries.
+
+    Pinning the exact addresses that passed the SSRF check closes the DNS-rebinding
+    window between validation and the actual connection made by libcurl.
+    Returns an empty list when pinning is unnecessary (IP literal or private IPs allowed).
+    """
+    if allow_private_ips:
+        return []
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.hostname:
+        raise InvalidURLError("URL is missing a valid hostname.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidURLError("URL contains an invalid port number.") from exc
+    effective_port = port if port is not None else (
+        443 if parsed.scheme.lower() == "https" else 80
+    )
+
+    ascii_host = _normalize_ascii_hostname(parsed.hostname)
+    if ascii_host in _BLOCKED_HOSTNAMES or ascii_host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise SSRFBlockedError(f"Blocked local hostname: {ascii_host}")
+    try:
+        literal_ip = ipaddress.ip_address(ascii_host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if _is_forbidden_ip(literal_ip):
+            raise SSRFBlockedError(f"Blocked non-global IP literal: {literal_ip}")
+        return []
+
+    ips = _resolve_checked_ips(ascii_host, effective_port)
+    joined = ",".join(f"[{ip}]" if ":" in ip else ip for ip in ips)
+    return [f"{ascii_host}:{effective_port}:{joined}"]
+
+
+def prepare_request_target(
+    url: str,
+    *,
+    allow_private_ips: bool = False,
+    via_proxy: bool = False,
+) -> tuple[str, list[str]]:
+    """Validate a URL and return (normalized_url, CURLOPT_RESOLVE pins) for one request.
+
+    Blocking (does DNS); call it from a worker thread in async code. Through a proxy the
+    proxy resolves names itself, so the URL is checked but not pinned.
+    """
+    if via_proxy or allow_private_ips:
+        validated = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=True)
+        return validated, []
+    validated = validate_url(url, allow_private_ips=False, resolve_dns=False)
+    return validated, build_resolve_pins(validated, allow_private_ips=False)
+
+
+def validate_media_info_urls(
+    info: Mapping[str, object],
+    *,
+    allow_private_ips: bool = False,
+) -> None:
+    """Reject yt-dlp info dicts whose page/format/manifest URLs point at non-global hosts.
+
+    yt-dlp performs its own HTTP requests, so its extracted URLs (for example from the
+    generic extractor scraping an arbitrary page) must be checked before downloading.
+    Unresolvable hosts are ignored here; only confirmed private destinations are blocked.
+    """
+    if allow_private_ips:
+        return
+
+    urls: set[str] = set()
+
+    def _collect(node: object, depth: int) -> None:
+        if depth > 4 or not isinstance(node, Mapping):
+            return
+        for key in _MEDIA_INFO_URL_KEYS:
+            value = node.get(key)
+            # Any network scheme counts: rtmp/rtsp/mms formats are fetched by FFmpeg
+            if isinstance(value, str) and "://" in value[:16]:
+                urls.add(value)
+        for key in _MEDIA_INFO_NESTED_KEYS:
+            nested = node.get(key)
+            if isinstance(nested, list):
+                for item in nested:
+                    _collect(item, depth + 1)
+
+    _collect(info, 0)
+
+    checked: set[tuple[str, int]] = set()
+    for url in urls:
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            continue
+        if not parsed.hostname:
+            continue
+        effective_port = port if port is not None else (
+            443 if parsed.scheme.lower() in {"https", "rtmps"} else 80
+        )
+        key = (parsed.hostname.lower(), effective_port)
+        if key in checked:
+            continue
+        checked.add(key)
+        try:
+            check_ssrf_host(parsed.hostname, effective_port, allow_private_ips=False)
+        except InvalidURLError:
+            continue
+
+
+def which_without_cwd(executable: str) -> Path | None:
+    """Locate an executable on absolute PATH entries only (never the current directory).
+
+    shutil.which on Windows may consult the current working directory first, which
+    allows binary planting next to a downloaded file or a shortcut's start folder.
+    """
+    exe_suffixes = (".exe", ".com") if sys.platform == "win32" else ("",)
+    names = (
+        [executable]
+        if Path(executable).suffix
+        else [f"{executable}{suffix}" for suffix in exe_suffixes]
+    )
+    for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
+        entry = raw_dir.strip().strip('"')
+        if not entry:
+            continue
+        folder = Path(entry)
+        if not folder.is_absolute():
+            continue
+        for name in names:
+            candidate = folder / name
+            try:
+                if candidate.is_file() and (
+                    sys.platform == "win32" or os.access(candidate, os.X_OK)
+                ):
+                    return candidate
+            except OSError:
+                continue
+    return None
+
+
+def validate_url(
+    raw_url: str,
+    *,
+    allow_private_ips: bool = False,
+    resolve_dns: bool = True,
+) -> str:
+    """Validate and normalize an HTTP/HTTPS URL with SSRF protection.
+
+    Strips leading/trailing whitespace, UTF-8 BOM, and URL fragments while preserving
+    case-sensitive paths and query strings.
+    """
+    if not isinstance(raw_url, str):
+        raise InvalidURLError("URL must be a string.")
+
+    cleaned = raw_url.lstrip("\ufeff").strip()
+    if not cleaned:
+        raise InvalidURLError("URL cannot be empty.")
+    if len(cleaned) > MAX_URL_LENGTH:
+        raise InvalidURLError(f"URL exceeds maximum length of {MAX_URL_LENGTH} characters.")
+    if _CONTROL_CHARS_RE.search(cleaned):
+        raise InvalidURLError("URL contains illegal control characters.")
+
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES:
+        raise InvalidURLError(f"Unsupported URL scheme: {parsed.scheme!r}")
+
+    if not parsed.hostname:
+        raise InvalidURLError("URL is missing a valid hostname.")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidURLError("URL contains an invalid port number.") from exc
+
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    if effective_port < 1 or effective_port > 65535:
+        raise InvalidURLError(f"URL port out of range: {effective_port}")
+
+    if resolve_dns:
+        ascii_host = check_ssrf_host(
+            parsed.hostname,
+            effective_port,
+            allow_private_ips=allow_private_ips,
+        )
+    else:
+        ascii_host = _normalize_ascii_hostname(parsed.hostname)
+
+    host_part = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
+    port_part = f":{port}" if port is not None else ""
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo = f"{userinfo}:{parsed.password}"
+        netloc = f"{userinfo}@{host_part}{port_part}"
+    else:
+        netloc = f"{host_part}{port_part}"
+
+    return urllib.parse.urlunsplit((scheme, netloc, parsed.path, parsed.query, ""))
+
+
+def validate_redirect(
+    previous_url: str,
+    next_url: str,
+    *,
+    allow_private_ips: bool = False,
+) -> str:
+    """Validate a redirect target against SSRF and HTTPS-to-HTTP downgrade."""
+    prev_scheme = urllib.parse.urlsplit(previous_url).scheme.lower()
+    resolved_target = urllib.parse.urljoin(previous_url, next_url)
+    validated_next = validate_url(
+        resolved_target,
+        allow_private_ips=allow_private_ips,
+        resolve_dns=True,
+    )
+    next_scheme = urllib.parse.urlsplit(validated_next).scheme.lower()
+    if prev_scheme == "https" and next_scheme == "http":
+        raise SecurityError("Blocked insecure HTTPS-to-HTTP redirect downgrade.")
+    return validated_next
+
+
+def _origin_of(url: str) -> tuple[str, str, int | None]:
+    """Return (scheme, host, effective_port) of a URL for same-origin comparison."""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return scheme, (parsed.hostname or "").lower(), port
+
+
+def strip_credentials_on_redirect(
+    headers: Mapping[str, str],
+    previous_url: str,
+    next_url: str,
+) -> dict[str, str]:
+    """Return headers for a redirect hop, dropping credentials when the origin changes.
+
+    Mirrors browser/curl behaviour: Authorization, Proxy-Authorization and Cookie set by
+    the caller (e.g. the future built-in browser) must not leak to a different host.
+    """
+    result = dict(headers)
+    if _origin_of(previous_url) != _origin_of(next_url):
+        for key in list(result):
+            if key.lower() in _CREDENTIAL_HEADERS:
+                del result[key]
+    return result
+
+
+def cookie_domain_for_url(url: str) -> tuple[str, bool]:
+    """Return (cookie_domain, secure_only) that scopes caller cookies to the URL's site.
+
+    Hostnames get a leading dot (site and its subdomains, without "www."); IP literals and
+    single-label hosts are bound exactly. Cookies for an https URL are marked Secure.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    secure = parsed.scheme.lower() == "https"
+    if not host:
+        return "", secure
+    try:
+        ipaddress.ip_address(host)
+        return host, secure
+    except ValueError:
+        pass
+    if "." not in host:
+        return host, secure
+    domain = host[4:] if host.startswith("www.") else host
+    return f".{domain}", secure
+
+
+def host_matches_domain(hostname: str | None, domain: str) -> bool:
+    """Return True if hostname equals domain or is a direct/nested subdomain of it."""
+    if not hostname:
+        return False
+    norm_host = hostname.strip().rstrip(".").lower()
+    norm_domain = domain.strip().rstrip(".").lower()
+    return norm_host == norm_domain or norm_host.endswith(f".{norm_domain}")
+
+
+def host_matches_any(hostname: str | None, domains: frozenset[str] | tuple[str, ...]) -> bool:
+    """Return True if hostname matches any domain in the collection."""
+    return any(host_matches_domain(hostname, domain) for domain in domains)
+
+
+def sanitize_filename(
+    raw_name: str,
+    *,
+    fallback: str = "downloaded_file.bin",
+    max_length: int = MAX_FILENAME_LENGTH,
+) -> str:
+    """Sanitize an untrusted filename for safe creation on Windows NTFS/exFAT."""
+    decoded = urllib.parse.unquote(raw_name or "")
+    normalized = unicodedata.normalize("NFC", decoded)
+
+    normalized = normalized.replace("\\", "/").rsplit("/", 1)[-1]
+    normalized = _strip_invisible_unicode(normalized)
+    normalized = _WINDOWS_FORBIDDEN_CHARS_RE.sub("_", normalized)
+    normalized = _MULTI_SPACE_RE.sub(" ", normalized).strip(" .")
+
+    if not normalized or normalized in {".", ".."}:
+        return fallback
+
+    path_obj = Path(normalized)
+    stem = path_obj.stem.strip(" .")
+    suffix = path_obj.suffix.strip()
+
+    if not stem:
+        return fallback
+
+    # NTFS limits a name to 255 UTF-16 code units, so measure in UTF-16, not characters
+    if _utf16_units(suffix) >= max_length:
+        suffix = ""
+    allowed_stem_units = max(1, max_length - _utf16_units(suffix))
+    if _utf16_units(stem) > allowed_stem_units:
+        stem = _truncate_utf16(stem, allowed_stem_units).rstrip(" .") or "file"
+
+    # Windows treats the part before the FIRST dot as the device name ("CON.tar.gz")
+    if _is_reserved_device_name(stem):
+        stem = f"_{stem}"
+
+    result = f"{stem}{suffix}".strip(" .")
+    return result if result and result not in {".", ".."} else fallback
+
+
+def _strip_invisible_unicode(text: str) -> str:
+    """Remove control, format (bidi overrides, zero-width) and line/paragraph separators."""
+    return "".join(
+        ch for ch in text if unicodedata.category(ch) not in _INVISIBLE_UNICODE_CATEGORIES
+    )
+
+
+def _utf16_units(text: str) -> int:
+    """Return the length of text in UTF-16 code units (the unit NTFS limits use)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_utf16(text: str, max_units: int) -> str:
+    """Trim text from the end until it fits into max_units UTF-16 code units."""
+    trimmed = text[:max_units]
+    while trimmed and _utf16_units(trimmed) > max_units:
+        trimmed = trimmed[:-1]
+    return trimmed
+
+
+def _is_reserved_device_name(name: str) -> bool:
+    """Return True if Windows would map the name (up to the first dot) to a device."""
+    base = name.split(".", 1)[0].rstrip(" ").upper()
+    return base in _WINDOWS_RESERVED_NAMES
+
+
+def sanitize_folder_name(raw_name: str, *, fallback: str = "unknown_source") -> str:
+    """Sanitize a folder segment such as a hostname or extractor name for Windows."""
+    cleaned = sanitize_filename(raw_name, fallback=fallback, max_length=64)
+    cleaned = cleaned.strip(" .")
+    if not cleaned or cleaned in {".", ".."}:
+        return fallback
+    if _is_reserved_device_name(cleaned) and not cleaned.startswith("_"):
+        return f"_{cleaned}"
+    return cleaned
+
+
+def extract_filename_from_disposition(header_value: str | None) -> str | None:
+    """Safely extract and sanitize a filename from an HTTP Content-Disposition header."""
+    if not header_value:
+        return None
+
+    clean_header = _CONTROL_CHARS_RE.sub("", header_value).strip()
+    if not clean_header:
+        return None
+
+    raw_filename: str | None = None
+    try:
+        msg = EmailMessage()
+        msg["Content-Disposition"] = clean_header
+        candidate = msg.get_filename()
+        if isinstance(candidate, str) and candidate.strip():
+            raw_filename = candidate.strip()
+    except ValueError:
+        raw_filename = None
+
+    if not raw_filename:
+        match = _DISPOSITION_FALLBACK_RE.search(clean_header)
+        if match:
+            candidate = match.group(1) or match.group(2)
+            if candidate:
+                if "''" in candidate:
+                    candidate = candidate.split("''", 1)[1]
+                raw_filename = candidate.strip()
+
+    if not raw_filename:
+        return None
+
+    return sanitize_filename(raw_filename)
+
+
+def ensure_path_within_base(
+    base_dir: Path,
+    candidate_path: Path,
+    *,
+    allow_equal: bool = False,
+) -> Path:
+    """Verify via canonical resolution that candidate_path stays inside base_dir."""
+    resolved_base = base_dir.resolve()
+    resolved_candidate = candidate_path.resolve()
+
+    if not resolved_candidate.is_relative_to(resolved_base):
+        raise PathSecurityError(
+            f"Path traversal blocked: {resolved_candidate} escapes {resolved_base}"
+        )
+    if not allow_equal and resolved_candidate == resolved_base:
+        raise PathSecurityError(f"Path must point to a child inside {resolved_base}")
+
+    return resolved_candidate
+
+
+def sanitize_url_for_log(url: str) -> str:
+    """Redact credentials, query parameter values, and fragments from a URL."""
+    if not url:
+        return ""
+    stripped = _CONTROL_CHARS_RE.sub("", url).strip()
+    try:
+        parsed = urllib.parse.urlsplit(stripped)
+    except ValueError:
+        return "<invalid-url>"
+
+    if not parsed.scheme or not parsed.hostname:
+        return "<redacted-url>"
+
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    query = "<redacted>" if parsed.query else ""
+    path = "/".join(_redact_path_segment(seg) for seg in parsed.path.split("/"))
+    return urllib.parse.urlunsplit((parsed.scheme.lower(), netloc, path, query, ""))
+
+
+def _redact_path_segment(segment: str) -> str:
+    """Redact path segments that look like signed tokens (long, opaque, no extension)."""
+    if not segment or not _TOKEN_SEGMENT_RE.match(segment):
+        return segment
+    if _JWT_SEGMENT_RE.match(segment):
+        return "<redacted>"
+    if len(segment) >= 64 or (len(segment) >= 32 and "." not in segment):
+        return "<redacted>"
+    return segment
+
+
+def sanitize_log_text(text: str) -> str:
+    """Neutralize log injection characters and redact embedded URLs."""
+    redacted = _INLINE_URL_RE.sub(lambda m: sanitize_url_for_log(m.group(0)), text)
+    return redacted.replace("\r", " ").replace("\n", " ")
+
+
+def redact_urls_multiline(text: str) -> str:
+    """Redact embedded URLs but keep line structure (for tracebacks in log files)."""
+    redacted = _INLINE_URL_RE.sub(lambda m: sanitize_url_for_log(m.group(0)), text)
+    return redacted.replace("\r", " ")
+
+
+def write_zone_identifier(
+    file_path: Path,
+    source_url: str,
+    *,
+    referrer_url: str | None = None,
+) -> bool:
+    """Write Windows NTFS Mark-of-the-Web (ZoneId=3) ADS for SmartScreen protection.
+
+    Returns True when the stream was written, or False on non-Windows / non-NTFS volumes.
+    """
+    if sys.platform != "win32":
+        return False
+
+    resolved = file_path.resolve()
+    if not resolved.is_file():
+        return False
+
+    safe_host_url = sanitize_url_for_log(source_url)
+    lines = ["[ZoneTransfer]", "ZoneId=3"]
+    if safe_host_url and not safe_host_url.startswith("<"):
+        lines.append(f"HostUrl={safe_host_url}")
+    if referrer_url:
+        safe_ref = sanitize_url_for_log(referrer_url)
+        if safe_ref and not safe_ref.startswith("<"):
+            lines.append(f"ReferrerUrl={safe_ref}")
+
+    payload = "\r\n".join(lines) + "\r\n"
+    ads_path = f"{resolved}:Zone.Identifier"
+    try:
+        with open(ads_path, "w", encoding="utf-8", newline="") as ads_file:
+            ads_file.write(payload)
+        return True
+    except OSError as exc:
+        logger.warning(
+            "Unable to write Zone.Identifier ADS for %s (likely non-NTFS volume): %s",
+            resolved.name,
+            exc,
+        )
+        return False
+
+
+def compute_file_sha256(file_path: Path) -> str:
+    """Compute lowercase hexadecimal SHA-256 digest of a file using streaming I/O."""
+    with file_path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def verify_file_checksum(file_path: Path, expected_hex: str, algorithm: str = "sha256") -> bool:
+    """Verify a file digest against an expected hex string in constant time.
+
+    Supports sha256, sha384, sha512 for security verification and md5 strictly for
+    non-security legacy HTTP Content-MD5 transport checks.
+    """
+    algo = algorithm.strip().lower().replace("-", "")
+    normalized_expected = expected_hex.strip().lower()
+    if not normalized_expected:
+        return False
+
+    if algo in {"sha256", "sha384", "sha512"}:
+        with file_path.open("rb") as fh:
+            actual_hex = hashlib.file_digest(fh, algo).hexdigest()
+        return hmac.compare_digest(actual_hex.lower(), normalized_expected)
+
+    if algo == "md5":
+        # Non-security legacy transport checksum (RFC 1864 / Content-MD5)
+        hasher = hashlib.md5(usedforsecurity=False)
+        with file_path.open("rb") as fh:
+            while chunk := fh.read(_HASH_CHUNK_BYTES):
+                hasher.update(chunk)
+        return hmac.compare_digest(hasher.hexdigest().lower(), normalized_expected)
+
+    raise SecurityError(f"Unsupported checksum algorithm: {algorithm}")

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- UniLoad Pro, Sauransoft. "Multithreading": the letter U drawn as parallel download
+       streams, a download arrow in the middle. Palette 6 "Emerald". -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#065A51"/>
+      <stop offset="1" stop-color="#03302B"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#bg)"/>
+  <path d="M19 20 V50 a31 31 0 0 0 62 0 V20" fill="none" stroke="#34D399" stroke-width="8.5" stroke-linecap="round"/>
+  <path d="M33 20 V50 a17 17 0 0 0 34 0 V20" fill="none" stroke="#169C74" stroke-width="8.5" stroke-linecap="round"/>
+  <path d="M50 17 V64 M40.5 54.5 L50 64 L59.5 54.5" fill="none" stroke="#F8FAFC" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

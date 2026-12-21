@@ -1,0 +1,143 @@
+# UniLoad Pro
+
+Загрузчик файлов и медиа для Windows: многопоточный движок Turbo (curl_cffi) и медиа-движок
+(yt-dlp + FFmpeg). Разработчик — Саурансофт.
+
+<p align="center"><img src="brand/logo/uniload_logo_horizontal_on_light.png" alt="UniLoad Pro" width="420"></p>
+
+**Лицензия: все права защищены.** Код открыт для просмотра, но это не open source:
+копировать, изменять и распространять программу без письменного разрешения Саурансофт
+нельзя (см. [LICENSE](LICENSE)). Сторонние компоненты — под своими лицензиями, см. `licenses/`.
+
+Ветки: `main` — выпущенные версии, `develop` — текущая разработка. Изменения попадают в
+`main` только через запрос на слияние (pull request) после зелёных автоматических проверок.
+
+## Структура
+
+| Путь | Назначение |
+|---|---|
+| `uniload.py` | Точка входа (запуск интерфейса) |
+| `uniload_core/` | Ядро без зависимостей от интерфейса: безопасность, хранилище, БД, движки |
+| `uniload_core/ytdlp_guard.py` | Защита от обращений во внутреннюю сеть для всех соединений yt-dlp |
+| `uniload_core/settings.py` | Настройки пользователя: значения по умолчанию, проверка, хранение в `state.db` |
+| `uniload_core/i18n.py`, `uniload_core/locales/` | Тексты интерфейса по ключам (`tr()`): казахский, русский и английский каталоги |
+| `uniload_ui/` | Интерфейс на PySide6 (Qt for Python, LGPL-3.0) |
+| `uniload_ui/help/` | Справка для пользователя: `ru.md` (эталон), `kk.md`, `en.md` |
+| `licenses/` | Тексты LGPL/GPL и уведомление о Qt — обязательно идут с каждой копией программы |
+| `tests/` | Тесты pytest |
+| `scripts/build_exe.py` | Сборка EXE (PyInstaller) и пакета выпуска |
+| `scripts/verify_foundation.py` | Проверка архитектуры и запрещённых конструкций |
+| `scripts/sign_update.py` | Ключ Саурансофт и подпись манифеста обновления программы |
+| `scripts/make_icon.py` | Сборка `uniload.ico` и картинок установщика из `uniload_ui/assets/*.svg` |
+| `scripts/make_logo.py` | Логотип «значок + UniLoad Pro» в `brand/logo/` (SVG в кривых и PNG) |
+| `brand/` | Фирменный стиль: логотипы и шрифт Manrope (SIL OFL 1.1, `brand/fonts/OFL-Manrope.txt`); в программу не входит |
+| `installer/` | Установщик Inno Setup: `UniLoadPro.iss`, казахские сообщения `Kazakh.isl` |
+| `requirements.txt` | Lock-файл: точные версии зависимостей с SHA-256 |
+
+## Окружение разработчика
+
+Нужен Python 3.15 (x64 или ARM64, под ту архитектуру, для которой собирается EXE).
+
+```powershell
+py -3.15 -m venv .venv
+.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
+.venv\Scripts\python.exe -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.17.6 mypy==2.4.1 bandit==1.9.4 pip-audit==2.10.1 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+```
+
+## Проверки перед выпуском
+
+```powershell
+.venv\Scripts\ruff.exe check uniload.py uniload_core uniload_ui scripts tests
+.venv\Scripts\mypy.exe uniload.py uniload_core uniload_ui scripts
+.venv\Scripts\bandit.exe -q -r uniload.py uniload_core uniload_ui scripts
+.venv\Scripts\pip-audit.exe
+.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe scripts\verify_foundation.py
+```
+
+## Сборка
+
+```powershell
+.venv\Scripts\python.exe scripts\build_exe.py --mode onedir --installer
+```
+
+`--installer` дополнительно собирает `UniLoadPro_v<версия>_Setup_win_amd64.exe` (нужен Inno Setup 6:
+`winget install JRSoftware.InnoSetup`). Установщик ставит программу для текущего пользователя
+без прав администратора в `%LOCALAPPDATA%\Programs\UniLoad Pro`, на казахском, русском или
+английском; выбранный язык программа берёт при первом запуске
+(`HKCU\Software\Sauransoft\UniLoad Pro\InstallLanguage`). При удалении данные пользователя остаются.
+
+## Выпуск обновления программы
+
+Ключ подписи Саурансофт (Ed25519) лежит вне проекта: `%USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem`.
+Открытая часть встроена в `uniload_core/trust_keys.py`. **Храните резервную копию ключа на
+отдельном носителе: без него установленным копиям нельзя будет выпустить обновление.**
+
+1. Собрать установщик (`--installer`) и выложить его на сайт.
+2. Подписать манифест:
+   ```powershell
+   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.0.1_Setup_win_amd64.exe --version 15.0.1 --url https://<сайт>/UniLoadPro_v15.0.1_Setup_win_amd64.exe --notes notes.json --out site\uniload
+   ```
+3. Выложить `manifest.json` и `manifest.json.sig` по адресу `UPDATE_SITE_BASE`
+   (`uniload_core/config.py`). Пока он `None`, пункт «Проверить обновления программы…» скрыт.
+
+Скрипт откажется собирать, если установленные пакеты расходятся с `requirements.txt`.
+Результат лежит в `release/`: ZIP-архив, `SHA256SUMS.txt` и `BUILD_INFO.txt` (точный
+состав: версии Python и пакетов, версия и хеш встроенного Deno, закреплённая версия FFmpeg).
+
+Подпись кода пока не выполняется. Для коммерческого распространения нужен сертификат
+подписи кода (OV/EV или Azure Trusted Signing). Подписывать `UniLoadPro.exe` нужно до
+упаковки в ZIP, иначе SmartScreen будет предупреждать пользователей.
+
+## Обновление зависимостей
+
+1. Обновить пакеты в `.venv` и прогнать все проверки.
+2. Перегенерировать `requirements.txt` (имя==версия + хеши всех Windows-файлов и sdist с PyPI).
+3. Если yt-dlp обновился, убедиться, что проходит `tests/test_hardening.py::test_guard_installs_on_bundled_ytdlp`.
+   Без этого сетевая защита медиа-движка не включится, и загрузка медиа будет остановлена.
+4. FFmpeg закреплён в `uniload_core/config.py` (`FFMPEG_PINS_BY_ARCH`): URL месячной сборки
+   BtbN и её SHA-256. Чтобы обновить, возьмите новую месячную сборку `autobuild-YYYY-MM-..`
+   и значения из её `checksums.sha256`.
+
+## Лицензия Qt (LGPL-3.0) — что соблюдать
+
+Интерфейс использует PySide6 и Qt под LGPL-3.0. Это разрешает закрытую платную программу при
+условиях:
+
+- Qt и PySide6 не изменяются и остаются отдельными DLL/модулями (режим сборки `onedir`).
+  Пользователь должен иметь возможность заменить их своей версией. Не переходите на `onefile`
+  для выпусков и не объединяйте Qt со своим кодом.
+- Папка `licenses/` (уведомление и тексты LGPL-3.0/GPL-3.0) кладётся рядом с EXE и в ZIP;
+  сборка без неё не запускается.
+- Лицензионное соглашение (EULA) и подписка не должны запрещать замену библиотек Qt
+  и обратную разработку в объёме, нужном для отладки таких замен (п. 4 LGPL-3.0).
+- Окно «О программе» упоминает Qt/PySide6 и LGPL-3.0 и открывает папку `licenses`.
+
+## Данные пользователя
+
+`%LOCALAPPDATA%\UniLoadPro`: `state.db` (история и настройки), `logs\` (ссылки в журнале маскируются),
+`staging\` (недокачанные части хранятся 7 дней), `bin\` (FFmpeg), `uniload.lock`
+(защита от второго экземпляра).
+
+Папки загрузки по умолчанию: «Видео» и «Музыка» Windows, `Загрузки\UniLoad`; их можно
+сменить в окне «Настройки».
+
+## Запланировано
+
+Обновление настроек идёт этапами:
+
+| Версия | Содержание |
+|---|---|
+| 14.0 ✅ | Основа настроек, потоки 1–32, папки загрузки, меню, «О программе» |
+| 14.1 ✅ | Казахский, русский и английский интерфейс; язык Windows при первом запуске |
+| 14.2 ✅ | Тёмная, светлая и системная тема |
+| 14.3 ✅ | Компоненты: переустановка и обновление yt-dlp, FFmpeg, Deno |
+| 14.4 ✅ | Полная справка на трёх языках (F1) |
+| 15.0 ✅ | Установщик, обновление программы с подписью Саурансофт |
+| 15.x | Почта для обратной связи и сайт (адрес обновлений), проверка казахского текста носителем языка |
+
+Далее:
+- Встроенный браузер. Cookies и заголовки из него передаются через `RequestContext`: ядро
+  уже привязывает cookies к сайту и не отправляет учётные данные на другие домены при
+  перенаправлениях.
+- Подписка и лицензирование.

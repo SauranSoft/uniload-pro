@@ -1,0 +1,170 @@
+"""Typed domain models shared across engines, inspector, storage, database, and UI."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from uuid import uuid4
+
+from uniload_core.config import DEFAULT_IMPERSONATE, QUALITY_BEST
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(UTC).isoformat()
+
+
+class EngineKind(StrEnum):
+    """Supported download engine identifiers."""
+
+    TURBO = "turbo"
+    MEDIA = "media"
+
+
+class MediaCategory(StrEnum):
+    """Logical file destination categories matching Windows Explorer folders."""
+
+    VIDEO = "video"
+    AUDIO = "audio"
+    FILE = "file"
+
+
+class TaskStatus(StrEnum):
+    """Lifecycle states of a download task."""
+
+    PENDING = "pending"
+    INSPECTING = "inspecting"
+    DOWNLOADING = "downloading"
+    PAUSED = "paused"
+    ASSEMBLING = "assembling"
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+@dataclass(slots=True)
+class RequestContext:
+    """Optional session metadata passed from CLI, UI, or future built-in browser."""
+
+    cookies: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
+    referer: str | None = None
+    impersonate: str = DEFAULT_IMPERSONATE
+    proxy: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MediaFormat:
+    """Single downloadable format or size variant reported by a server."""
+
+    format_id: str
+    label: str
+    ext: str
+    category: MediaCategory
+    height: int | None = None
+    width: int | None = None
+    fps: float | None = None
+    abr_kbps: float | None = None
+    vcodec: str | None = None
+    acodec: str | None = None
+    filesize_bytes: int | None = None
+    filesize_approx_bytes: int | None = None
+    url: str | None = None
+
+
+@dataclass(slots=True)
+class ProbeResult:
+    """Structured inspection report produced before a download starts."""
+
+    source_url: str
+    final_url: str
+    engine: EngineKind
+    category: MediaCategory
+    filename: str
+    site_key: str
+    title: str | None = None
+    content_type: str | None = None
+    total_bytes: int | None = None
+    supports_ranges: bool = False
+    etag: str | None = None
+    last_modified: str | None = None
+    server_checksum_algo: str | None = None
+    server_checksum_value: str | None = None
+    formats: list[MediaFormat] = field(default_factory=list)
+    is_playlist: bool = False
+    playlist_count: int | None = None
+    requires_single_thread: bool = False
+
+
+@dataclass(slots=True)
+class SegmentState:
+    """Persistent state of a single byte-range segment in staging storage."""
+
+    index: int
+    start_byte: int
+    end_byte: int
+    downloaded_bytes: int = 0
+    completed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressSnapshot:
+    """Throttled progress update emitted to UI adapters and logs."""
+
+    task_id: str
+    status: TaskStatus
+    message: str
+    percent: int = 0
+    downloaded_bytes: int = 0
+    total_bytes: int | None = None
+    speed_bps: float = 0.0
+    eta_seconds: int | None = None
+    active_threads: int = 1
+    item_index: int = 1
+    item_count: int = 1
+
+
+@dataclass(slots=True)
+class DownloadTask:
+    """Persistent task entity stored in SQLite and processed by engines."""
+
+    url: str
+    task_id: str = field(default_factory=lambda: uuid4().hex)
+    final_url: str | None = None
+    engine: EngineKind = EngineKind.TURBO
+    category: MediaCategory = MediaCategory.FILE
+    status: TaskStatus = TaskStatus.PENDING
+    filename: str = ""
+    site_key: str = ""
+    target_path: Path | None = None
+    staging_dir: Path | None = None
+    quality_label: str = QUALITY_BEST
+    selected_format_id: str | None = None
+    requested_mode: str = "video"
+    total_bytes: int | None = None
+    downloaded_bytes: int = 0
+    etag: str | None = None
+    last_modified: str | None = None
+    sha256: str | None = None
+    error_message: str | None = None
+    context: RequestContext = field(default_factory=RequestContext)
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+
+@dataclass(slots=True)
+class BatchSummary:
+    """Aggregated outcome counters for a batch of download tasks."""
+
+    success: int = 0
+    skipped: int = 0
+    failed: int = 0
+    cancelled: bool = False
+
+    @property
+    def total(self) -> int:
+        """Return total number of processed items."""
+        return self.success + self.skipped + self.failed

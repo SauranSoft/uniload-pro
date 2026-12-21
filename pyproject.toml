@@ -1,0 +1,58 @@
+[project]
+name = "uniload-pro"
+version = "15.0.0"
+description = "UniLoad Pro hybrid multi-threaded file and media downloader"
+requires-python = ">=3.15,<3.16"
+# Exact, hash-verified versions for builds live in requirements.txt (the lock file).
+dependencies = [
+    "PySide6-Essentials>=6.12.1,<6.13",  # LGPL-3.0 (Qt for Python)
+    "curl-cffi>=0.17.1,<0.18",
+    "yt-dlp[default]>=2026.12.6",
+    "aiofiles>=25.1,<26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "bandit==1.9.4",
+    "pip-audit==2.10.1",
+]
+build = [
+    "pyinstaller==6.22.3",
+    "pyinstaller-hooks-contrib==2026.11",
+]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "ISC", "PYI", "SIM", "PIE"]
+
+[tool.mypy]
+python_version = "3.15"
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "yt_dlp",
+    "yt_dlp.*",
+    "curl_cffi",
+    "curl_cffi.*",
+    "aiofiles",
+    "aiofiles.*",
+    "PyInstaller",
+    "PyInstaller.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+testpaths = ["tests"]

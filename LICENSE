@@ -1,0 +1,39 @@
+UniLoad Pro
+Copyright (c) 2026 Sauransoft (Саурансофт). All rights reserved.
+
+ENGLISH
+
+This repository is published so that its source code can be viewed. It is not open-source
+software. No licence is granted to you by publishing it.
+
+Without prior written permission from Sauransoft you may not copy, modify, merge, publish,
+distribute, sublicense or sell the software or any part of it, or build and distribute
+programs from it. Viewing the code on GitHub and creating a fork through GitHub's own
+interface are allowed only to the extent GitHub's Terms of Service require.
+
+Third-party components keep their own licences, which this notice does not change. Their
+texts are in the "licenses" folder. In particular, Qt / PySide6 is used under the GNU LGPL
+version 3, and you may replace those libraries in an installed copy of the program.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO
+EVENT SHALL SAURANSOFT BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE
+SOFTWARE OR ITS USE.
+
+РУССКИЙ
+
+Этот репозиторий опубликован для просмотра исходного кода. Это не программа с открытой
+лицензией: публикация не даёт вам никаких прав на неё.
+
+Без предварительного письменного разрешения Саурансофт запрещено копировать, изменять,
+объединять с другим кодом, публиковать, распространять, сублицензировать или продавать
+программу или её части, а также собирать и распространять программы на её основе.
+Просмотр кода на GitHub и создание форка средствами самого GitHub допускаются только
+в той мере, в какой этого требуют Условия использования GitHub.
+
+На сторонние компоненты распространяются их собственные лицензии; настоящее уведомление их
+не меняет. Тексты лицензий находятся в папке «licenses». В частности, Qt / PySide6
+используются по лицензии GNU LGPL версии 3, и вы вправе заменить эти библиотеки в
+установленной копии программы.
+
+ПРОГРАММА ПРЕДОСТАВЛЯЕТСЯ «КАК ЕСТЬ», БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ. САУРАНСОФТ НЕ НЕСЁТ
+ОТВЕТСТВЕННОСТИ ЗА ЛЮБОЙ УЩЕРБ, ВОЗНИКШИЙ В СВЯЗИ С ПРОГРАММОЙ ИЛИ ЕЁ ИСПОЛЬЗОВАНИЕМ.

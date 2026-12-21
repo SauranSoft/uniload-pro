@@ -1,0 +1,562 @@
+"""Media download engine powered by yt-dlp with strict TLS, real cancellation, and MotW."""
+
+from __future__ import annotations
+
+import http.cookiejar
+import logging
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Final
+
+import yt_dlp
+
+from uniload_core.components import ComponentManager
+from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
+from uniload_core.engines.base import (
+    DownloadController,
+    EngineCancelledError,
+    EngineError,
+    ProgressCallback,
+    ProgressThrottler,
+)
+from uniload_core.i18n import tr
+from uniload_core.models import (
+    DownloadTask,
+    MediaCategory,
+    ProbeResult,
+    ProgressSnapshot,
+    TaskStatus,
+)
+from uniload_core.security import (
+    SecurityError,
+    compute_file_sha256,
+    cookie_domain_for_url,
+    sanitize_log_text,
+    sanitize_url_for_log,
+    validate_media_info_urls,
+    validate_url,
+    write_zone_identifier,
+)
+from uniload_core.storage import (
+    AppPaths,
+    InsufficientDiskSpaceError,
+    ensure_category_root_dir,
+    ensure_disk_space,
+    max_name_length_for_dir,
+)
+from uniload_core.ytdlp_guard import open_youtube_dl
+
+logger = logging.getLogger(__name__)
+
+# Room for the "<extractor_key>/" folder yt-dlp creates under the category root
+_EXTRACTOR_DIR_RESERVE: Final[int] = 32
+# How often free disk space is re-checked while yt-dlp writes data
+_DISK_RECHECK_INTERVAL_SEC: Final[float] = 5.0
+# Credentials go to yt-dlp only through the site-scoped cookie jar, never as global headers
+_CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
+    {"authorization", "proxy-authorization", "cookie"}
+)
+
+
+def build_ytdlp_http_headers(
+    headers: Mapping[str, str],
+    referer: str | None,
+) -> dict[str, str]:
+    """Return headers safe to hand to yt-dlp, which sends them to every host it contacts."""
+    safe = {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in _CREDENTIAL_HEADER_NAMES and key.lower() != "range"
+    }
+    if referer:
+        safe["Referer"] = referer
+    return safe
+
+
+def apply_context_cookies(
+    cookiejar: http.cookiejar.CookieJar,
+    url: str,
+    cookies: Mapping[str, str],
+) -> int:
+    """Install RequestContext cookies into a yt-dlp cookie jar scoped to the URL's site.
+
+    Cookies are bound to the registrable host of the URL (and its subdomains) so they
+    are not leaked to unrelated CDN or third-party hosts yt-dlp may contact.
+    """
+    domain, secure = cookie_domain_for_url(url)
+    if not domain or not cookies:
+        return 0
+    installed = 0
+    for name, value in cookies.items():
+        if not name:
+            continue
+        cookiejar.set_cookie(
+            http.cookiejar.Cookie(
+                version=0,
+                name=str(name),
+                value=str(value),
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=True,
+                domain_initial_dot=domain.startswith("."),
+                path="/",
+                path_specified=True,
+                secure=secure,
+                expires=None,
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={},
+            )
+        )
+        installed += 1
+    return installed
+
+
+class _MediaEngineLogger:
+    """Routes yt-dlp diagnostics to sanitized application logs and skip/error counters."""
+
+    def __init__(
+        self,
+        *,
+        on_skip: Any,
+        on_error_text: Any,
+    ) -> None:
+        self._on_skip = on_skip
+        self._on_error_text = on_error_text
+
+    def debug(self, msg: str) -> None:
+        if "has already been downloaded" in msg.lower():
+            self._on_skip()
+
+    def info(self, msg: str) -> None:
+        logger.info("yt-dlp: %s", sanitize_log_text(msg))
+
+    def warning(self, msg: str) -> None:
+        logger.warning("yt-dlp warning: %s", sanitize_log_text(msg))
+
+    def error(self, msg: str) -> None:
+        clean = sanitize_log_text(msg)
+        logger.error("yt-dlp error: %s", clean)
+        self._on_error_text(clean)
+
+
+def build_ytdlp_format_selector(
+    mode: str,
+    quality_label: str,
+    selected_format_id: str | None = None,
+) -> str:
+    """Build an accurate yt-dlp format selector string (fixing the 720p bug)."""
+    if selected_format_id:
+        if mode == "audio":
+            return f"{selected_format_id}/bestaudio/best"
+        return f"{selected_format_id}+bestaudio/{selected_format_id}/best"
+
+    if mode == "audio":
+        return "bestaudio/best"
+
+    q_lower = quality_label.lower()
+    if "4k" in q_lower or "2160" in q_lower:
+        return "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best"
+    if "1440" in q_lower or "2k" in q_lower:
+        return "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best"
+    if "1080" in q_lower:
+        return "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+    if "720" in q_lower:
+        return "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+    if "480" in q_lower:
+        return "bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+    return "bestvideo+bestaudio/best"
+
+
+class MediaEngine:
+    """yt-dlp wrapper with TLS verification, FFmpeg/FFprobe management, and cleanup."""
+
+    def __init__(
+        self,
+        paths: AppPaths,
+        components: ComponentManager,
+        config: CoreConfig = DEFAULT_CONFIG,
+    ) -> None:
+        self._paths = paths
+        self._components = components
+        self._config = config
+
+    def download_sync(
+        self,
+        task: DownloadTask,
+        probe: ProbeResult,
+        controller: DownloadController,
+        *,
+        progress_callback: ProgressCallback | None = None,
+        item_index: int = 1,
+        item_count: int = 1,
+    ) -> DownloadTask:
+        """Download a media URL synchronously (intended for execution inside a worker thread)."""
+        validated_url = validate_url(
+            probe.final_url or task.url,
+            allow_private_ips=self._config.allow_private_ips,
+            resolve_dns=True,
+        )
+
+        throttler = ProgressThrottler(
+            progress_callback,
+            controller,
+            min_interval_sec=self._config.progress_throttle_sec,
+        )
+        throttler.reset_clock()
+
+        category = MediaCategory.AUDIO if task.requested_mode == "audio" else MediaCategory.VIDEO
+        task.category = category
+        task.final_url = validated_url
+
+        root_dir = ensure_category_root_dir(self._paths, category)
+        ensure_disk_space(root_dir, min_free_mb=self._config.min_disk_space_mb)
+
+        # Ensure verified FFmpeg and FFprobe binaries are available
+        status_snapshot = self._components.inspect_status()
+        if status_snapshot.ffmpeg_path is not None and status_snapshot.ffprobe_path is not None:
+            ffmpeg_location = str(status_snapshot.ffmpeg_path.parent)
+        else:
+            throttler.emit(
+                ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.INSPECTING,
+                    message=tr("core.media.installing_components"),
+                    item_index=item_index,
+                    item_count=item_count,
+                ),
+                force=True,
+            )
+            ffmpeg_path, _ = self._components.ensure_ffmpeg()
+            ffmpeg_location = str(ffmpeg_path.parent)
+
+        if status_snapshot.deno_path is None:
+            logger.info("Deno runtime not found in PATH; YouTube JS challenges may be limited.")
+
+        skipped_count = 0
+        finished_downloads = 0
+        last_error_text: str | None = None
+        blocked_reason: str | None = None
+        disk_full_reason: str | None = None
+        last_disk_check = time.monotonic()
+        final_files: list[Path] = []
+        partial_candidates: set[Path] = set()
+        check_urls = not (self._config.allow_private_ips or task.context.proxy)
+
+        def _ssrf_match_filter(info: dict[str, Any], *, incomplete: bool = False) -> None:
+            """Block yt-dlp from fetching formats/manifests hosted on private networks."""
+            nonlocal blocked_reason
+            del incomplete
+            if not check_urls:
+                return None
+            try:
+                validate_media_info_urls(info, allow_private_ips=False)
+            except SecurityError as exc:
+                blocked_reason = tr("core.media.internal_blocked", error=exc)
+                raise yt_dlp.utils.DownloadError(blocked_reason) from exc
+            return None
+
+        def _on_skip() -> None:
+            nonlocal skipped_count
+            skipped_count += 1
+            throttler.emit(
+                ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.SKIPPED,
+                    message=tr("core.media.already_exists"),
+                    percent=100,
+                    item_index=item_index,
+                    item_count=item_count,
+                ),
+                force=True,
+            )
+
+        def _on_error_text(msg: str) -> None:
+            nonlocal last_error_text
+            last_error_text = msg
+
+        def _check_disk_space() -> None:
+            nonlocal last_disk_check, disk_full_reason
+            now = time.monotonic()
+            if now - last_disk_check < _DISK_RECHECK_INTERVAL_SEC:
+                return
+            last_disk_check = now
+            try:
+                ensure_disk_space(root_dir, min_free_mb=self._config.min_disk_space_mb)
+            except InsufficientDiskSpaceError as exc:
+                disk_full_reason = str(exc)
+                raise yt_dlp.utils.DownloadCancelled(disk_full_reason) from exc
+
+        def _progress_hook(data: dict[str, Any]) -> None:
+            nonlocal finished_downloads
+            if controller.is_cancelled:
+                raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
+            while controller.is_paused:
+                if controller.is_cancelled:
+                    raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
+                time.sleep(0.2)
+
+            tmp_name = data.get("tmpfilename") or data.get("filename")
+            if isinstance(tmp_name, str) and tmp_name:
+                partial_candidates.add(Path(tmp_name))
+
+            status_str = str(data.get("status") or "")
+            if status_str == "downloading":
+                _check_disk_space()
+                total = data.get("total_bytes") or data.get("total_bytes_estimate")
+                downloaded = int(data.get("downloaded_bytes") or 0)
+                total_int = int(total) if isinstance(total, (int, float)) and total > 0 else None
+                percent = (
+                    max(0, min(100, int((downloaded * 100) / total_int)))
+                    if total_int
+                    else 0
+                )
+                speed_val = data.get("speed")
+                speed_bps = float(speed_val) if isinstance(speed_val, (int, float)) else 0.0
+                eta_val = data.get("eta")
+                eta_sec = int(eta_val) if isinstance(eta_val, (int, float)) else None
+
+                info_dict = data.get("info_dict") or {}
+                title = str(info_dict.get("title") or task.filename or tr("core.media.untitled"))
+                short_title = title if len(title) <= 26 else f"{title[:23]}..."
+                pl_idx = data.get("playlist_index") or item_index
+                pl_cnt = data.get("n_entries") or item_count
+
+                task.downloaded_bytes = downloaded
+                if total_int:
+                    task.total_bytes = total_int
+
+                throttler.emit(
+                    ProgressSnapshot(
+                        task_id=task.task_id,
+                        status=TaskStatus.DOWNLOADING,
+                        message=f"[{pl_idx}/{pl_cnt}] {short_title}",
+                        percent=percent,
+                        downloaded_bytes=downloaded,
+                        total_bytes=total_int,
+                        speed_bps=speed_bps,
+                        eta_seconds=eta_sec,
+                        active_threads=min(self._config.threads, MAX_MEDIA_FRAGMENT_THREADS),
+                        item_index=int(pl_idx) if isinstance(pl_idx, int) else item_index,
+                        item_count=int(pl_cnt) if isinstance(pl_cnt, int) else item_count,
+                    )
+                )
+            elif status_str == "finished":
+                finished_downloads += 1
+                fname = data.get("filename")
+                if isinstance(fname, str) and fname:
+                    fpath = Path(fname)
+                    if fpath.is_file() and fpath not in final_files:
+                        final_files.append(fpath)
+                throttler.emit(
+                    ProgressSnapshot(
+                        task_id=task.task_id,
+                        status=TaskStatus.ASSEMBLING,
+                        message=tr("core.media.postprocessing"),
+                        percent=100,
+                        item_index=item_index,
+                        item_count=item_count,
+                    ),
+                    force=True,
+                )
+
+        def _postprocessor_hook(data: dict[str, Any]) -> None:
+            if controller.is_cancelled:
+                raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
+            if data.get("status") == "finished":
+                info_dict = data.get("info_dict") or {}
+                filepath = info_dict.get("filepath") or info_dict.get("_filename")
+                if isinstance(filepath, str) and filepath:
+                    fpath = Path(filepath)
+                    if fpath.is_file() and fpath not in final_files:
+                        final_files.append(fpath)
+
+        output_tmpl = str(root_dir / "%(extractor_key)s" / "%(title)s [%(id)s].%(ext)s")
+        # Keep "<root>/<extractor>/<name>" under MAX_PATH; ".part"/".f137" need extra room
+        trim_length = max(
+            40,
+            min(180, max_name_length_for_dir(root_dir) - _EXTRACTOR_DIR_RESERVE),
+        )
+        ydl_opts: dict[str, Any] = {
+            "outtmpl": output_tmpl,
+            "ffmpeg_location": ffmpeg_location,
+            "progress_hooks": [_progress_hook],
+            "postprocessor_hooks": [_postprocessor_hook],
+            "match_filter": _ssrf_match_filter,
+            "logger": _MediaEngineLogger(on_skip=_on_skip, on_error_text=_on_error_text),
+            "quiet": True,
+            "no_warnings": True,
+            "nooverwrites": True,
+            "continuedl": True,
+            "windowsfilenames": True,
+            "trim_file_name": trim_length,
+            "socket_timeout": self._config.connect_timeout_sec,
+            "retries": self._config.max_retries,
+            "fragment_retries": self._config.max_retries,
+            "concurrent_fragment_downloads": min(
+                self._config.threads, MAX_MEDIA_FRAGMENT_THREADS
+            ),
+            # Native HLS keeps fragment traffic inside the guarded Python/curl handlers
+            "hls_prefer_native": True,
+            "format": build_ytdlp_format_selector(
+                task.requested_mode,
+                task.quality_label,
+                task.selected_format_id,
+            ),
+        }
+
+        if task.context.proxy:
+            ydl_opts["proxy"] = task.context.proxy
+        http_headers = build_ytdlp_http_headers(task.context.headers, task.context.referer)
+        if http_headers:
+            ydl_opts["http_headers"] = http_headers
+
+        if category == MediaCategory.VIDEO:
+            ydl_opts["merge_output_format"] = "mp4"
+        else:
+            q_lower = task.quality_label.lower()
+            pref_quality = "320" if "320" in q_lower else "192"
+            pref_codec = "wav" if "wav" in q_lower else "mp3"
+            ydl_opts["postprocessors"] = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": pref_codec,
+                    "preferredquality": pref_quality,
+                }
+            ]
+
+        task.status = TaskStatus.DOWNLOADING
+        throttler.emit(
+            ProgressSnapshot(
+                task_id=task.task_id,
+                status=TaskStatus.DOWNLOADING,
+                message=tr("core.media.preparing", index=item_index, count=item_count),
+                percent=0,
+                item_index=item_index,
+                item_count=item_count,
+            ),
+            force=True,
+        )
+
+        try:
+            with open_youtube_dl(
+                ydl_opts,
+                enforce_ssrf=check_urls,
+                proxy=task.context.proxy,
+            ) as ydl:
+                if task.context.cookies:
+                    apply_context_cookies(ydl.cookiejar, validated_url, task.context.cookies)
+                ydl.download([validated_url])
+        except yt_dlp.utils.DownloadCancelled as exc:
+            if disk_full_reason is not None and not controller.is_cancelled:
+                task.status = TaskStatus.FAILED
+                task.error_message = disk_full_reason
+                self._cleanup_partial_files(partial_candidates)
+                raise EngineError(disk_full_reason) from exc
+            task.status = TaskStatus.CANCELLED
+            task.error_message = tr("core.operation_cancelled")
+            if controller.wipe_on_cancel:
+                self._cleanup_partial_files(partial_candidates)
+            raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+        except yt_dlp.utils.DownloadError as exc:
+            if controller.is_cancelled:
+                task.status = TaskStatus.CANCELLED
+                task.error_message = tr("core.operation_cancelled")
+                if controller.wipe_on_cancel:
+                    self._cleanup_partial_files(partial_candidates)
+                raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+            task.status = TaskStatus.FAILED
+            task.error_message = blocked_reason or last_error_text or sanitize_log_text(str(exc))
+            logger.error(
+                "MediaEngine failed for %s: %s",
+                sanitize_url_for_log(validated_url),
+                task.error_message,
+            )
+            raise EngineError(task.error_message) from exc
+
+        existing_outputs = [p for p in final_files if p.is_file()]
+        for output_file in existing_outputs:
+            write_zone_identifier(
+                output_file,
+                validated_url,
+                referrer_url=task.context.referer,
+            )
+
+        if existing_outputs:
+            primary_file = existing_outputs[-1]
+            task.target_path = primary_file
+            task.filename = primary_file.name
+            task.downloaded_bytes = primary_file.stat().st_size
+            task.total_bytes = task.downloaded_bytes
+            if len(existing_outputs) == 1:
+                task.sha256 = compute_file_sha256(primary_file)
+            task.status = TaskStatus.COMPLETED
+            task.error_message = None
+        elif skipped_count > 0:
+            task.status = TaskStatus.SKIPPED
+            task.error_message = None
+        elif finished_downloads > 0:
+            # Something was downloaded but post-processing moved it beyond our hooks' view
+            task.status = TaskStatus.COMPLETED
+            task.error_message = None
+        else:
+            task.status = TaskStatus.FAILED
+            task.error_message = tr("core.media.nothing_downloaded")
+            logger.warning(
+                "MediaEngine produced no files for %s", sanitize_url_for_log(validated_url)
+            )
+            throttler.emit(
+                ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.FAILED,
+                    message=task.error_message,
+                    item_index=item_index,
+                    item_count=item_count,
+                ),
+                force=True,
+            )
+            raise EngineError(task.error_message)
+
+        throttler.emit(
+            ProgressSnapshot(
+                task_id=task.task_id,
+                status=task.status,
+                message=(
+                    tr("core.downloaded", name=task.filename)
+                    if task.status == TaskStatus.COMPLETED and task.filename
+                    else tr("core.media.processing_done")
+                ),
+                percent=100,
+                downloaded_bytes=task.downloaded_bytes,
+                total_bytes=task.total_bytes,
+                item_index=item_index,
+                item_count=item_count,
+            ),
+            force=True,
+        )
+        return task
+
+    @staticmethod
+    def _cleanup_partial_files(candidates: set[Path]) -> None:
+        """Delete temporary .part and .ytdl files left behind by cancelled yt-dlp runs."""
+        for candidate in candidates:
+            variants = (
+                candidate,
+                Path(f"{candidate}.part"),
+                Path(f"{candidate}.ytdl"),
+            )
+            for path_obj in variants:
+                if path_obj.is_file() and (
+                    path_obj.suffix in {".part", ".ytdl"} or ".part" in path_obj.name
+                ):
+                    try:
+                        path_obj.unlink()
+                    except OSError as exc:
+                        logger.debug(
+                            "yt-dlp partial cleanup warning for %s: %s",
+                            path_obj.name,
+                            exc,
+                        )
