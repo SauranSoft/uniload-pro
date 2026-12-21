@@ -288,7 +288,7 @@ def _package_release_zip(target_path: Path, zip_path: Path) -> None:
 
 
 def _write_sha256_manifest(release_dir: Path, artifacts: list[Path]) -> Path:
-    """Write SHA256SUMS.txt covering generated executable and ZIP package."""
+    """Write SHA256SUMS.txt covering the files published for this release."""
     manifest_path = release_dir / "SHA256SUMS.txt"
     lines: list[str] = []
     for artifact in artifacts:
@@ -363,6 +363,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Собрать также установщик (Inno Setup 6, только режим onedir).",
     )
     parser.add_argument(
+        "--zip",
+        action="store_true",
+        help="Упаковать программу ещё и в ZIP (по умолчанию нет: пользователям выдаётся "
+        "установщик; ZIP-копия не обновляется встроенной проверкой обновлений).",
+    )
+    parser.add_argument(
         "--allow-unlocked",
         action="store_true",
         help="Собрать, даже если установленные пакеты расходятся с requirements.txt "
@@ -372,7 +378,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Execute PyInstaller build, package portable ZIP, and write SHA-256 sums."""
+    """Execute PyInstaller build, optionally the installer and ZIP, and write SHA-256 sums."""
     opts = parse_args(argv)
     arch = detect_windows_arch()
 
@@ -447,14 +453,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     release_dir = PROJECT_ROOT / "release"
-    zip_name = f"{_EXE_NAME}_v{APP_VERSION_NUMBER}_win_{arch}_{opts.mode}.zip"
-    zip_path = release_dir / zip_name
+    release_dir.mkdir(parents=True, exist_ok=True)
     bundle_target = exe_path if opts.mode == "onefile" else exe_path.parent
     if opts.mode == "onedir":
         _copy_licenses(exe_path.parent)
-    _package_release_zip(bundle_target, zip_path)
     # Only list files that are actually published next to SHA256SUMS.txt
-    published: list[Path] = [zip_path]
+    published: list[Path] = []
+    zip_path: Path | None = None
+    if opts.zip:
+        zip_name = f"{_EXE_NAME}_v{APP_VERSION_NUMBER}_win_{arch}_{opts.mode}.zip"
+        zip_path = release_dir / zip_name
+        _package_release_zip(bundle_target, zip_path)
+        published.append(zip_path)
     setup_path: Path | None = None
     if opts.installer:
         if opts.mode != "onedir" or arch != "amd64":
@@ -470,17 +480,21 @@ def main(argv: list[str] | None = None) -> int:
         published_exe = release_dir / exe_path.name
         shutil.copy2(exe_path, published_exe)
         published.insert(0, published_exe)
-    manifest_path = _write_sha256_manifest(release_dir, published)
+    manifest_path = _write_sha256_manifest(release_dir, published) if published else None
     info_path = _write_build_info(
         release_dir, mode=opts.mode, arch=arch, pins=pins, deno_bin=deno_bin
     )
 
     print("--- Сборка завершена успешно ---")
     print(f"  * Исполняемый файл: {exe_path}")
-    print(f"  * Переносимый архив: {zip_path}")
+    if zip_path is not None:
+        print(f"  * Переносимый архив: {zip_path}")
     if setup_path is not None:
         print(f"  * Установщик: {setup_path}")
-    print(f"  * Контрольные суммы: {manifest_path}")
+    if manifest_path is not None:
+        print(f"  * Контрольные суммы: {manifest_path}")
+    else:
+        print("  * Файлов для выпуска нет: добавьте --installer (или --zip).")
     print(f"  * Состав сборки: {info_path}")
     print("  * Подпись кода: не выполнена (нужен сертификат; см. README.md).")
     return 0
