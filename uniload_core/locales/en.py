@@ -122,9 +122,9 @@ MESSAGES: Final[dict[str, str]] = {
         "current user without administrator rights and creates a Start menu shortcut and, "
         "if you like, a desktop shortcut. Remove it in Windows Settings → Apps; downloaded "
         "files, history and settings are kept.\n• The language chosen in the installer "
-        "becomes the program's language on first launch.\n• Program updates verified with "
-        "the Sauransoft digital signature and the installer's checksum. Help → Check for "
-        "program updates… appears once the program's website is live.\n• Help has a new "
+        "becomes the program's language on first launch.\n• Program updates: Help → Check "
+        "for program updates…. A new version is installed only if its Sauransoft signature "
+        "and the installer's checksum are valid.\n• A new program icon.\n• Help has a new "
         "topic, Installation and updates."
     ),
     "about.third_party_heading": "Third-party components",

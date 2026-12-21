@@ -220,8 +220,10 @@ class CoreConfig:
 
 DEFAULT_CONFIG: Final[CoreConfig] = CoreConfig()
 
-# Program updates (Sauransoft). The site publishes manifest.json + manifest.json.sig signed with
-# the key in trust_keys.py. None until the update site exists: the "check for updates" command
-# stays hidden until then.
-UPDATE_SITE_BASE: Final[str | None] = None
+# Program updates (Sauransoft): every GitHub release carries manifest.json + manifest.json.sig,
+# signed with the key in trust_keys.py; "latest" always points at the newest release.
+# None hides the "check for updates" command.
+UPDATE_SITE_BASE: Final[str | None] = (
+    "https://github.com/SauranSoft/uniload-pro/releases/latest/download"
+)
 MAX_APP_INSTALLER_BYTES: Final[int] = 400 * 1024 * 1024
