@@ -23,6 +23,7 @@ from __future__ import annotations
 import compileall
 import importlib.abc
 import importlib.machinery
+import importlib.metadata
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ import sys
 import uuid
 import zipfile
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.machinery import ModuleSpec
@@ -97,6 +99,18 @@ def parse_version(text: str) -> tuple[int, ...] | None:
     if not _VERSION_RE.fullmatch(cleaned):
         return None
     return tuple(int(part) for part in cleaned.split("."))
+
+
+def bundled_version() -> tuple[int, ...] | None:
+    """Return the version of the yt-dlp shipped with the program, without importing it."""
+    try:
+        text = importlib.metadata.version("yt-dlp")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    # Package metadata drops leading zeros (2026.12.6), so parse_version does not fit here
+    if not re.fullmatch(r"\d+(?:\.\d+){2,3}", text):
+        return None
+    return tuple(int(part) for part in text.split("."))
 
 
 def updates_dir(data_dir: Path | None = None) -> Path:
@@ -205,7 +219,7 @@ def load_copy(root: Path, expected_version: str) -> None:
 
 
 def activate_installed_update(data_dir: Path | None = None) -> str | None:
-    """Load the active update at startup; fall back to the bundled yt-dlp if it is broken.
+    """Load the active update at startup; use the bundled yt-dlp if it is newer or this breaks.
 
     Must run before anything imports yt-dlp. Returns the loaded version, or None.
     """
@@ -216,6 +230,13 @@ def activate_installed_update(data_dir: Path | None = None) -> str | None:
         return None
     if "yt_dlp" in sys.modules:
         logger.warning("yt-dlp was imported before the update could be activated.")
+        return None
+    bundled = bundled_version()
+    if bundled is not None and (parse_version(version) or ()) <= bundled:
+        # The program itself was updated and now ships this version or a newer one
+        logger.info("The bundled yt-dlp is not older than the update %s; using it.", version)
+        with suppress(OSError):
+            (folder / _ACTIVE_FILE).unlink()
         return None
     try:
         load_copy(folder / version, version)

@@ -18,7 +18,6 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import zipfile
-from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -27,7 +26,11 @@ PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from uniload_core.components import detect_windows_arch, find_deno_binary  # noqa: E402
+from uniload_core.components import (  # noqa: E402
+    ComponentError,
+    ComponentManager,
+    detect_windows_arch,
+)
 from uniload_core.config import (  # noqa: E402
     APP_COPYRIGHT_YEAR,
     APP_DEVELOPER,
@@ -35,7 +38,8 @@ from uniload_core.config import (  # noqa: E402
     APP_VERSION_NUMBER,
     FFMPEG_PINNED_VERSION,
 )
-from uniload_core.security import compute_file_sha256  # noqa: E402
+from uniload_core.security import SecurityError, compute_file_sha256  # noqa: E402
+from uniload_core.storage import StorageError, initialize_app_paths  # noqa: E402
 
 _EXE_NAME: Final[str] = "UniLoadPro"
 _LOCK_FILE: Final[Path] = PROJECT_ROOT / "requirements.txt"
@@ -48,7 +52,6 @@ _REQUIRED_LICENSE_FILES: Final[tuple[str, ...]] = (
     "GPL-3.0.txt",
 )
 _LOCK_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)")
-_MIN_REAL_DENO_BYTES: Final[int] = 5 * 1024 * 1024  # Exclude 0-byte WinGet alias stubs
 _EXCLUDED_DEV_MODULES: Final[tuple[str, ...]] = (
     "pytest",
     "mypy",
@@ -74,29 +77,13 @@ def _find_python3t_dll() -> Path | None:
     return None
 
 
-def _find_real_deno_binary() -> Path | None:
-    """Resolve an actual deno.exe binary (skipping 0-byte Windows App Execution Aliases)."""
-    detected = find_deno_binary()
-    candidates: list[Path] = []
-    if detected is not None:
-        candidates.append(detected)
-        with suppress(OSError):
-            candidates.append(detected.resolve())
+def _fetch_pinned_deno() -> Path:
+    """Download the Deno version pinned in config.py and check its SHA-256.
 
-    local_app = os.getenv("LOCALAPPDATA")
-    if local_app:
-        winget_pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
-        if winget_pkgs.is_dir():
-            for pkg_dir in winget_pkgs.glob("DenoLand.Deno*"):
-                candidates.extend(pkg_dir.rglob("deno.exe"))
-
-    for path_obj in candidates:
-        try:
-            if path_obj.is_file() and path_obj.stat().st_size >= _MIN_REAL_DENO_BYTES:
-                return path_obj.resolve()
-        except OSError:
-            continue
-    return None
+    Whatever deno.exe the build computer has is never shipped: it may be another version.
+    """
+    paths = initialize_app_paths(PROJECT_ROOT / "build" / "deno")
+    return ComponentManager(paths, progress_callback=lambda text: print(f"  {text}")).install_deno()
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -250,7 +237,7 @@ def _build_pyinstaller_args(
     if python3t_dll is not None:
         args.append(f"--add-binary={python3t_dll}{os.pathsep}.")
 
-    deno_bin = _find_real_deno_binary() if include_deno else None
+    deno_bin = _fetch_pinned_deno() if include_deno else None
     if deno_bin is not None:
         args.append(f"--add-binary={deno_bin}{os.pathsep}.")
 
@@ -419,15 +406,19 @@ def main(argv: list[str] | None = None) -> int:
             "в среде x64 Python."
         )
 
-    pyi_args, python3t_dll, deno_bin = _build_pyinstaller_args(
-        mode=opts.mode,
-        include_deno=not opts.no_deno,
-        console=opts.console,
-        dist_dir=opts.dist_dir.resolve(),
-    )
+    try:
+        pyi_args, python3t_dll, deno_bin = _build_pyinstaller_args(
+            mode=opts.mode,
+            include_deno=not opts.no_deno,
+            console=opts.console,
+            dist_dir=opts.dist_dir.resolve(),
+        )
+    except (ComponentError, SecurityError, StorageError, OSError) as exc:
+        print(f"[ОШИБКА] Не удалось подготовить Deno: {exc}")
+        return 1
 
     print(f"  * Python 3.15 abi3t-compat (python3t.dll): {python3t_dll or 'не требуется'}")
-    print(f"  * Встроенный Deno для YouTube: {deno_bin or 'не найден (не включён)'}")
+    print(f"  * Встроенный Deno для YouTube: {deno_bin or 'не включён'}")
 
     dist_dir = opts.dist_dir.resolve()
     old_bundle = dist_dir / _EXE_NAME

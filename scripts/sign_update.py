@@ -101,6 +101,13 @@ def _load_key(path: Path) -> ECC.EccKey:
 
 def cmd_sign(args: argparse.Namespace) -> int:
     installer: Path = args.installer
+    if f"_v{args.version}_" not in installer.name:
+        # A manifest that promises a newer version than it installs would offer it forever
+        print(
+            f"[ОШИБКА] Имя установщика {installer.name} не содержит версию {args.version}. "
+            "Подпись не создана."
+        )
+        return 1
     notes: dict[str, str] = {}
     if args.notes is not None:
         notes = json.loads(args.notes.read_text(encoding="utf-8"))

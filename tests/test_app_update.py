@@ -231,7 +231,7 @@ def test_signing_tool_round_trip(key: ECC.EccKey, tmp_path: Path) -> None:
     spec.loader.exec_module(tool)
     key_file = tmp_path / "key.pem"
     key_file.write_text(key.export_key(format="PEM"), encoding="ascii")
-    setup = tmp_path / "setup.exe"
+    setup = tmp_path / "UniLoadPro_v99.1.0_Setup_win_amd64.exe"
     setup.write_bytes(b"MZ" + b"\x02" * 100)
     out = tmp_path / "site"
     args = ["sign", "--key", str(key_file), "--installer", str(setup), "--version", "99.1.0"]
@@ -243,6 +243,10 @@ def test_signing_tool_round_trip(key: ECC.EccKey, tmp_path: Path) -> None:
     assert info.version == "99.1.0"
     assert info.installer_sha256 == hashlib.sha256(setup.read_bytes()).hexdigest()
     assert info.installer_size == setup.stat().st_size
+    # An installer of another version is not signed
+    wrong = [*args[:6], "99.2.0", *args[7:-1], str(tmp_path / "other")]
+    assert wrong[5] == "--version" and tool.main(wrong) == 1
+    assert not (tmp_path / "other").exists()
     # It never overwrites an existing key
     assert tool.main(["keygen", "--out", str(tmp_path)]) == 0
     assert tool.main(["keygen", "--out", str(tmp_path)]) == 1
@@ -337,3 +341,28 @@ def test_release_build_has_no_zip_by_default() -> None:
     spec.loader.exec_module(build)
     assert build.parse_args([]).zip is False
     assert build.parse_args(["--zip"]).zip is True
+
+
+def test_release_ships_the_pinned_deno_and_not_the_one_on_this_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    from uniload_core import components  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "build_exe", PROJECT_ROOT / "scripts" / "build_exe.py"
+    )
+    assert spec is not None and spec.loader is not None
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(components, "which_without_cwd", lambda _name: tmp_path / "local.exe")
+
+    def fake_download(_session: object, _url: str, dest: Path, **_kwargs: object) -> int:
+        dest.write_bytes(b"not the pinned archive")
+        return dest.stat().st_size
+
+    monkeypatch.setattr(components, "_stream_download_verified", fake_download)
+    with pytest.raises(components.ComponentError):
+        build._fetch_pinned_deno()  # noqa: SLF001
