@@ -215,6 +215,8 @@ class CoreConfig:
     min_disk_space_mb: int = MIN_DISK_SPACE_MB
     disk_space_safety_multiplier: int = DISK_SPACE_SAFETY_MULTIPLIER
     impersonate_profile: str = DEFAULT_IMPERSONATE
+    # For the automated tests, which serve files from 127.0.0.1. Nothing in the program turns
+    # it on: no setting, no command-line option, no environment variable.
     allow_private_ips: bool = False
 
 

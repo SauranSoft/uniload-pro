@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -34,7 +36,7 @@ from uniload_core.models import (
 )
 from uniload_core.settings import THEME_DARK, THEME_LIGHT
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
-from uniload_ui import add_dialog, theme, widgets
+from uniload_ui import add_dialog, theme, widgets, workers
 from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
 from uniload_ui.components_dialog import ComponentsDialog
@@ -286,27 +288,6 @@ def test_button_names_contain_the_visible_text(
 # --- What the user sees --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])
-def test_lan_button_shows_that_it_is_on(
-    qapp: QApplication, manager: DownloadManager, mode: str
-) -> None:
-    apply_app_theme(qapp, mode)
-    window = UniLoadV13Window(manager, owns_manager=False)
-    try:
-        window.show()
-        button = window.btn_lan
-        off_icon = button.icon().cacheKey()
-        off = button.grab().toImage()
-        button.setChecked(True)
-        qapp.processEvents()
-        assert button.icon().cacheKey() != off_icon  # Not by colour alone
-        assert button.grab().toImage() != off
-        button.setChecked(False)
-        assert button.icon().cacheKey() == off_icon
-    finally:
-        window.close()
-
-
 @pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
 def test_hovered_buttons_and_outlines_have_enough_contrast(palette: Palette) -> None:
     qss = theme.build_stylesheet("Segoe UI", "Consolas", palette)
@@ -325,9 +306,9 @@ def test_hovered_buttons_and_outlines_have_enough_contrast(palette: Palette) -> 
 def test_arrow_images_exist(palette: Palette) -> None:
     qss = theme.build_stylesheet("Segoe UI", "Consolas", palette)
     images = {part.split('"', 1)[0] for part in qss.split('image: url("')[1:]}
-    assert len(images) == 2
-    for image in images:
-        assert Path(image).is_file() and palette.name in image
+    assert len(images) == 3  # Two arrows of the palette and the check mark
+    assert all(Path(image).is_file() for image in images)
+    assert sum(palette.name in Path(image).name for image in images) == 2
 
 
 def test_empty_list_says_what_to_do(manager: DownloadManager, window: UniLoadV13Window) -> None:
@@ -585,3 +566,205 @@ def test_components_window_shows_progress_and_cancels(
     assert not dialog.progress_row.isVisible()
     assert dialog.lbl_progress.text() == i18n.tr("task.cancelled")
     dialog.close()
+
+
+# --- Keyboard: drop-down lists ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space])
+def test_enter_opens_the_quality_list_and_does_not_start_the_download(
+    qapp: QApplication, manager: DownloadManager, inspections: list[str], key: Qt.Key
+) -> None:
+    del inspections
+    dialog = add_dialog.AddDownloadDialog(manager, initial_url=VIDEO_URL, auto_inspect=False)
+    try:
+        dialog.show()
+        dialog._inspected_url = VIDEO_URL  # noqa: SLF001
+        dialog._on_probe_ready(dialog._inspect_seq, _probe())  # noqa: SLF001
+        combo = dialog.combo_format
+        QTest.keyClick(combo, key)
+        qapp.processEvents()
+        assert combo.view().isVisible() and dialog.isVisible()
+        # Choosing in the open list closes only the list
+        QTest.keyClick(combo.view(), Qt.Key.Key_Down)
+        QTest.keyClick(combo.view(), Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert combo.currentData() == "313"
+        assert not combo.view().isVisible()
+        assert dialog.isVisible() and dialog.download_request is None
+    finally:
+        dialog.close()
+
+
+def test_enter_on_lists_in_settings_keeps_the_window_open(
+    qapp: QApplication, manager: DownloadManager
+) -> None:
+    dialog = SettingsDialog(manager.settings, default_paths=manager.default_paths)
+    try:
+        dialog.show()
+        for combo in (dialog.combo_language, dialog.combo_theme):
+            QTest.keyClick(combo, Qt.Key.Key_Return)
+            qapp.processEvents()
+            assert dialog.isVisible() and dialog.result_settings is None
+            combo.hidePopup()
+    finally:
+        dialog.close()
+
+
+# --- Program updates ----------------------------------------------------------------------
+
+
+def _offer(version: str = "99.0.0") -> AppUpdateInfo:
+    return AppUpdateInfo(
+        version=version,
+        published="",
+        notes={"ru": "Новое"},
+        installer_url="https://x.example.com/setup.exe",
+        installer_sha256="0" * 64,
+        installer_size=5 * MB,
+    )
+
+
+def _wait(condition: Callable[[], bool], timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert condition()
+
+
+@pytest.mark.parametrize("offer", [None, _offer()], ids=["latest", "newer"])
+def test_update_answer_reaches_the_screen_reader(
+    qapp: QApplication,
+    manager: DownloadManager,
+    monkeypatch: pytest.MonkeyPatch,
+    offer: AppUpdateInfo | None,
+) -> None:
+    del qapp
+    monkeypatch.setattr(AppUpdater, "check", lambda _self: offer)
+    dialog = AppUpdateDialog(manager.config, check_now=True)
+    try:
+        dialog.show()
+        _wait(lambda: dialog.checked)
+        label = QAccessible.queryAccessibleInterface(dialog.lbl_status)
+        answer = dialog.lbl_status.text()
+        # The reader used to say the fixed name "Progress" instead of the answer
+        assert label.text(QAccessible.Text.Name) == answer
+        assert (offer.version if offer else app_module.APP_VERSION_NUMBER) in answer
+        button = dialog.btn_install if offer else dialog.btn_close
+        assert button.accessibleDescription() == answer
+        assert dialog.focusWidget() is button
+        assert dialog.found_version == (offer.version if offer else None)
+    finally:
+        dialog.close()
+
+
+def test_new_version_is_reported_at_start_without_taking_focus(
+    qapp: QApplication,
+    manager: DownloadManager,
+    window: UniLoadV13Window,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    spoken: list[str] = []
+
+    def check(_self: AppUpdater) -> AppUpdateInfo:
+        calls.append(1)
+        return _offer()
+
+    monkeypatch.setattr(AppUpdater, "check", check)
+    monkeypatch.setattr(app_module, "announce", lambda _widget, text: spoken.append(text))
+    window.show()
+    qapp.processEvents()
+    focus = window.focusWidget()
+    assert not window.update_bar.isVisible()
+    window.check_updates_at_start()
+    _wait(window.update_bar.isVisible)
+    assert "99.0.0" in window.lbl_update.text() and spoken == [window.lbl_update.text()]
+    assert window.focusWidget() is focus
+
+    window.btn_update_later.click()
+    assert not window.update_bar.isVisible()
+    # The next start reports the known version at once, without asking the site again
+    window.check_updates_at_start()
+    assert window.update_bar.isVisible() and len(calls) == 1
+    assert manager.db.get_setting("update_known_version") == "99.0.0"
+
+
+def test_start_check_can_be_switched_off_and_is_silent_without_network(
+    qapp: QApplication,
+    manager: DownloadManager,
+    window: UniLoadV13Window,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del qapp
+    calls: list[int] = []
+
+    def fail(_self: AppUpdater) -> None:
+        calls.append(1)
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(AppUpdater, "check", fail)
+    manager.apply_settings(dataclasses.replace(manager.settings, check_updates=False))
+    window.check_updates_at_start()
+    assert calls == []
+    manager.apply_settings(dataclasses.replace(manager.settings, check_updates=True))
+    window.check_updates_at_start()
+    _wait(lambda: not workers._RUNNING)  # noqa: SLF001
+    assert calls == [1] and window.update_bar.isHidden()
+    assert manager.db.get_setting("update_last_check") is None  # Tried again at the next start
+
+
+# --- Background threads -------------------------------------------------------------------
+
+
+def test_worker_dropped_by_its_window_lives_until_its_thread_ends(qapp: QApplication) -> None:
+    """Dropping the last reference in the result handler used to abort the program."""
+    del qapp
+    done: list[int] = []
+    holder: dict[str, ComponentTaskWorker] = {}
+
+    def finished(_result: object) -> None:
+        holder.clear()
+        done.append(1)
+        if len(done) < 150:
+            begin()
+
+    def begin() -> None:
+        worker = ComponentTaskWorker(lambda _progress, _monitor: 1)
+        worker.finished_ok.connect(finished)
+        holder["worker"] = worker
+        worker.start()
+        del worker
+
+    begin()
+    assert workers._RUNNING  # noqa: SLF001
+    _wait(lambda: len(done) == 150, timeout=20)
+    _wait(lambda: not workers._RUNNING)  # noqa: SLF001
+
+
+def test_component_cancel_does_not_wait_for_a_silent_server(qapp: QApplication) -> None:
+    del qapp
+    release = threading.Event()
+    installed: list[int] = []
+    left: list[int] = []
+
+    def action(_progress: Callable[[str], None], monitor: TransferMonitor) -> object:
+        release.wait(20)
+        try:
+            monitor.finalize()
+            installed.append(1)
+        finally:
+            left.append(1)
+        return None
+
+    worker = ComponentTaskWorker(action)
+    cancelled: list[int] = []
+    worker.cancelled.connect(lambda: cancelled.append(1))
+    worker.start()
+    started = time.monotonic()
+    assert worker.cancel()
+    _wait(lambda: bool(cancelled))
+    assert time.monotonic() - started < 4
+    release.set()
+    _wait(lambda: bool(left))
+    assert installed == []  # The action left behind may not install anything

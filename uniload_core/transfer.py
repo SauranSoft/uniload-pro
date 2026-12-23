@@ -27,7 +27,9 @@ class TransferMonitor:
         *,
         on_percent: PercentCallback | None = None,
         on_finalize: Callable[[], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> None:
+        self._should_cancel = should_cancel
         self._on_percent = on_percent
         self._on_finalize = on_finalize
         self._lock = threading.Lock()
@@ -43,9 +45,14 @@ class TransferMonitor:
             self._cancelled = True
             return True
 
+    @property
+    def is_cancelled(self) -> bool:
+        """True once cancelling was asked for, here or by the download that needs the file."""
+        return self._cancelled or (self._should_cancel is not None and self._should_cancel())
+
     def check(self) -> None:
         """Raise TransferCancelledError if the user has cancelled."""
-        if self._cancelled:
+        if self.is_cancelled:
             raise TransferCancelledError
 
     def report(self, done: int, total: int | None) -> None:
@@ -61,7 +68,7 @@ class TransferMonitor:
     def finalize(self) -> None:
         """Last chance to cancel; from here on files are replaced and must not be cut off."""
         with self._lock:
-            if self._cancelled:
+            if self.is_cancelled:
                 raise TransferCancelledError
             self._finalizing = True
         if self._on_finalize is not None:

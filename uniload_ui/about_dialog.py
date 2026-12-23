@@ -21,7 +21,7 @@ from uniload_ui import messages
 from uniload_ui.explorer_tree import open_folder_in_explorer
 from uniload_ui.help_window import TOPIC_ABOUT, install_help_key
 from uniload_ui.theme import app_icon, apply_windows_frame, scaled
-from uniload_ui.widgets import fit_dialog, scroll_page
+from uniload_ui.widgets import FlowLayout, fit_dialog, scroll_page
 
 
 def release_series(version: str) -> str:
@@ -106,11 +106,10 @@ class AboutDialog(QDialog):
         root.addWidget(third_body)
         outer.addWidget(scroll_page(page), 1)
 
-        footer = QHBoxLayout()
+        footer = FlowLayout(trailing_from=1)
         self.btn_licenses = QPushButton(tr("about.open_licenses"))
         self.btn_licenses.clicked.connect(self._open_licenses)
         footer.addWidget(self.btn_licenses)
-        footer.addStretch(1)
         self.btn_close = QPushButton(tr("about.close"))
         self.btn_close.setObjectName("PrimaryButton")
         self.btn_close.setDefault(True)

@@ -33,6 +33,7 @@ from uniload_core.engines.base import (
     ProgressCallback,
     ProgressThrottler,
 )
+from uniload_core.engines.cancellation import run_detached, until_cancelled
 from uniload_core.i18n import tr
 from uniload_core.models import (
     DownloadTask,
@@ -46,6 +47,7 @@ from uniload_core.security import (
     SecurityError,
     compute_file_sha256,
     ensure_path_within_base,
+    is_content_encoded,
     prepare_request_target,
     sanitize_log_text,
     sanitize_url_for_log,
@@ -146,9 +148,16 @@ def _build_session_headers(context: RequestContext) -> dict[str, str]:
     if context.referer:
         headers["Referer"] = context.referer
     for key, value in context.headers.items():
-        if key.lower() != "range":
+        if key.lower() not in {"range", "accept-encoding"}:
             headers[key] = value
+    # The file exactly as stored: sizes and ranges of a compressed reply describe other bytes
+    headers["Accept-Encoding"] = "identity"
     return headers
+
+
+def _is_encoded(resp: Any) -> bool:
+    """True if the server compressed the reply although "identity" was asked for."""
+    return is_content_encoded(resp.headers.get("content-encoding"))
 
 
 def _parse_retry_after(raw_value: str | None, default_delay: float, max_delay: float) -> float:
@@ -385,30 +394,42 @@ class TurboEngine:
                 else None
             )
 
-            async with AsyncSession(
-                impersonate=task.context.impersonate or self._config.impersonate_profile,
-                proxies=proxies,
-            ) as session:
-                apply_scoped_cookies(session, probe.final_url, task.context.cookies)
-                if use_multipart and probe.total_bytes is not None:
-                    try:
-                        await self._download_multipart(
-                            session=session,
-                            task=task,
-                            probe=probe,
-                            staging_dir=staging_dir,
-                            staged_final=staged_final,
-                            controller=controller,
-                            throttler=throttler,
-                            item_index=item_index,
-                            item_count=item_count,
-                        )
-                    except _RangeRejectedError:
-                        logger.info(
-                            "Server rejected Range for %s; falling back to single stream.",
-                            sanitize_url_for_log(probe.final_url),
-                        )
-                        self._clear_part_files(staging_dir)
+            async def _fetch() -> None:
+                async with AsyncSession(
+                    impersonate=task.context.impersonate or self._config.impersonate_profile,
+                    proxies=proxies,
+                ) as session:
+                    apply_scoped_cookies(session, probe.final_url, task.context.cookies)
+                    if use_multipart and probe.total_bytes is not None:
+                        try:
+                            await self._download_multipart(
+                                session=session,
+                                task=task,
+                                probe=probe,
+                                staging_dir=staging_dir,
+                                staged_final=staged_final,
+                                controller=controller,
+                                throttler=throttler,
+                                item_index=item_index,
+                                item_count=item_count,
+                            )
+                        except _RangeRejectedError:
+                            logger.info(
+                                "Server rejected Range for %s; falling back to single stream.",
+                                sanitize_url_for_log(probe.final_url),
+                            )
+                            self._clear_part_files(staging_dir)
+                            await self._download_single_stream(
+                                session=session,
+                                task=task,
+                                probe=probe,
+                                staged_final=staged_final,
+                                controller=controller,
+                                throttler=throttler,
+                                item_index=item_index,
+                                item_count=item_count,
+                            )
+                    else:
                         await self._download_single_stream(
                             session=session,
                             task=task,
@@ -419,17 +440,8 @@ class TurboEngine:
                             item_index=item_index,
                             item_count=item_count,
                         )
-                else:
-                    await self._download_single_stream(
-                        session=session,
-                        task=task,
-                        probe=probe,
-                        staged_final=staged_final,
-                        controller=controller,
-                        throttler=throttler,
-                        item_index=item_index,
-                        item_count=item_count,
-                    )
+
+            await until_cancelled(_fetch(), controller)
 
             if controller.is_cancelled:
                 raise EngineCancelledError(tr("core.cancelled_by_user"))
@@ -531,7 +543,7 @@ class TurboEngine:
         DNS work runs in a worker thread so it never blocks the event loop. With a proxy
         the proxy performs name resolution, so the URL is only checked, not pinned.
         """
-        validated, pins = await asyncio.to_thread(
+        validated, pins = await run_detached(
             prepare_request_target,
             url,
             allow_private_ips=self._config.allow_private_ips,
@@ -542,7 +554,7 @@ class TurboEngine:
 
     async def _follow_redirect(self, current_url: str, location: str) -> str:
         """Validate a redirect hop (SSRF + HTTPS downgrade) off the event loop."""
-        return await asyncio.to_thread(
+        return await run_detached(
             validate_redirect,
             current_url,
             location,
@@ -880,6 +892,9 @@ class TurboEngine:
                 if status == 200:
                     raise _RangeRejectedError(tr("core.turbo.range_ignored"))
 
+                if _is_encoded(resp):
+                    raise _RangeRejectedError(tr("core.turbo.range_ignored"))
+
                 if status != 206:
                     raise EngineError(tr("core.turbo.segment_status", status=status))
 
@@ -981,6 +996,16 @@ class TurboEngine:
 
                         if status not in {200, 206}:
                             raise EngineError(tr("core.turbo.unexpected_status", status=status))
+
+                        if _is_encoded(resp):
+                            # The announced size and checksum are those of the compressed
+                            # data, while curl hands over the unpacked file
+                            probe.total_bytes = total_bytes = None
+                            probe.supports_ranges = False
+                            probe.server_checksum_algo = probe.server_checksum_value = None
+                            if status == 206:
+                                staged_final.unlink(missing_ok=True)
+                                raise EngineError(tr("core.turbo.resume_bad_range"))
 
                         if attempting_resume and status == 206:
                             # Appending is only safe if the server resumed exactly where the

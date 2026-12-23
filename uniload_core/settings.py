@@ -30,8 +30,10 @@ KEY_FOLDER_MUSIC: Final[str] = "folder_music"
 KEY_FOLDER_FILES: Final[str] = "folder_files"
 KEY_LANGUAGE: Final[str] = "ui_language"
 KEY_THEME: Final[str] = "ui_theme"
-# Key name predates 14.0 and is kept so existing installations keep their choice
-KEY_ALLOW_PRIVATE_IPS: Final[str] = "allow_private_ips"
+KEY_CHECK_UPDATES: Final[str] = "check_updates_at_start"
+# Local network switch of 12.0-15.0. Removed in 15.1: addresses are always checked, and a
+# stored "on" is deleted so that it can never come back to life.
+_REMOVED_KEYS: Final[tuple[str, ...]] = ("allow_private_ips",)
 
 _FOLDER_KEYS: Final[dict[MediaCategory, str]] = {
     MediaCategory.VIDEO: KEY_FOLDER_VIDEO,
@@ -75,7 +77,7 @@ class AppSettings:
     video_dir: Path | None = None
     music_dir: Path | None = None
     files_dir: Path | None = None
-    allow_private_ips: bool = False
+    check_updates: bool = True
     # None until the first launch stores the Windows display language
     language: str | None = None
     theme: str = THEME_SYSTEM
@@ -121,15 +123,15 @@ def _parse_folder(raw: str | None) -> Path | None:
 def load_settings(db: TaskDatabase, defaults: AppSettings | None = None) -> AppSettings:
     """Read settings from the database; missing or invalid values fall back to defaults."""
     base = defaults or AppSettings()
-    stored_lan = db.get_setting(KEY_ALLOW_PRIVATE_IPS)
+    for key in _REMOVED_KEYS:
+        db.delete_setting(key)
+    stored_check = db.get_setting(KEY_CHECK_UPDATES)
     return AppSettings(
         threads=_parse_threads(db.get_setting(KEY_THREADS), base.threads),
         video_dir=_parse_folder(db.get_setting(KEY_FOLDER_VIDEO)),
         music_dir=_parse_folder(db.get_setting(KEY_FOLDER_MUSIC)),
         files_dir=_parse_folder(db.get_setting(KEY_FOLDER_FILES)),
-        allow_private_ips=(
-            stored_lan == "1" if stored_lan is not None else base.allow_private_ips
-        ),
+        check_updates=stored_check != "0" if stored_check is not None else base.check_updates,
         language=normalize_language(db.get_setting(KEY_LANGUAGE)) or base.language,
         theme=normalize_theme(db.get_setting(KEY_THEME) or base.theme),
     )
@@ -140,7 +142,7 @@ def save_settings(db: TaskDatabase, settings: AppSettings) -> None:
     values: dict[str, str] = {
         KEY_SCHEMA: str(SETTINGS_SCHEMA_VERSION),
         KEY_THREADS: str(clamp_threads(settings.threads)),
-        KEY_ALLOW_PRIVATE_IPS: "1" if settings.allow_private_ips else "0",
+        KEY_CHECK_UPDATES: "1" if settings.check_updates else "0",
         KEY_LANGUAGE: normalize_language(settings.language) or "",
         KEY_THEME: normalize_theme(settings.theme),
     }

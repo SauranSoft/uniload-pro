@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QDialog,
-    QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -23,7 +23,7 @@ from uniload_core.transfer import TransferMonitor
 from uniload_ui import messages
 from uniload_ui.help_window import install_help_key
 from uniload_ui.theme import apply_windows_frame
-from uniload_ui.widgets import TaskProgressRow, announce, fit_dialog, scroll_page
+from uniload_ui.widgets import FlowLayout, TaskProgressRow, announce, fit_dialog, scroll_page
 from uniload_ui.workers import ComponentAction, ComponentTaskWorker
 
 TOPIC_UPDATES = "updates"
@@ -32,13 +32,16 @@ TOPIC_UPDATES = "updates"
 class AppUpdateDialog(QDialog):
     """Modal window; it closes the program once the installer has been started."""
 
-    def __init__(self, config: CoreConfig, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, config: CoreConfig, parent: QWidget | None = None, *, check_now: bool = False
+    ) -> None:
         super().__init__(parent)
         self._config = config
         self._worker: ComponentTaskWorker | None = None
         self._offer: AppUpdateInfo | None = None
         self._installer: Path | None = None
         self.installer_started = False
+        self.checked = False  # The update site has answered; found_version is its answer
         self.setWindowTitle(tr("app_update.title"))
         self.setModal(True)
         self._build_ui()
@@ -46,6 +49,8 @@ class AppUpdateDialog(QDialog):
         messages.force_plain_text_labels(self)
         install_help_key(self, TOPIC_UPDATES)
         apply_windows_frame(self)
+        if check_now:
+            QTimer.singleShot(0, self._check)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -70,7 +75,6 @@ class AppUpdateDialog(QDialog):
 
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
-        self.lbl_status.setAccessibleName(tr("components.progress_accessible"))
         root.addWidget(self.lbl_status)
 
         self.notes = QPlainTextEdit()
@@ -85,7 +89,7 @@ class AppUpdateDialog(QDialog):
         self.progress_row.cancel_requested.connect(self._cancel_task)
         outer.addWidget(self.progress_row)
 
-        buttons = QHBoxLayout()
+        buttons = FlowLayout(trailing_from=2)
         self.btn_check = QPushButton(tr("app_update.check"))
         self.btn_check.setObjectName("PrimaryButton")
         self.btn_check.clicked.connect(self._check)
@@ -97,9 +101,13 @@ class AppUpdateDialog(QDialog):
         self.btn_close.clicked.connect(self.reject)
         buttons.addWidget(self.btn_check)
         buttons.addWidget(self.btn_install)
-        buttons.addStretch(1)
         buttons.addWidget(self.btn_close)
         outer.addLayout(buttons)
+
+    @property
+    def found_version(self) -> str | None:
+        """Newer version offered by the update site, if any."""
+        return self._offer.version if self._offer is not None else None
 
     # --- Background work ------------------------------------------------------------------
 
@@ -128,6 +136,7 @@ class AppUpdateDialog(QDialog):
         worker.finalizing.connect(self.progress_row.lock_cancel)
         self._worker = worker
         self._set_busy(True)
+        self.btn_close.setAccessibleDescription("")
         self.lbl_status.setText(tr("components.working"))
         worker.start()
 
@@ -164,25 +173,36 @@ class AppUpdateDialog(QDialog):
             lambda progress, monitor: self._updater(progress, monitor).check(), self._show_offer
         )
 
+    def _report(self, text: str, button: QPushButton) -> None:
+        """Show an answer and make sure it is heard.
+
+        The focused button carries it as its description, for screen readers that do not
+        speak announcements.
+        """
+        self.lbl_status.setText(text)
+        button.setAccessibleDescription(text)
+        button.setFocus()
+        announce(self, text)
+
     def _show_offer(self, offer: object) -> None:
+        self.checked = True
         if not isinstance(offer, AppUpdateInfo):
             self._offer = None
             self.btn_install.setVisible(False)
             self.notes.setVisible(False)
-            text = tr("app_update.up_to_date", version=APP_VERSION_NUMBER)
-            self.lbl_status.setText(text)
-            announce(self, text)
+            self._report(
+                tr("app_update.up_to_date", version=APP_VERSION_NUMBER), self.btn_close
+            )
             return
         self._offer = offer
         size_mb = f"{offer.installer_size / (1024 * 1024):.1f}"
-        text = tr("app_update.available", version=offer.version, size=size_mb)
-        self.lbl_status.setText(text)
-        announce(self, text)
         notes = offer.notes_for(active_language())
         self.notes.setPlainText(notes)
         self.notes.setVisible(bool(notes))
         self.btn_install.setVisible(True)
-        self.btn_install.setFocus()
+        self._report(
+            tr("app_update.available", version=offer.version, size=size_mb), self.btn_install
+        )
 
     def _download_and_install(self) -> None:
         offer = self._offer

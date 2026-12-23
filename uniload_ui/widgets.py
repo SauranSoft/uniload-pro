@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -91,6 +92,21 @@ class LinkEdit(QLineEdit):
             event.accept()
 
 
+class ChoiceBox(QComboBox):
+    """Drop-down list that Enter opens.
+
+    QComboBox passes Enter on to the dialog, which presses its default button: choosing a
+    quality with the keyboard started the download. Space, F4 and Alt+Down also open it.
+    """
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.showPopup()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class ElidedLabel(QLabel):
     """One-line label that shortens long text with "…" instead of pushing its neighbours."""
 
@@ -159,7 +175,7 @@ class FlowLayout(QLayout):
         self._arrange(rect, apply=True)
 
     def sizeHint(self) -> QSize:
-        hints = [item.sizeHint() for item in self._items]
+        hints = [item.sizeHint() for item in self._items if not item.isEmpty()]
         width = sum(h.width() for h in hints) + self.spacing() * max(0, len(hints) - 1)
         return QSize(width, max((h.height() for h in hints), default=0))
 
@@ -179,6 +195,8 @@ class FlowLayout(QLayout):
             hint = item.sizeHint()
             if spare >= 0 and index == self._trailing_from:
                 x += spare
+            if item.isEmpty():
+                continue  # A hidden widget takes no room
             if lines[-1] and x + hint.width() > rect.width():
                 lines.append([])
                 x = 0

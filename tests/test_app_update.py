@@ -136,8 +136,10 @@ def test_version_comparison() -> None:
 def _serve(monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> list[str]:
     requested: list[str] = []
 
-    def fake_download(self: AppUpdater, url: str, dest: Path, max_bytes: int) -> None:
-        del self
+    def fake_download(
+        self: AppUpdater, url: str, dest: Path, max_bytes: int, *, timeout: float | None = None
+    ) -> None:
+        del self, timeout
         requested.append(url)
         if url not in files:
             raise AppUpdateError("404")

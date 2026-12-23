@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.cookiejar
 import logging
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -45,10 +46,13 @@ from uniload_core.storage import (
     ensure_disk_space,
     max_name_length_for_dir,
 )
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.ytdlp_guard import open_youtube_dl
 
 logger = logging.getLogger(__name__)
 
+# Held for one media download; module-wide because settings rebuild the engine
+_MEDIA_LOCK: Final = threading.Lock()
 # Room for the "<extractor_key>/" folder yt-dlp creates under the category root
 _EXTRACTOR_DIR_RESERVE: Final[int] = 32
 # How often free disk space is re-checked while yt-dlp writes data
@@ -123,11 +127,14 @@ class _MediaEngineLogger:
         *,
         on_skip: Any,
         on_error_text: Any,
+        on_message: Any = None,
     ) -> None:
+        self._on_message = on_message or (lambda: None)
         self._on_skip = on_skip
         self._on_error_text = on_error_text
 
     def debug(self, msg: str) -> None:
+        self._on_message()
         if "has already been downloaded" in msg.lower():
             self._on_skip()
 
@@ -194,7 +201,37 @@ class MediaEngine:
         item_index: int = 1,
         item_count: int = 1,
     ) -> DownloadTask:
-        """Download a media URL synchronously (intended for execution inside a worker thread)."""
+        """Download a media URL synchronously (intended for execution inside a worker thread).
+
+        Only one runs at a time: after Cancel the previous one may still be leaving a silent
+        connection, and it must not delete the partial files of its own restart.
+        """
+        while not _MEDIA_LOCK.acquire(timeout=0.1):
+            if controller.is_cancelled:
+                raise EngineCancelledError(tr("core.cancelled_by_user"))
+        try:
+            return self._download_locked(
+                task,
+                probe,
+                controller,
+                progress_callback=progress_callback,
+                item_index=item_index,
+                item_count=item_count,
+            )
+        finally:
+            _MEDIA_LOCK.release()
+
+    def _download_locked(
+        self,
+        task: DownloadTask,
+        probe: ProbeResult,
+        controller: DownloadController,
+        *,
+        progress_callback: ProgressCallback | None = None,
+        item_index: int = 1,
+        item_count: int = 1,
+    ) -> DownloadTask:
+        """The download itself; see download_sync."""
         validated_url = validate_url(
             probe.final_url or task.url,
             allow_private_ips=self._config.allow_private_ips,
@@ -230,7 +267,26 @@ class MediaEngine:
                 ),
                 force=True,
             )
-            ffmpeg_path, _ = self._components.ensure_ffmpeg()
+
+            def _on_ffmpeg_percent(percent: int) -> None:
+                throttler.emit(
+                    ProgressSnapshot(
+                        task_id=task.task_id,
+                        status=TaskStatus.INSPECTING,
+                        message=tr("core.media.installing_components"),
+                        percent=percent,
+                        item_index=item_index,
+                        item_count=item_count,
+                    )
+                )
+
+            monitor = TransferMonitor(
+                on_percent=_on_ffmpeg_percent, should_cancel=lambda: controller.is_cancelled
+            )
+            try:
+                ffmpeg_path, _ = self._components.ensure_ffmpeg(monitor)
+            except TransferCancelledError as exc:
+                raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
             ffmpeg_location = str(ffmpeg_path.parent)
 
         if status_snapshot.deno_path is None:
@@ -277,6 +333,11 @@ class MediaEngine:
         def _on_error_text(msg: str) -> None:
             nonlocal last_error_text
             last_error_text = msg
+
+        def _stop_if_cancelled() -> None:
+            # yt-dlp logs every retry, so a silent server cannot outlast Cancel for long
+            if controller.is_cancelled:
+                raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
 
         def _check_disk_space() -> None:
             nonlocal last_disk_check, disk_full_reason
@@ -386,7 +447,11 @@ class MediaEngine:
             "progress_hooks": [_progress_hook],
             "postprocessor_hooks": [_postprocessor_hook],
             "match_filter": _ssrf_match_filter,
-            "logger": _MediaEngineLogger(on_skip=_on_skip, on_error_text=_on_error_text),
+            "logger": _MediaEngineLogger(
+                on_skip=_on_skip,
+                on_error_text=_on_error_text,
+                on_message=_stop_if_cancelled,
+            ),
             "quiet": True,
             "no_warnings": True,
             "nooverwrites": True,

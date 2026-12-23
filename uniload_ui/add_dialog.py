@@ -10,7 +10,6 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -31,25 +30,17 @@ from uniload_ui.help_window import TOPIC_ADD, install_help_key
 from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.messages import force_plain_text_labels
 from uniload_ui.theme import active_palette, apply_windows_frame, create_mono_font, scaled
-from uniload_ui.widgets import LinkEdit, announce, describe_button, fit_dialog, scroll_page
+from uniload_ui.widgets import (
+    ChoiceBox,
+    LinkEdit,
+    announce,
+    describe_button,
+    fit_dialog,
+    scroll_page,
+)
 from uniload_ui.workers import DownloadRequest, InspectWorker, format_bytes, play_ui_sound
 
 logger = logging.getLogger(__name__)
-
-# Keep references to detached background probe workers until they finish cleanly
-_DETACHED_WORKERS: list[InspectWorker] = []
-
-
-def wait_for_detached_workers(*, timeout_ms: int) -> bool:
-    """Wait for probe workers detached from closed dialogs; True if all have finished.
-
-    Called on application exit: destroying a still-running QThread aborts the process.
-    """
-    for worker in list(_DETACHED_WORKERS):
-        if worker.isRunning() and not worker.wait(max(0, timeout_ms)):
-            return False
-    _DETACHED_WORKERS.clear()
-    return True
 
 # Labels are parsed for numbers (2160, 720, 320) and "wav": translations must keep them.
 # None stands for "best" and is shown in the interface language.
@@ -263,7 +254,7 @@ class AddDownloadDialog(QDialog):
         quality_row = QHBoxLayout()
         quality_row.setSpacing(12)
         quality_label = QLabel(tr("add.quality"))
-        self.combo_format = QComboBox()
+        self.combo_format = ChoiceBox()
         self.combo_format.setAccessibleName(tr("add.quality_accessible"))
         quality_label.setBuddy(self.combo_format)
         quality_row.addWidget(quality_label)
@@ -508,19 +499,10 @@ class AddDownloadDialog(QDialog):
         self.accept()
 
     def _detach_active_worker(self) -> None:
-        """Safely detach any running probe worker so closing the dialog never crashes Qt."""
-        worker = self._worker
-        if worker is None:
-            return
-        self._worker = None
-        if worker.isRunning():
-            _DETACHED_WORKERS.append(worker)
-
-            def _cleanup() -> None:
-                if worker in _DETACHED_WORKERS:
-                    _DETACHED_WORKERS.remove(worker)
-
-            worker.finished.connect(_cleanup)
+        """Let a running probe end by itself; its answer is no longer needed."""
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.cancel()
 
     def reject(self) -> None:
         """Ensure background probe worker is safely detached on Escape or Cancel."""

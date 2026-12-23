@@ -150,6 +150,8 @@ INSERT INTO settings (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 """
 
+_SQL_DELETE_SETTING: Final[str] = "DELETE FROM settings WHERE key = ?;"
+
 _SQL_DELETE_TASK: Final[str] = "DELETE FROM tasks WHERE task_id = ?;"
 
 _SQL_CLEAR_FINISHED: Final[str] = """
@@ -366,6 +368,12 @@ class TaskDatabase:
             except sqlite3.Error:
                 self._conn.rollback()
                 raise
+            self._conn.commit()
+
+    def delete_setting(self, key: str) -> None:
+        """Remove a stored setting; does nothing if it is not there."""
+        with self._lock:
+            self._conn.execute(_SQL_DELETE_SETTING, (key,))
             self._conn.commit()
 
     def delete_task(self, task_id: str) -> None:

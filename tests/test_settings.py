@@ -21,7 +21,6 @@ from uniload_core.locales import ru
 from uniload_core.manager import DownloadManager
 from uniload_core.models import MediaCategory
 from uniload_core.settings import (
-    KEY_ALLOW_PRIVATE_IPS,
     KEY_FOLDER_VIDEO,
     KEY_THREADS,
     AppSettings,
@@ -75,7 +74,7 @@ def test_settings_round_trip(db: TaskDatabase, tmp_path: Path) -> None:
         video_dir=tmp_path / "Видео",
         music_dir=None,
         files_dir=tmp_path / "Files",
-        allow_private_ips=True,
+        check_updates=False,
     )
     save_settings(db, original)
     assert load_settings(db) == original
@@ -95,13 +94,16 @@ def test_relative_stored_folder_is_ignored(db: TaskDatabase) -> None:
     assert load_settings(db).video_dir is None
 
 
-def test_lan_key_from_older_versions_is_kept(db: TaskDatabase) -> None:
-    db.set_setting(KEY_ALLOW_PRIVATE_IPS, "1")
-    assert load_settings(db).allow_private_ips is True
+def test_lan_switch_of_older_versions_is_removed(tmp_path: Path) -> None:
+    with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
+        manager.db.set_setting("allow_private_ips", "1")
+    with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
+        assert manager.config.allow_private_ips is False
+        assert manager.db.get_setting("allow_private_ips") is None
 
 
 def test_missing_values_fall_back_to_given_defaults(db: TaskDatabase) -> None:
-    defaults = AppSettings(threads=4, allow_private_ips=True)
+    defaults = AppSettings(threads=4, check_updates=False)
     assert load_settings(db, defaults) == defaults
 
 
@@ -188,14 +190,6 @@ def test_manager_applies_and_persists_settings(tmp_path: Path) -> None:
         assert manager.config.threads == 8
 
 
-def test_lan_toggle_keeps_other_settings(tmp_path: Path) -> None:
-    with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
-        manager.apply_settings(AppSettings(threads=12))
-        manager.set_allow_private_ips(True)
-        assert manager.settings.threads == 12
-        assert manager.config.allow_private_ips is True
-
-
 # --- Text catalog ------------------------------------------------------------------------
 
 
@@ -220,7 +214,7 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
     del qapp
     with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
         dialog = SettingsDialog(manager.settings, default_paths=manager.default_paths)
-        assert dialog.section_list.count() == 4  # Language, Appearance, Downloads, Folders
+        assert dialog.section_list.count() == 5  # Language, Appearance, Downloads, Folders, Updates
         assert dialog.combo_language.count() == 3
         assert dialog.spin_threads.maximum() == MAX_THREADS
         assert dialog.spin_threads.value() == 8
@@ -238,6 +232,8 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
         assert video_row.btn_reset.isEnabled()
 
         dialog.combo_language.setCurrentIndex(dialog.combo_language.findData("kk"))
+        assert dialog.check_updates.isChecked()
+        dialog.check_updates.setChecked(False)
         dialog._accept()
         result = dialog.result_settings
         assert result is not None
@@ -245,6 +241,7 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
         assert result.threads == THREADS_WARNING_THRESHOLD + 1
         assert result.video_dir == tmp_path / "Custom"
         assert result.files_dir is None
+        assert result.check_updates is False
 
 
 def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> None:

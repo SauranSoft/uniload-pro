@@ -25,6 +25,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
@@ -39,8 +40,9 @@ from uniload_core.config import (
     UPDATE_SITE_BASE,
     CoreConfig,
 )
+from uniload_core.database import TaskDatabase
 from uniload_core.i18n import tr
-from uniload_core.security import compute_file_sha256
+from uniload_core.security import InvalidURLError, compute_file_sha256
 from uniload_core.storage import get_local_data_dir
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.trust_keys import SAURANSOFT_UPDATE_KEY
@@ -57,8 +59,35 @@ _VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,4}$")
 _SHA256_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _NOTE_LANGUAGES: Final[tuple[str, ...]] = ("ru", "kk", "en")
 _MAX_NOTE_CHARS: Final[int] = 4000
+# The manifest is a few kilobytes: a site that is silent for this long is not reachable
+_CHECK_TIMEOUT_SEC: Final[float] = 20.0
+_START_CHECK_INTERVAL: Final[timedelta] = timedelta(days=1)
 
 ProgressCallback = Callable[[str], None]
+
+
+_KEY_LAST_CHECK: Final[str] = "update_last_check"
+_KEY_KNOWN_VERSION: Final[str] = "update_known_version"
+
+
+def start_check_due(db: TaskDatabase, now: datetime) -> bool:
+    """True if the last answer from the update site is a day old (or from the future)."""
+    try:
+        last = datetime.fromisoformat(db.get_setting(_KEY_LAST_CHECK) or "")
+        return not timedelta(0) <= now - last < _START_CHECK_INTERVAL
+    except (ValueError, TypeError):
+        return True
+
+
+def remember_check(db: TaskDatabase, version: str | None, now: datetime) -> None:
+    """Store the answer, so the next start can report a known version without the network."""
+    db.set_settings({_KEY_LAST_CHECK: now.isoformat(), _KEY_KNOWN_VERSION: version or ""})
+
+
+def known_newer_version(db: TaskDatabase) -> str | None:
+    """Return the version found by an earlier check if it is still newer than this program."""
+    version = db.get_setting(_KEY_KNOWN_VERSION) or ""
+    return version if is_newer(version) else None
 
 
 class AppUpdateError(RuntimeError):
@@ -190,7 +219,9 @@ class AppUpdater:
         progress_callback: ProgressCallback | None = None,
         public_key: bytes = SAURANSOFT_UPDATE_KEY,
         monitor: TransferMonitor | None = None,
+        check_timeout_sec: float = _CHECK_TIMEOUT_SEC,
     ) -> None:
+        self._check_timeout_sec = check_timeout_sec
         if not site_base:
             raise AppUpdateError(tr("core.app_update.not_configured"))
         self._base = site_base.rstrip("/")
@@ -204,9 +235,12 @@ class AppUpdater:
         if self._progress is not None:
             self._progress(message)
 
-    def _download(self, url: str, dest: Path, max_bytes: int) -> None:
+    def _download(
+        self, url: str, dest: Path, max_bytes: int, *, timeout: float | None = None
+    ) -> None:
         # Imported here so that importing this module stays light
         from curl_cffi.requests import Session  # noqa: PLC0415
+        from curl_cffi.requests.exceptions import RequestException  # noqa: PLC0415
 
         from uniload_core.components import _stream_download_verified  # noqa: PLC0415
 
@@ -217,14 +251,18 @@ class AppUpdater:
                     url,
                     dest,
                     max_bytes=max_bytes,
-                    timeout=self._config.component_download_timeout_sec,
+                    timeout=timeout or self._config.component_download_timeout_sec,
                     max_redirects=self._config.max_redirects,
                     allow_private_ips=False,
                     monitor=self._monitor,
                 )
         except TransferCancelledError:
             raise
-        except Exception as exc:  # Network, size limit or address policy: all reported alike
+        except (RequestException, InvalidURLError) as exc:
+            # No connection, no answer in time, or the site name could not be resolved
+            logger.warning("Update site not reached: %s", exc)
+            raise AppUpdateError(tr("core.app_update.no_connection")) from exc
+        except Exception as exc:  # HTTP status, size limit or address policy: all reported alike
             raise AppUpdateError(tr("core.app_update.download_failed", error=exc)) from exc
 
     def check(self) -> AppUpdateInfo | None:
@@ -234,9 +272,17 @@ class AppUpdater:
         stem = self._folder / f".check_{uuid.uuid4().hex}"
         manifest_file, signature_file = stem.with_suffix(".json"), stem.with_suffix(".sig")
         try:
-            self._download(f"{self._base}/{MANIFEST_NAME}", manifest_file, _MAX_MANIFEST_BYTES)
             self._download(
-                f"{self._base}/{SIGNATURE_NAME}", signature_file, _MAX_SIGNATURE_BYTES
+                f"{self._base}/{MANIFEST_NAME}",
+                manifest_file,
+                _MAX_MANIFEST_BYTES,
+                timeout=self._check_timeout_sec,
+            )
+            self._download(
+                f"{self._base}/{SIGNATURE_NAME}",
+                signature_file,
+                _MAX_SIGNATURE_BYTES,
+                timeout=self._check_timeout_sec,
             )
             info = parse_signed_manifest(
                 manifest_file.read_bytes(), signature_file.read_bytes(), self._public_key

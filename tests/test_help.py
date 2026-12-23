@@ -88,7 +88,7 @@ def test_settings_topic_titles_name_the_real_pages(language: str) -> None:
     i18n.set_language(language)
     topics = {t.topic_id: t.title for t in load_guide(language)}
     for topic_id, page in zip(
-        SETTINGS_TOPICS, ("language", "appearance", "downloads", "folders"), strict=True
+        SETTINGS_TOPICS, ("language", "appearance", "downloads", "folders", "updates"), strict=True
     ):
         assert i18n.tr(f"settings.section.{page}").lower() in topics[topic_id].lower()
 

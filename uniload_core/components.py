@@ -300,11 +300,15 @@ class ComponentManager:
             deno_version=versions.get("deno") if _managed(deno_path) else None,
         )
 
-    def ensure_ffmpeg(self) -> tuple[Path, Path]:
+    def ensure_ffmpeg(self, monitor: TransferMonitor | None = None) -> tuple[Path, Path]:
         """Ensure verified ffmpeg.exe and ffprobe.exe exist, downloading them if missing."""
         existing = find_ffmpeg_pair(self._paths.bin_dir)
         if existing is not None:
             return existing
+        if monitor is not None:
+            return ComponentManager(
+                self._paths, self._config, self._progress_callback, monitor
+            ).install_ffmpeg()
         return self.install_ffmpeg()
 
     def install_ffmpeg(self) -> tuple[Path, Path]:

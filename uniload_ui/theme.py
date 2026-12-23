@@ -244,6 +244,8 @@ _text_scale: float = 1.0
 # Built by scripts/make_icon.py from assets/icon.svg; bundled next to the help files
 APP_ICON_PATH: Final[Path] = Path(__file__).resolve().parent / "assets" / "uniload.ico"
 # Groups our windows under one taskbar button with the program's own icon
+# White check mark on it has contrast 5.7:1 in both themes
+_CHECK_FILL: Final[str] = "#7C3AED"
 _ASSETS_DIR: Final[Path] = APP_ICON_PATH.parent
 APP_USER_MODEL_ID: Final[str] = "Sauransoft.UniLoadPro"
 
@@ -431,6 +433,7 @@ def build_stylesheet(ui_font: str, mono_font: str, p: Palette) -> str:
     """Build the WCAG 2.2 compliant QSS stylesheet for one theme."""
     # Qt draws no arrow of its own once a combo or spin box has a stylesheet
     arrow_down = (_ASSETS_DIR / f"arrow_down_{p.name}.svg").as_posix()
+    check_mark = (_ASSETS_DIR / "check.svg").as_posix()
     arrow_up = (_ASSETS_DIR / f"arrow_up_{p.name}.svg").as_posix()
     arrow = scaled(12)
     return f"""
@@ -448,6 +451,11 @@ QMainWindow, QDialog {{
 /* Top Command Bar & Panels */
 QFrame#CommandBar {{
     background-color: {p.sidebar};
+    border-bottom: 1px solid {p.border_subtle};
+}}
+
+QFrame#UpdateBar {{
+    background-color: {p.elevated};
     border-bottom: 1px solid {p.border_subtle};
 }}
 
@@ -716,17 +724,6 @@ QPushButton#DangerButton:disabled, QPushButton#WarningButton:disabled {{
     border: 1px solid {p.border_subtle};
 }}
 
-/* An on/off button must show that it is on: fill, thicker border and its icon change */
-QPushButton#ToggleButton:checked {{
-    background-color: {p.selection};
-    color: {p.selection_text};
-    border: 2px solid {p.focus};
-}}
-
-QPushButton#ToggleButton:checked:focus {{
-    border: 3px solid {p.focus};
-}}
-
 /* Radio Buttons for Video / Audio Mode */
 QRadioButton {{
     spacing: 8px;
@@ -758,6 +755,33 @@ QRadioButton::indicator {{
 QRadioButton::indicator:checked {{
     border: 2px solid {p.violet};
     background-color: {p.violet};
+}}
+
+QCheckBox {{
+    spacing: 8px;
+    color: {p.text_primary};
+    background-color: transparent;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 2px solid transparent;
+}}
+
+QCheckBox:focus {{
+    border: 2px solid {p.focus};
+}}
+
+QCheckBox::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 2px solid {p.border_strong};
+    background-color: {p.input};
+}}
+
+QCheckBox::indicator:checked {{
+    border: 2px solid {_CHECK_FILL};
+    background-color: {_CHECK_FILL};
+    image: url("{check_mark}");
 }}
 
 /* Explorer Tree & Downloads Table */

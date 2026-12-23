@@ -154,7 +154,6 @@ def test_every_command_button_is_in_the_menu_bar(qapp: QApplication, tmp_path: P
                 window.action_cancel: window.btn_cancel,
                 window.action_restart: window.btn_restart,
                 window.action_clear: window.btn_clear,
-                window.action_lan: window.btn_lan,
             }
             window._sync_menu_actions()  # noqa: SLF001
             for action, button in pairs.items():
@@ -162,12 +161,6 @@ def test_every_command_button_is_in_the_menu_bar(qapp: QApplication, tmp_path: P
             # Nothing selected yet: the selection commands are unavailable but still listed
             assert window.action_copy_url.isEnabled() is False
             assert window.action_copy_url.isVisible() is True
-
-            before = window.btn_lan.isChecked()
-            window.action_lan.trigger()
-            assert window.btn_lan.isChecked() is not before
-            window.action_lan.trigger()
-            assert window.btn_lan.isChecked() is before
 
             window.action_details.trigger()
             assert window.details_panel.btn_toggle.isChecked() is True

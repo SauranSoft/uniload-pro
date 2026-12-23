@@ -35,7 +35,6 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.view": "&Вид",
     "menu.view.details": "Панель сведений\tCtrl+I",
     "menu.view.refresh": "Обновить список\tF5",
-    "menu.tools.lan": "Разрешить загрузку из локальной сети",
     # Settings window
     "settings.title": "Настройки",
     "settings.sections.accessible": "Разделы настроек",
@@ -113,6 +112,12 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "Язык интерфейса изменится после перезапуска. Перезапустить UniLoad Pro сейчас?"
     ),
+    "settings.section.updates": "Обновления",
+    "settings.updates.check_at_start": "&Проверять обновления при запуске",
+    "settings.updates.hint": (
+        "Не чаще раза в сутки программа обращается к странице выпусков UniLoad Pro на "
+        "GitHub. Без вашего согласия ничего не скачивается и не устанавливается."
+    ),
     "settings.section.appearance": "Оформление",
     "settings.theme.label": "&Тема:",
     "settings.theme.accessible": "Тема оформления",
@@ -139,7 +144,11 @@ MESSAGES: Final[dict[str, str]] = {
         "отменить.\n"
         "• Tab выходит из таблицы загрузок, экранный диктор читает сообщения о готовности и "
         "ошибках.\n"
-        "• Кнопка «Локальная сеть» заметно меняется, когда включена.\n"
+        "• Файлы, которые сервер сжимает при передаче, скачиваются без ошибки.\n"
+        "• «Отменить» срабатывает сразу, даже если сервер не отвечает.\n"
+        "• Программа сообщает о новой версии при запуске.\n"
+        "• Enter открывает раскрывающийся список и не запускает загрузку.\n"
+        "• Загрузка с адресов домашней сети запрещена всегда, переключатель убран.\n"
         "• В меню «Загрузка» добавлены «Открыть файл», «Скачать заново» и «Удалить из "
         "списка»."
     ),
@@ -272,6 +281,9 @@ MESSAGES: Final[dict[str, str]] = {
         "Описание обновления повреждено или предназначено для другой программы."
     ),
     "core.app_update.not_configured": "Сервер обновлений программы пока не подключён.",
+    "core.app_update.no_connection": (
+        "Нет связи с сервером обновлений. Проверьте подключение к интернету и повторите."
+    ),
     "core.app_update.download_failed": "Не удалось скачать обновление: {error}",
     "core.app_update.checking": "Проверка новой версии UniLoad Pro...",
     "core.app_update.downloading": "Загрузка UniLoad Pro {version}...",
@@ -303,13 +315,9 @@ MESSAGES: Final[dict[str, str]] = {
     "main.restart.accessible": "Перезапустить текущую загрузку с начала",
     "main.clear": "Очистить",
     "main.clear.accessible": "Очистить завершённые и ошибочные записи из истории",
-    "main.lan": "Локальная сеть",
-    "main.lan.accessible": "Разрешить загрузку из локальной сети",
-    "main.lan.tooltip": (
-        "Разрешить ссылки на адреса домашней сети (NAS, роутер, 192.168.x.x, "
-        "localhost).\nВыключено по умолчанию: защищает от сайтов, которые пытаются "
-        "заставить программу\nобратиться к устройствам внутри вашей сети."
-    ),
+    "main.update.available": "Доступна новая версия UniLoad Pro: {version}.",
+    "main.update.now": "Обновить…",
+    "main.update.later": "Позже",
     "main.status.ready": "Готово к работе",
     "main.status.disk_free": "Свободно: {free}  |  ",
     "main.wait_or_cancel": "Дождитесь завершения или отмените текущую загрузку.",
@@ -339,8 +347,6 @@ MESSAGES: Final[dict[str, str]] = {
     "main.batch.with_errors": "Пакет завершён с замечаниями",
     "main.batch.done": "Пакетная загрузка завершена",
     "main.worker_failed_title": "Загрузка не удалась",
-    "main.lan.enabled": "Загрузка из локальной сети разрешена",
-    "main.lan.disabled": "Загрузка из локальной сети запрещена",
     "main.folder_opened": "Открыта папка: {path}",
     "main.file_missing_title": "Файл не найден",
     "main.file_missing_text": "Файл перемещён или удалён с диска:\n{path}",

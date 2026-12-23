@@ -30,7 +30,7 @@ from uniload_core.ytdlp_update import UpdateResult, YtDlpUpdater
 from uniload_ui import messages
 from uniload_ui.help_window import TOPIC_COMPONENTS, install_help_key
 from uniload_ui.theme import apply_windows_frame, scaled
-from uniload_ui.widgets import TaskProgressRow, announce, fit_dialog, scroll_page
+from uniload_ui.widgets import FlowLayout, TaskProgressRow, announce, fit_dialog, scroll_page
 from uniload_ui.workers import ComponentAction, ComponentTaskWorker
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,6 @@ class ComponentsDialog(QDialog):
         self.lbl_progress = QLabel("")
         self.lbl_progress.setObjectName("MutedText")
         self.lbl_progress.setWordWrap(True)
-        self.lbl_progress.setAccessibleName(tr("components.progress_accessible"))
         root.addStretch(1)
         outer.addWidget(scroll_page(page), 1)
         # Outside the scrolled part, so progress and Cancel are always in view
@@ -146,12 +145,10 @@ class ComponentsDialog(QDialog):
         status.setWordWrap(True)
         box.addWidget(heading)
         box.addWidget(status)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        actions = FlowLayout(spacing=8)  # Wraps when large text does not fit
         for button in buttons:
             button.setAccessibleDescription(name)
             actions.addWidget(button)
-        actions.addStretch(1)
         box.addSpacing(4)
         box.addLayout(actions)
         blocks.addLayout(box)
