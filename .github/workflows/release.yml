@@ -56,10 +56,14 @@ jobs:
         run: .venv\Scripts\python.exe scripts\build_exe.py --mode onedir --installer
 
       - name: Install it and start the program
+        timeout-minutes: 8
         run: |
           $setup = Get-Item release\UniLoadPro_v*_Setup_win_amd64.exe
           $log = "$env:RUNNER_TEMP\setup.log"
-          $run = Start-Process $setup.FullName -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LANG=ru", "/LOG=$log"
+          $run = Start-Process $setup.FullName -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LANG=ru", "/LOG=$log"
+          # Not -Wait: it would also wait for the program that Setup starts at the end
+          $null = $run.Handle
+          if (-not $run.WaitForExit(180000)) { Get-Content $log -Tail 40; throw "Setup did not finish" }
           if ($run.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "Setup exit code $($run.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\UniLoad Pro"
           foreach ($file in "UniLoadPro.exe", "licenses\QT_LGPL_NOTICE.txt", "_internal\deno.exe") {
