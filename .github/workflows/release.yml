@@ -1,0 +1,125 @@
+name: Release
+
+# A tag such as v15.1.0-rc.1 builds the installer and publishes it as a pre-release. The final
+# release (vX.Y.Z) is not made here: its update manifest is signed with the Sauransoft key,
+# which never leaves the developer's computer. See README.md.
+# On pull requests that change the build, the installer is only built and tried out.
+on:
+  push:
+    tags: ["v*-rc.*"]
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - ".github/workflows/release.yml"
+      - "installer/**"
+      - "licenses/**"
+      - "scripts/build_exe.py"
+      - "requirements*.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Installer (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Install locked dependencies into .venv
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --require-hashes -r requirements-dev.txt
+
+      - name: Tag matches the program version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = .venv\Scripts\python.exe -c "from uniload_core.config import APP_VERSION_NUMBER as v; print(v)"
+          if (-not $env:GITHUB_REF_NAME.StartsWith("v$version-rc.")) {
+            throw "Tag $env:GITHUB_REF_NAME does not belong to version $version"
+          }
+
+      - name: Build the installer
+        run: .venv\Scripts\python.exe scripts\build_exe.py --mode onedir --installer
+
+      - name: Install it and start the program
+        run: |
+          $setup = Get-Item release\UniLoadPro_v*_Setup_win_amd64.exe
+          $log = "$env:RUNNER_TEMP\setup.log"
+          $run = Start-Process $setup.FullName -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/LANG=ru", "/LOG=$log"
+          if ($run.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "Setup exit code $($run.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\UniLoad Pro"
+          foreach ($file in "UniLoadPro.exe", "licenses\QT_LGPL_NOTICE.txt", "_internal\deno.exe") {
+            if (-not (Test-Path "$app\$file")) { throw "Not installed: $file" }
+          }
+          & "$app\_internal\deno.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "The bundled Deno does not run" }
+          # A silent installation starts the program by itself
+          Start-Sleep -Seconds 25
+          $process = Get-Process UniLoadPro -ErrorAction SilentlyContinue
+          if (-not $process) { throw "The installed program is not running" }
+          "Window: '$(($process | Where-Object MainWindowTitle).MainWindowTitle)'"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $image.Save("$env:RUNNER_TEMP\window.png")
+          Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter *.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -Match "UniLoad" | ForEach-Object { $_.FullName; Get-Content $_ -Tail 20 }
+          $process | Stop-Process -Force
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: |
+            release/UniLoadPro_v*_Setup_win_amd64.exe
+            release/SHA256SUMS.txt
+            release/BUILD_INFO.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+          retention-days: 7
+
+  publish:
+    name: Publish the pre-release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: release
+
+      - name: Create the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          { cat .github/prerelease_notes.md; printf '\n```\n'; cat release/SHA256SUMS.txt; printf '```\n'; } > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease \
+            --title "UniLoad Pro ${GITHUB_REF_NAME#v}" --notes-file notes.md
