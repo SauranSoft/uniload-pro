@@ -132,12 +132,14 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "• Higher contrast in the dark theme: button text, statuses and percentages are "
-        "easier to read.\n• The program follows the Windows text size (Accessibility → "
-        "Text size).\n• Colour emoji are replaced with consistent icons that follow the "
-        "theme.\n• Cancel and Start over ask first when 50 MB or more has been "
-        "downloaded.\n• New Download and View menus: every command of the window is in the "
-        "menu bar, with its shortcut."
+        "• Enter in the link field only checks the link, so you can choose the quality "
+        "before the download starts.\n"
+        "• With large Windows text (up to 225 %) windows fit the screen and scroll.\n"
+        "• Program and component updates show progress and can be cancelled.\n"
+        "• Tab leaves the downloads table, and screen readers speak completion and error "
+        "messages.\n"
+        "• The Local network button looks clearly different when it is on.\n"
+        "• The Download menu now has Open file, Download again and Remove from list."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -336,7 +338,7 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "main.batch.with_errors": "Batch finished with issues",
     "main.batch.done": "Batch download complete",
-    "main.worker_failed_title": "Download engine error",
+    "main.worker_failed_title": "Download failed",
     "main.lan.enabled": "Downloads from the local network are allowed",
     "main.lan.disabled": "Downloads from the local network are blocked",
     "main.folder_opened": "Folder opened: {path}",
@@ -345,7 +347,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.risky_title": "Run a program",
     "main.risky_text": (
         "“{name}” is an executable file, script or disk image downloaded from the internet "
-        "({source}).\n\nOpen it only if you trust the source. Open it?"
+        "({source}).\n\nOpen it only if you trust the source."
     ),
     "main.unknown_source": "unknown source",
     "main.file_opened": "File opened: {name}",
@@ -363,7 +365,11 @@ MESSAGES: Final[dict[str, str]] = {
         "folders."
     ),
     "main.cleared": "History entries cleared: {count}",
-    "main.close_busy_text": "A file is being downloaded. Stop it and exit?",
+    "main.close_busy_yes": "Stop and exit",
+    "main.close_busy_text": (
+        "A file is still being downloaded. If you exit, the downloaded part is kept for "
+        "7 days. To continue, select this entry in the list and choose Download again."
+    ),
     "main.closing": "Finishing the active download...",
     "main.crash_title": "Unexpected error",
     "main.crash_text": (
@@ -445,6 +451,11 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} thr.)",
     "table.paused": "Paused",
     "table.assembling": "Merging / SHA-256",
+    "table.empty.all": (
+        "Your downloads will appear here. Paste a link in the field above and press "
+        "Enter."
+    ),
+    "table.empty.filter": "There are no downloads in this section.",
     "table.menu.open": "Open file",
     "table.menu.reveal": "Show in File Explorer",
     "table.menu.retry": "Download again",
@@ -549,6 +560,8 @@ MESSAGES: Final[dict[str, str]] = {
     "components.reinstall": "Reinstall",
     "components.install": "Install",
     "components.progress_accessible": "Progress",
+    "task.cancelling": "Cancelling…",
+    "task.cancelled": "Cancelled. Nothing was installed; the previous version is still in place.",
     "components.working": "Please wait…",
     "components.busy_text": (
         "Components can be updated once the current download finishes or after you cancel "

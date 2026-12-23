@@ -42,6 +42,7 @@ from uniload_core.config import (
 from uniload_core.i18n import tr
 from uniload_core.security import compute_file_sha256
 from uniload_core.storage import get_local_data_dir
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.trust_keys import SAURANSOFT_UPDATE_KEY
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,7 @@ class AppUpdater:
         config: CoreConfig = DEFAULT_CONFIG,
         progress_callback: ProgressCallback | None = None,
         public_key: bytes = SAURANSOFT_UPDATE_KEY,
+        monitor: TransferMonitor | None = None,
     ) -> None:
         if not site_base:
             raise AppUpdateError(tr("core.app_update.not_configured"))
@@ -196,6 +198,7 @@ class AppUpdater:
         self._config = config
         self._progress = progress_callback
         self._public_key = public_key
+        self._monitor = monitor
 
     def _emit(self, message: str) -> None:
         if self._progress is not None:
@@ -217,7 +220,10 @@ class AppUpdater:
                     timeout=self._config.component_download_timeout_sec,
                     max_redirects=self._config.max_redirects,
                     allow_private_ips=False,
+                    monitor=self._monitor,
                 )
+        except TransferCancelledError:
+            raise
         except Exception as exc:  # Network, size limit or address policy: all reported alike
             raise AppUpdateError(tr("core.app_update.download_failed", error=exc)) from exc
 
@@ -254,6 +260,8 @@ class AppUpdater:
                 or compute_file_sha256(partial).lower() != info.installer_sha256
             ):
                 raise AppUpdateError(tr("core.app_update.checksum_failed"))
+            if self._monitor is not None:
+                self._monitor.finalize()
             partial.replace(target)
         finally:
             partial.unlink(missing_ok=True)

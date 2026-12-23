@@ -25,9 +25,11 @@ Press F1 in any window of the program to open Help at the topic for that window.
 
 The New download window opens from the Check and download button, from Enter in the link field, or with Ctrl+N.
 
-1. Paste the link and select Check or press Enter.
+1. Paste the link and select Check or press Enter. Enter in the link field only checks the link; it does not start the download.
 2. The program contacts the server and shows the file name, size, destination folder and download mode.
 3. Select Start download.
+
+If you change the link, the previous result disappears: check the new link again.
 
 **An ordinary file.** The program tells you how many threads it will use. Single-thread mode turns on by itself when:
 
@@ -67,15 +69,15 @@ The buttons under the link field and the Download menu act on the current downlo
 - **Pause / Resume** — stop the download without losing what has been downloaded, and continue from the same place. Space does the same in the table.
 - **Cancel** — stop the download and delete its temporary files.
 - **Start over** — delete what has been downloaded and start the current download from the beginning.
+- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk.
 
 If 50 MB or more has been downloaded, the program asks before Cancel and Start over. Keep downloading is the default button, so Enter and Esc delete nothing.
-- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk.
 
 One download, or one list of links, runs at a time.
 
-**If a download was interrupted** by a lost connection, a shutdown or closing the program, the downloaded parts are kept for 7 days. Select the entry in the table and choose Download again from its context menu: the download continues from where it stopped, if the server allows it.
+**If a download was interrupted** by a lost connection, a shutdown or closing the program, the downloaded parts are kept for 7 days. Select the entry in the table and choose Download → Download again: the download continues from where it stopped, if the server allows it.
 
-**The entry's context menu** (right-click, Shift+F10 or the Menu key):
+**Commands for an entry** are in the Download menu and in the context menu (right-click, Shift+F10 or the Menu key):
 
 - Open file (Enter);
 - Show in File Explorer;
@@ -83,6 +85,8 @@ One download, or one list of links, runs at a time.
 - Copy SHA-256 — the checksum to verify the file;
 - Copy link;
 - Remove from list (Delete) — the entry leaves the history; the file stays on disk.
+
+Download again is unavailable while another download is running.
 
 On temporary server errors the program retries up to 5 times with pauses. If the server asks to reduce the load (errors 429 and 503), the program lowers the number of threads by itself.
 
@@ -204,7 +208,9 @@ If the updated yt-dlp fails to start, the program returns to the built-in versio
 
 **FFmpeg and Deno.** Reinstall (or Install) downloads a verified version whose checksum is built into the program. The working copy is replaced only after a successful check, so a failed attempt breaks nothing.
 
-FFmpeg is downloaded automatically with the first video download. Without Deno some YouTube videos may fail to download: if the status bar shows a warning next to Deno, select Install.
+**Cancelling.** A progress bar and a Cancel button are shown during the download. If you cancel, the previous version stays in place. Once files are being installed, cancelling is no longer possible.
+
+FFmpeg is downloaded automatically with the first video download. Without Deno some YouTube videos may fail to download: if the status bar says that Deno is missing, select Install.
 
 ## Security and local network
 <!-- id: security -->
@@ -217,7 +223,7 @@ UniLoad Pro protects your computer and your home network:
 - **Safe file names.** Characters and reserved names that Windows forbids are replaced.
 - **The "from the internet" mark.** Downloaded files are marked the same way a browser marks them.
 
-**The Local network button.** To download from your own network storage or another device at home, select Local network. While the button is on, links to home addresses are allowed; its state is kept after a restart. Turn it on only for your own devices, and turn it off when you are done. It cannot be switched during a download.
+**The Local network button.** To download from your own network storage or another device at home, select Local network. When it is on, the button is highlighted and shows a check mark. While it is on, links to home addresses are allowed; its state is kept after a restart. Turn it on only for your own devices, and turn it off when you are done. It cannot be switched during a download.
 
 ## Keyboard shortcuts
 <!-- id: keys -->
@@ -233,6 +239,7 @@ UniLoad Pro protects your computer and your home network:
 | Ctrl+I | Show or hide details |
 | Ctrl+Shift+O | Open the folder of the selected download |
 | F5 | Refresh the list |
+| Tab, Shift+Tab | Move to the next or previous element |
 | Enter (in the table) | Open the file |
 | Space (in the table) | Pause / Resume |
 | Delete (in the table) | Remove the entry from the list |
@@ -312,7 +319,7 @@ No information about you or your computer is collected or sent.
 1. verifies the Sauransoft digital signature on the update description;
 2. checks the size and checksum of the downloaded installer.
 
-If any check fails, the update is not installed. During installation the program closes and then opens again. Settings, history and downloaded files are kept.
+If any check fails, the update is not installed. The download can be cancelled. During installation the program closes and then opens again. Settings, history and downloaded files are kept.
 
 **Uninstalling.** Windows Settings → Apps → Installed apps → UniLoad Pro → Uninstall. Downloaded files, history and settings are kept. To remove them as well, delete the `%LOCALAPPDATA%\UniLoadPro` folder: see [Program data](#data).
 

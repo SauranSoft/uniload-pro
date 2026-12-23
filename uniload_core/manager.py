@@ -53,6 +53,7 @@ from uniload_core.storage import (
     initialize_app_paths,
     setup_logging,
 )
+from uniload_core.transfer import TransferMonitor
 from uniload_core.ytdlp_guard import configure_js_runtime
 
 logger = logging.getLogger(__name__)
@@ -219,16 +220,24 @@ class DownloadManager:
         """Return current availability of FFmpeg, FFprobe, and Deno."""
         return self._components.inspect_status()
 
-    def reinstall_ffmpeg(self, progress: Callable[[str], None] | None = None) -> None:
+    def reinstall_ffmpeg(
+        self,
+        progress: Callable[[str], None] | None = None,
+        monitor: TransferMonitor | None = None,
+    ) -> None:
         """Download, verify and install the pinned FFmpeg build into the bin folder."""
         ComponentManager(
-            self._paths, config=self._config, progress_callback=progress
+            self._paths, config=self._config, progress_callback=progress, monitor=monitor
         ).install_ffmpeg()
 
-    def reinstall_deno(self, progress: Callable[[str], None] | None = None) -> None:
+    def reinstall_deno(
+        self,
+        progress: Callable[[str], None] | None = None,
+        monitor: TransferMonitor | None = None,
+    ) -> None:
         """Download, verify and install the pinned Deno build, then use it from now on."""
         installed = ComponentManager(
-            self._paths, config=self._config, progress_callback=progress
+            self._paths, config=self._config, progress_callback=progress, monitor=monitor
         ).install_deno()
         configure_js_runtime(installed)
 

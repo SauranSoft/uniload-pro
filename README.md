@@ -83,7 +83,7 @@ ZIP-архив больше не собирается по умолчанию: �
 1. Собрать установщик (`--installer`) и выложить его на сайт.
 2. Подписать манифест:
    ```powershell
-   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.0.1_Setup_win_amd64.exe --version 15.0.1 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.0.1/UniLoadPro_v15.0.1_Setup_win_amd64.exe --notes notes.json --out site\uniload
+   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.1.0_Setup_win_amd64.exe --version 15.1.0 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.1.0/UniLoadPro_v15.1.0_Setup_win_amd64.exe --notes notes.json --out site\uniload
    ```
 3. Создать выпуск `vX.Y.Z` в GitHub Releases и приложить установщик, `SHA256SUMS.txt`,
    `manifest.json` и `manifest.json.sig`. Программа берёт описание по адресу `UPDATE_SITE_BASE`
@@ -148,6 +148,8 @@ ZIP-архив больше не собирается по умолчанию: �
 | 14.3 ✅ | Компоненты: переустановка и обновление yt-dlp, FFmpeg, Deno |
 | 14.4 ✅ | Полная справка на трёх языках (F1) |
 | 15.0 ✅ | Установщик, обновление программы с подписью Саурансофт |
+| 15.1 (в разработке, не выпущена) | Исправления по проверке интерфейса: клавиатура, экранный диктор, крупный текст, отмена обновлений |
+| 15.2 | Запоминание размера окна, сортировка таблицы, сигнал на панели задач |
 | 15.x | Почта для обратной связи и сайт (адрес обновлений), проверка казахского текста носителем языка |
 
 Далее:

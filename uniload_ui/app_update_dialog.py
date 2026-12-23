@@ -19,10 +19,12 @@ from PySide6.QtWidgets import (
 from uniload_core.app_update import AppUpdateInfo, AppUpdater, start_installer
 from uniload_core.config import APP_VERSION_NUMBER, CoreConfig
 from uniload_core.i18n import active_language, tr
+from uniload_core.transfer import TransferMonitor
 from uniload_ui import messages
 from uniload_ui.help_window import install_help_key
 from uniload_ui.theme import apply_windows_frame
-from uniload_ui.workers import ComponentTaskWorker
+from uniload_ui.widgets import TaskProgressRow, announce, fit_dialog, scroll_page
+from uniload_ui.workers import ComponentAction, ComponentTaskWorker
 
 TOPIC_UPDATES = "updates"
 
@@ -39,15 +41,19 @@ class AppUpdateDialog(QDialog):
         self.installer_started = False
         self.setWindowTitle(tr("app_update.title"))
         self.setModal(True)
-        self.setMinimumSize(600, 440)
         self._build_ui()
+        fit_dialog(self, 600, 460)
         messages.force_plain_text_labels(self)
         install_help_key(self, TOPIC_UPDATES)
         apply_windows_frame(self)
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 20)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 20)
+        outer.setSpacing(12)
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
         title = QLabel(tr("app_update.title"))
@@ -73,6 +79,11 @@ class AppUpdateDialog(QDialog):
         self.notes.setVisible(False)
         root.addWidget(self.notes, 1)
         root.addStretch(0)
+        outer.addWidget(scroll_page(page), 1)
+
+        self.progress_row = TaskProgressRow()
+        self.progress_row.cancel_requested.connect(self._cancel_task)
+        outer.addWidget(self.progress_row)
 
         buttons = QHBoxLayout()
         self.btn_check = QPushButton(tr("app_update.check"))
@@ -88,7 +99,7 @@ class AppUpdateDialog(QDialog):
         buttons.addWidget(self.btn_install)
         buttons.addStretch(1)
         buttons.addWidget(self.btn_close)
-        root.addLayout(buttons)
+        outer.addLayout(buttons)
 
     # --- Background work ------------------------------------------------------------------
 
@@ -99,10 +110,11 @@ class AppUpdateDialog(QDialog):
     def _set_busy(self, busy: bool) -> None:
         for button in (self.btn_check, self.btn_install, self.btn_close):
             button.setEnabled(not busy)
+        self.progress_row.set_active(busy)
 
     def _run(
         self,
-        action: Callable[[Callable[[str], None]], object],
+        action: ComponentAction,
         on_done: Callable[[object], None],
     ) -> None:
         if self.is_busy:
@@ -111,6 +123,9 @@ class AppUpdateDialog(QDialog):
         worker.progress.connect(self.lbl_status.setText)
         worker.finished_ok.connect(lambda result: self._finish(result, on_done))
         worker.failed.connect(self._fail)
+        worker.cancelled.connect(self._cancelled)
+        worker.percent.connect(self.progress_row.set_percent)
+        worker.finalizing.connect(self.progress_row.lock_cancel)
         self._worker = worker
         self._set_busy(True)
         self.lbl_status.setText(tr("components.working"))
@@ -121,32 +136,48 @@ class AppUpdateDialog(QDialog):
         self._set_busy(False)
         on_done(result)
 
+    def _cancel_task(self) -> None:
+        if self._worker is not None and self._worker.cancel():
+            self.lbl_status.setText(tr("task.cancelling"))
+
+    def _cancelled(self) -> None:
+        self._worker = None
+        self._set_busy(False)
+        self.lbl_status.setText(tr("task.cancelled"))
+        announce(self, tr("task.cancelled"))
+
     def _fail(self, error: str) -> None:
         self._worker = None
         self._set_busy(False)
         self.lbl_status.setText(error)
         messages.critical(self, tr("components.error_title"), error)
 
-    def _updater(self, progress: Callable[[str], None]) -> AppUpdater:
-        return AppUpdater(config=self._config, progress_callback=progress)
+    def _updater(
+        self, progress: Callable[[str], None], monitor: TransferMonitor
+    ) -> AppUpdater:
+        return AppUpdater(config=self._config, progress_callback=progress, monitor=monitor)
 
     # --- Steps ----------------------------------------------------------------------------
 
     def _check(self) -> None:
-        self._run(lambda progress: self._updater(progress).check(), self._show_offer)
+        self._run(
+            lambda progress, monitor: self._updater(progress, monitor).check(), self._show_offer
+        )
 
     def _show_offer(self, offer: object) -> None:
         if not isinstance(offer, AppUpdateInfo):
             self._offer = None
             self.btn_install.setVisible(False)
             self.notes.setVisible(False)
-            self.lbl_status.setText(tr("app_update.up_to_date", version=APP_VERSION_NUMBER))
+            text = tr("app_update.up_to_date", version=APP_VERSION_NUMBER)
+            self.lbl_status.setText(text)
+            announce(self, text)
             return
         self._offer = offer
         size_mb = f"{offer.installer_size / (1024 * 1024):.1f}"
-        self.lbl_status.setText(
-            tr("app_update.available", version=offer.version, size=size_mb)
-        )
+        text = tr("app_update.available", version=offer.version, size=size_mb)
+        self.lbl_status.setText(text)
+        announce(self, text)
         notes = offer.notes_for(active_language())
         self.notes.setPlainText(notes)
         self.notes.setVisible(bool(notes))
@@ -157,7 +188,10 @@ class AppUpdateDialog(QDialog):
         offer = self._offer
         if offer is None:
             return
-        self._run(lambda progress: self._updater(progress).download(offer), self._install)
+        self._run(
+            lambda progress, monitor: self._updater(progress, monitor).download(offer),
+            self._install,
+        )
 
     def _install(self, installer: object) -> None:
         if not isinstance(installer, Path) or self._offer is None:

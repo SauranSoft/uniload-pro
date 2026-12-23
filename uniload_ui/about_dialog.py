@@ -20,7 +20,8 @@ from uniload_core.i18n import tr
 from uniload_ui import messages
 from uniload_ui.explorer_tree import open_folder_in_explorer
 from uniload_ui.help_window import TOPIC_ABOUT, install_help_key
-from uniload_ui.theme import app_icon, apply_windows_frame
+from uniload_ui.theme import app_icon, apply_windows_frame, scaled
+from uniload_ui.widgets import fit_dialog, scroll_page
 
 
 def release_series(version: str) -> str:
@@ -42,15 +43,19 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("about.title"))
         self.setModal(True)
-        self.setMinimumSize(560, 520)
         self._build_ui()
+        fit_dialog(self, 560, 560)
         messages.force_plain_text_labels(self)
         install_help_key(self, TOPIC_ABOUT)
         apply_windows_frame(self)
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 20)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 20)
+        outer.setSpacing(12)
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         developer = tr("about.developer_name")
@@ -88,6 +93,7 @@ class AboutDialog(QDialog):
         self.whats_new.setPlainText(tr("about.whats_new_body"))
         self.whats_new.setAccessibleName(tr("about.whats_new_accessible"))
         news_heading.setBuddy(self.whats_new)
+        self.whats_new.setMinimumHeight(scaled(110))
         root.addWidget(self.whats_new, 1)
 
         third_heading = QLabel(tr("about.third_party_heading"))
@@ -98,6 +104,7 @@ class AboutDialog(QDialog):
         third_body.setObjectName("MutedText")
         third_body.setWordWrap(True)
         root.addWidget(third_body)
+        outer.addWidget(scroll_page(page), 1)
 
         footer = QHBoxLayout()
         self.btn_licenses = QPushButton(tr("about.open_licenses"))
@@ -109,7 +116,7 @@ class AboutDialog(QDialog):
         self.btn_close.setDefault(True)
         self.btn_close.clicked.connect(self.accept)
         footer.addWidget(self.btn_close)
-        root.addLayout(footer)
+        outer.addLayout(footer)
 
         self.setTabOrder(self.whats_new, self.btn_licenses)
         self.setTabOrder(self.btn_licenses, self.btn_close)

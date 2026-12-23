@@ -33,7 +33,7 @@ class Palette:
     elevated: str
     input: str
     border_subtle: str
-    border_strong: str
+    border_strong: str  # Outline of fields and buttons: 3:1 or more on every surface
     alt_row: str
     button_hover: str
     selection: str
@@ -67,6 +67,7 @@ class Palette:
     primary_disabled: str
     danger_bg: str
     danger_fg: str
+    danger_hover: str
     danger_focus: str
     warning_bg: str
     warning_fg: str
@@ -97,7 +98,7 @@ DARK: Final[Palette] = Palette(
     elevated="#262B36",
     input="#13161D",
     border_subtle="#2E3440",
-    border_strong="#3E4656",
+    border_strong="#737F94",
     alt_row="#1A1E26",
     button_hover="#303746",
     selection="#1E3A5F",
@@ -126,6 +127,7 @@ DARK: Final[Palette] = Palette(
     primary_disabled="#1E293B",
     danger_bg="#450A0A",
     danger_fg="#FECACA",
+    danger_hover="#7F1D1D",
     danger_focus="#FCA5A5",
     warning_bg="#451A03",
     warning_fg="#FDE68A",
@@ -165,7 +167,7 @@ LIGHT: Final[Palette] = Palette(
     elevated="#F0F2F5",
     input="#FFFFFF",
     border_subtle="#DDE1E7",
-    border_strong="#B8C0CC",
+    border_strong="#768294",
     alt_row="#F8FAFC",
     button_hover="#E5E7EB",
     selection="#DBEAFE",
@@ -194,6 +196,7 @@ LIGHT: Final[Palette] = Palette(
     primary_disabled="#E5E7EB",
     danger_bg="#FEE2E2",
     danger_fg="#991B1B",
+    danger_hover="#FECACA",
     danger_focus="#B91C1C",
     warning_bg="#FEF3C7",
     warning_fg="#92400E",
@@ -241,6 +244,7 @@ _text_scale: float = 1.0
 # Built by scripts/make_icon.py from assets/icon.svg; bundled next to the help files
 APP_ICON_PATH: Final[Path] = Path(__file__).resolve().parent / "assets" / "uniload.ico"
 # Groups our windows under one taskbar button with the program's own icon
+_ASSETS_DIR: Final[Path] = APP_ICON_PATH.parent
 APP_USER_MODEL_ID: Final[str] = "Sauransoft.UniLoadPro"
 
 
@@ -425,6 +429,10 @@ def apply_windows_frame(widget: QWidget) -> None:
 
 def build_stylesheet(ui_font: str, mono_font: str, p: Palette) -> str:
     """Build the WCAG 2.2 compliant QSS stylesheet for one theme."""
+    # Qt draws no arrow of its own once a combo or spin box has a stylesheet
+    arrow_down = (_ASSETS_DIR / f"arrow_down_{p.name}.svg").as_posix()
+    arrow_up = (_ASSETS_DIR / f"arrow_up_{p.name}.svg").as_posix()
+    arrow = scaled(12)
     return f"""
 QWidget {{
     background-color: {p.window};
@@ -543,7 +551,8 @@ QLineEdit, QComboBox, QSpinBox {{
     border: 1px solid {p.border_strong};
     border-radius: 8px;
     padding: 8px 12px;
-    min-height: 22px;
+    min-height: {scaled(22)}px;
+    placeholder-text-color: {p.text_secondary};
     selection-background-color: {p.accent_fill};
     selection-color: {p.on_accent};
 }}
@@ -565,7 +574,48 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
 
 QComboBox::drop-down {{
     border: none;
-    width: 28px;
+    width: {scaled(28)}px;
+}}
+
+QComboBox::down-arrow {{
+    image: url("{arrow_down}");
+    width: {arrow}px;
+    height: {arrow}px;
+}}
+
+QSpinBox {{
+    padding-right: {scaled(28)}px;
+}}
+
+QSpinBox::up-button, QSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: {scaled(24)}px;
+    border: none;
+    background-color: transparent;
+}}
+
+QSpinBox::up-button {{
+    subcontrol-position: top right;
+}}
+
+QSpinBox::down-button {{
+    subcontrol-position: bottom right;
+}}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+    background-color: {p.button_hover};
+}}
+
+QSpinBox::up-arrow {{
+    image: url("{arrow_up}");
+    width: {arrow}px;
+    height: {arrow}px;
+}}
+
+QSpinBox::down-arrow {{
+    image: url("{arrow_down}");
+    width: {arrow}px;
+    height: {arrow}px;
 }}
 
 QComboBox QAbstractItemView {{
@@ -586,7 +636,7 @@ QPushButton {{
     border-radius: 8px;
     padding: 8px 14px;
     font-weight: 600;
-    min-height: 20px;
+    min-height: {scaled(20)}px;
 }}
 
 QPushButton:hover {{
@@ -636,8 +686,8 @@ QPushButton#DangerButton {{
 }}
 
 QPushButton#DangerButton:hover {{
-    background-color: {p.crimson_hover};
-    color: {p.on_accent};
+    background-color: {p.danger_hover};
+    color: {p.danger_fg};
 }}
 
 QPushButton#DangerButton:focus {{
@@ -652,7 +702,7 @@ QPushButton#WarningButton {{
 
 QPushButton#WarningButton:hover {{
     background-color: {p.warning_hover};
-    color: {p.on_accent};
+    color: {p.warning_fg};
 }}
 
 QPushButton#WarningButton:focus {{
@@ -664,6 +714,17 @@ QPushButton#DangerButton:disabled, QPushButton#WarningButton:disabled {{
     background-color: {p.sidebar};
     color: {p.text_muted};
     border: 1px solid {p.border_subtle};
+}}
+
+/* An on/off button must show that it is on: fill, thicker border and its icon change */
+QPushButton#ToggleButton:checked {{
+    background-color: {p.selection};
+    color: {p.selection_text};
+    border: 2px solid {p.focus};
+}}
+
+QPushButton#ToggleButton:checked:focus {{
+    border: 3px solid {p.focus};
 }}
 
 /* Radio Buttons for Video / Audio Mode */
@@ -739,6 +800,11 @@ QTreeWidget::item:selected {{
     border-left: 3px solid {p.focus};
 }}
 
+/* Without this the selection also fills a separate square left of the item */
+QTreeWidget#ExplorerTree::branch:selected {{
+    background-color: {p.sidebar};
+}}
+
 QHeaderView::section {{
     background-color: {p.sidebar};
     color: {p.text_secondary};
@@ -760,7 +826,7 @@ QProgressBar {{
     font-family: '{mono_font}', 'Consolas', monospace;
     font-size: 12px;
     font-weight: 600;
-    min-height: 20px;
+    min-height: {scaled(20)}px;
 }}
 
 QProgressBar::chunk {{
@@ -840,6 +906,10 @@ QMenu::separator {{
     margin: 4px 8px;
 }}
 
+QScrollArea#PageScroll {{
+    border: none;
+}}
+
 QSplitter::handle {{
     background-color: {p.border_subtle};
     width: 2px;
@@ -875,6 +945,26 @@ QScrollBar::handle:vertical:hover {{
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
+}}
+
+QScrollBar:horizontal {{
+    background-color: {p.sidebar};
+    height: 10px;
+    margin: 0px;
+}}
+
+QScrollBar::handle:horizontal {{
+    background-color: {p.border_strong};
+    min-width: 24px;
+    border-radius: 5px;
+}}
+
+QScrollBar::handle:horizontal:hover {{
+    background-color: {p.blue};
+}}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0px;
 }}
 """
 
@@ -933,7 +1023,7 @@ def progress_bar_qss_for_status(status: TaskStatus) -> str:
     return scale_stylesheet_fonts(
         f"QProgressBar {{ background-color: {p.input}; color: {p.text_primary}; "
         f"border: 1px solid {p.border_strong}; border-radius: 6px; text-align: center; "
-        f"font-size: 12px; font-weight: 600; min-height: 20px; }}"
+        f"font-size: 12px; font-weight: 600; min-height: {scaled(20)}px; }}"
         f"QProgressBar::chunk {{ background-color: {progress_fill_color(status)}; "
         f"border-radius: 5px; }}",
         _text_scale,

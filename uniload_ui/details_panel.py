@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -28,6 +29,7 @@ from uniload_ui.theme import (
     status_display_label,
     theme_notifier,
 )
+from uniload_ui.widgets import ElidedLabel, describe_button, scroll_page
 from uniload_ui.workers import format_bytes
 
 
@@ -42,7 +44,7 @@ class DetailsPanel(QFrame):
         self.setObjectName("BottomStrip")
         self._current_task: DownloadTask | None = None
         # What the colours currently show, to repaint them after a theme change
-        self._bar_status = TaskStatus.PENDING
+        self._bar_status: TaskStatus | None = None
         self._shows_error = False
         theme_notifier().changed.connect(self._apply_colors)
         self._mono_font = create_mono_font(9)
@@ -63,13 +65,16 @@ class DetailsPanel(QFrame):
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFixedWidth(scaled(180))
+        # Narrower only when large text leaves no room for the full width
+        self.progress_bar.setMinimumWidth(scaled(70))
+        self.progress_bar.setMaximumWidth(scaled(180))
+        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.progress_bar.setAccessibleName(tr("details.progress.accessible"))
-        strip_row.addWidget(self.progress_bar)
+        strip_row.addWidget(self.progress_bar, 1)
 
-        self.lbl_summary = QLabel(tr("details.ready_paste"))
+        self.lbl_summary = ElidedLabel(tr("details.ready_paste"))
         self.lbl_summary.setObjectName("SectionHeading")
-        strip_row.addWidget(self.lbl_summary, 1)
+        strip_row.addWidget(self.lbl_summary, 4)
 
         self.lbl_metrics = QLabel("—")
         self.lbl_metrics.setObjectName("MonoMetric")
@@ -79,17 +84,20 @@ class DetailsPanel(QFrame):
         self.btn_toggle = QPushButton(tr("details.more"))
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setChecked(False)
-        self.btn_toggle.setAccessibleName(tr("details.toggle.accessible"))
+        describe_button(self.btn_toggle, tr("details.toggle.accessible"))
         self.btn_toggle.toggled.connect(self._on_toggle_drawer)
         strip_row.addWidget(self.btn_toggle)
         root.addLayout(strip_row)
 
         # Tier 2: Expandable detailed card (hidden by default for clean minimalism)
-        self.drawer = QFrame()
-        self.drawer.setObjectName("DetailsDrawer")
+        card = QFrame()
+        card.setObjectName("DetailsDrawer")
+        # Scrolls when large text needs more room than the window has
+        self.drawer = scroll_page(card)
+        self.drawer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.drawer.setVisible(False)
 
-        grid = QGridLayout(self.drawer)
+        grid = QGridLayout(card)
         grid.setContentsMargins(14, 12, 14, 12)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(6)
@@ -149,6 +157,8 @@ class DetailsPanel(QFrame):
         self._apply_icons()
 
     def _set_bar_status(self, status: TaskStatus) -> None:
+        if status == self._bar_status:
+            return  # Restyling on every progress update is wasted work
         self._bar_status = status
         self.progress_bar.setStyleSheet(progress_bar_qss_for_status(status))
 
@@ -167,7 +177,9 @@ class DetailsPanel(QFrame):
         """Apply theme colours to the widgets that carry their own style."""
         self._apply_icons()
         palette = active_palette()
-        self.progress_bar.setStyleSheet(progress_bar_qss_for_status(self._bar_status))
+        self.progress_bar.setStyleSheet(
+            progress_bar_qss_for_status(self._bar_status or TaskStatus.PENDING)
+        )
         color = palette.status_error if self._shows_error else palette.text_secondary
         self.val_url_or_error.setStyleSheet(f"color: {color};")
 
@@ -199,32 +211,51 @@ class DetailsPanel(QFrame):
         self.progress_bar.setValue(percent)
         self._set_bar_status(task.status)
 
-        short_name = task.filename or sanitize_url_for_log(task.url)
-        if len(short_name) > 48:
-            short_name = f"{short_name[:45]}..."
-        self.lbl_summary.setText(f"{status_display_label(task.status)} · {short_name}")
+        name = task.filename or sanitize_url_for_log(task.url)
+        self.lbl_summary.setText(f"{status_display_label(task.status)} · {name}")
 
         size_str = format_bytes(task.total_bytes or task.downloaded_bytes)
         self.lbl_metrics.setText(f"{size_str} | {percent}%")
+        self._fill_drawer(
+            task,
+            status=task.status,
+            size_text=size_str,
+            path_text=str(task.target_path) if task.target_path else tr("details.path_pending"),
+            sha_text=task.sha256 or tr("details.sha_later"),
+        )
 
+    def _fill_drawer(
+        self,
+        task: DownloadTask,
+        *,
+        status: TaskStatus,
+        size_text: str,
+        path_text: str,
+        sha_text: str,
+    ) -> None:
+        """Fill every field from one task, so two downloads are never mixed in the drawer."""
         engine_label = (
             tr("details.engine.turbo")
             if task.engine == EngineKind.TURBO
             else tr("details.engine.media")
         )
-        self.val_engine.setText(f"{engine_label} · {status_display_label(task.status)}")
-        self.val_size_source.setText(f"{size_str} · {task.site_key or '—'}")
-        path_text = str(task.target_path) if task.target_path else tr("details.path_pending")
+        self.val_engine.setText(f"{engine_label} · {status_display_label(status)}")
+        self.val_size_source.setText(f"{size_text} · {task.site_key or '—'}")
         self.val_path.setText(path_text)
-        self.val_sha.setText(task.sha256 or tr("details.sha_later"))
+        self.val_sha.setText(sha_text)
 
-        if task.error_message:
-            self.val_url_or_error.setText(task.error_message)
-            self._shows_error = True
-            self._apply_colors()
-        else:
-            self.val_url_or_error.setText(sanitize_url_for_log(task.final_url or task.url))
-            self._shows_error = False
+        # A retried task still carries the error of its previous attempt while it runs
+        shows_error = bool(task.error_message) and status in {
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }
+        self.val_url_or_error.setText(
+            task.error_message or ""
+            if shows_error
+            else sanitize_url_for_log(task.final_url or task.url)
+        )
+        if shows_error != self._shows_error:
+            self._shows_error = shows_error
             self._apply_colors()
 
         self.btn_open_folder.setEnabled(task.target_path is not None)
@@ -255,13 +286,15 @@ class DetailsPanel(QFrame):
         else:
             self.lbl_metrics.setText(f"{snapshot.percent}%")
 
-        if task is not None and not self.drawer.isHidden():
-            self.val_path.setText(
-                str(task.target_path) if task.target_path else tr("details.preparing")
+        if task is not None:
+            total = snapshot.total_bytes or task.total_bytes or snapshot.downloaded_bytes
+            self._fill_drawer(
+                task,
+                status=snapshot.status,
+                size_text=format_bytes(total or None),
+                path_text=str(task.target_path) if task.target_path else tr("details.preparing"),
+                sha_text=task.sha256 or tr("details.sha_computing"),
             )
-            self.val_sha.setText(task.sha256 or tr("details.sha_computing"))
-            self.btn_open_folder.setEnabled(task.target_path is not None)
-            self.btn_copy_sha.setEnabled(bool(task.sha256))
 
     def _emit_open_folder(self) -> None:
         if self._current_task is not None:

@@ -76,6 +76,7 @@ def confirm_destructive(
     *,
     confirm_label: str,
     keep_label: str,
+    icon: QMessageBox.Icon = QMessageBox.Icon.Warning,
 ) -> bool:
     """Ask before an action that deletes data; return True only if the user confirms.
 
@@ -83,7 +84,7 @@ def confirm_destructive(
     button is the default and also answers Esc, so Enter or Esc never deletes anything.
     """
     box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Warning)
+    box.setIcon(icon)
     box.setWindowTitle(title)
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(text)

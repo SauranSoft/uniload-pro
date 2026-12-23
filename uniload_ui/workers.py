@@ -24,6 +24,7 @@ from uniload_core.models import (
     RequestContext,
 )
 from uniload_core.security import SecurityError
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -237,23 +238,40 @@ class BatchDownloadWorker(QThread):
             self.worker_failed.emit(tr("worker.batch_failed", error=exc))
 
 
+ComponentAction = Callable[[Callable[[str], None], TransferMonitor], object]
+
+
 class ComponentTaskWorker(QThread):
     """Runs one component action (install, reinstall, update) off the UI thread.
 
-    The action receives a progress callback; progress text is forwarded to the window.
+    The action receives a progress callback and a TransferMonitor; progress text, percent
+    and the moment when cancelling is no longer possible are forwarded to the window.
     """
 
     progress = Signal(str)
+    percent = Signal(int)
+    finalizing = Signal()
     finished_ok = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
-    def __init__(self, action: Callable[[Callable[[str], None]], object]) -> None:
+    def __init__(self, action: ComponentAction) -> None:
         super().__init__()
         self._action = action
+        self._monitor = TransferMonitor(
+            on_percent=self.percent.emit, on_finalize=self.finalizing.emit
+        )
+
+    def cancel(self) -> bool:
+        """Ask the action to stop; False if it is already installing."""
+        return self._monitor.cancel()
 
     def run(self) -> None:
         try:
-            result = self._action(self.progress.emit)
+            result = self._action(self.progress.emit, self._monitor)
+        except TransferCancelledError:
+            self.cancelled.emit()
+            return
         except Exception as exc:  # Reported to the user; the program keeps working
             logger.warning("Component action failed: %s", exc)
             self.failed.emit(str(exc))

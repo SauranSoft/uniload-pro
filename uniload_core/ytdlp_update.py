@@ -56,6 +56,7 @@ from uniload_core.i18n import tr
 from uniload_core.openpgp import OpenPGPError, load_public_keys, verify_detached
 from uniload_core.security import compute_file_sha256
 from uniload_core.storage import get_local_data_dir
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.trust_keys import YTDLP_SIGNING_FINGERPRINT, YTDLP_SIGNING_KEY
 
 logger = logging.getLogger(__name__)
@@ -369,7 +370,9 @@ class YtDlpUpdater:
         config: CoreConfig = DEFAULT_CONFIG,
         progress_callback: ProgressCallback | None = None,
         current_version: str,
+        monitor: TransferMonitor | None = None,
     ) -> None:
+        self._monitor = monitor
         self._data_dir = data_dir
         self._folder = updates_dir(data_dir)
         self._config = config
@@ -400,7 +403,10 @@ class YtDlpUpdater:
                     timeout=self._config.component_download_timeout_sec,
                     max_redirects=self._config.max_redirects,
                     allow_private_ips=False,
+                    monitor=self._monitor,
                 )
+        except TransferCancelledError:
+            raise
         except (ComponentError, SecurityError, OSError) as exc:
             raise YtDlpUpdateError(tr("core.ytdlp.download_failed", error=exc)) from exc
         except Exception as exc:  # curl_cffi network errors
@@ -460,6 +466,8 @@ class YtDlpUpdater:
             if compute_file_sha256(archive).lower() != expected:
                 raise YtDlpUpdateError(tr("core.ytdlp.signature_failed"))
 
+            if self._monitor is not None:
+                self._monitor.check()
             self._emit(tr("core.ytdlp.unpacking"))
             staged = work / "copy"
             staged.mkdir()
@@ -469,6 +477,8 @@ class YtDlpUpdater:
             self._emit(tr("core.ytdlp.self_testing"))
             _run_self_test_process(staged, version)
 
+            if self._monitor is not None:
+                self._monitor.finalize()
             final = self._folder / version
             if final.exists():
                 shutil.rmtree(final)

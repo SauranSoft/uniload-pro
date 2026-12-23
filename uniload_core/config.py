@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final
 
 APP_NAME: Final[str] = "UniLoad Pro"
-APP_VERSION_NUMBER: Final[str] = "15.0.1"
+APP_VERSION_NUMBER: Final[str] = "15.1.0"
 APP_VERSION: Final[str] = f"UniLoad Pro v{APP_VERSION_NUMBER} Universal"
 APP_DATA_DIR_NAME: Final[str] = "UniLoadPro"
 APP_DEVELOPER: Final[str] = "Саурансофт"
