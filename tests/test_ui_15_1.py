@@ -360,6 +360,8 @@ def test_large_text_is_not_cut_off(
 ) -> None:
     monkeypatch.setattr(theme, "windows_text_scale", lambda: scale)
     apply_app_theme(qapp, THEME_LIGHT)
+    metrics = qapp.fontMetrics()
+    assert metrics.horizontalAdvance("Ш") > metrics.horizontalAdvance("і"), "No fonts found"
     main = UniLoadV13Window(manager, owns_manager=False)
     dialogs: list[QWidget] = [
         main,
