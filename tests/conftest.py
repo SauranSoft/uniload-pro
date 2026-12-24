@@ -13,6 +13,8 @@ import pytest
 from uniload_core import storage
 from uniload_core.models import MediaCategory
 
+# The windows of the tests must not flash on the screen, where somebody may be working
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if sys.platform == "win32":
     # Qt's offscreen platform does not look for the Windows fonts. Without them every letter
     # is a square one em wide, so measured widths say nothing about the real windows.

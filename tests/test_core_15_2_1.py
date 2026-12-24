@@ -35,6 +35,7 @@ from tests.file_site import (
     login_page,
     not_moved,
     open_manager,
+    refusal,
     running_site,
     saved_bytes,
     wait_until,
@@ -366,12 +367,15 @@ def folder(monkeypatch: pytest.MonkeyPatch) -> Folder:
 
 @pytest.mark.parametrize(
     ("number", "reason"),
-    [(errno.EACCES, "Access is denied"), (errno.ENOSPC, "На диске закончилось место")],
+    [
+        (errno.EACCES, "The media is write protected"),
+        (errno.ENOSPC, "На диске закончилось место"),
+    ],
 )
 def test_a_finished_file_is_kept_until_the_folder_takes_it(
     tmp_path: Path, site: Site, folder: Folder, number: int, reason: str
 ) -> None:
-    folder.answers = [OSError(number, "Access is denied")]
+    folder.answers = [refusal(number)]
     with open_manager(tmp_path) as manager:
         task = download(manager, site.url)
         assert task.status == TaskStatus.FAILED

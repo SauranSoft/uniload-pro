@@ -192,6 +192,14 @@ def busy_error() -> OSError:
     return error
 
 
+def refusal(number: int = errno.EACCES) -> OSError:
+    """What Windows answers if a folder takes no files, for example on a protected disk."""
+    error = OSError(number, "The media is write protected")
+    # Without this number the file could be open in another program, which is worth waiting for
+    error.winerror = 19  # type: ignore[attr-defined]
+    return error
+
+
 class Folder:
     """The folder of the user; a test decides what it answers when a file is moved there."""
 
@@ -218,7 +226,7 @@ def files_of(manager: DownloadManager) -> list[Path]:
 
 def not_moved(manager: DownloadManager, site: Site, folder: Folder) -> DownloadTask:
     """Download the whole file, which the folder then refuses."""
-    folder.answers = [PermissionError(errno.EACCES, "Access is denied")]
+    folder.answers = [refusal()]
     task = download(manager, site.url)
     assert task.status == TaskStatus.FAILED
     assert not files_of(manager)
