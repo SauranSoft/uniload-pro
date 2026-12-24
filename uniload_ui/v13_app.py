@@ -739,20 +739,18 @@ class UniLoadV13Window(QMainWindow):
         now_paused = self._active_worker.toggle_pause()
         self._update_command_buttons()
         if self._active_task_id:
-            status = TaskStatus.PAUSED if now_paused else TaskStatus.DOWNLOADING
             self.manager.set_paused(self._active_task_id, now_paused)
             msg = tr("main.paused_snapshot") if now_paused else tr("main.resuming_snapshot")
-            task = self.manager.get_task(self._active_task_id)
+            task = self.downloads_table.get_task(self._active_task_id)
             snapshot = ProgressSnapshot(
                 task_id=self._active_task_id,
-                status=status,
+                status=TaskStatus.PAUSED if now_paused else TaskStatus.DOWNLOADING,
                 message=msg,
                 percent=self.details_panel.progress_bar.value(),
                 downloaded_bytes=self._active_downloaded,
                 total_bytes=task.total_bytes if task is not None else None,
             )
-            self.downloads_table.apply_live_snapshot(snapshot, task)
-            self.details_panel.apply_live_snapshot(snapshot, task)
+            self._on_worker_progress(snapshot)
         self._show_status_message(tr("main.paused") if now_paused else tr("main.resumed"))
 
     def _confirm_discard(self, *, restart: bool) -> bool:
@@ -793,23 +791,39 @@ class UniLoadV13Window(QMainWindow):
     def _on_worker_progress(self, snapshot_obj: object) -> None:
         if not isinstance(snapshot_obj, ProgressSnapshot):
             return
-        if snapshot_obj.task_id != self._active_task_id:
+        snapshot = self._keep_paused(snapshot_obj)
+        if snapshot.task_id != self._active_task_id:
             self._active_downloaded = 0
-        self._active_downloaded = max(self._active_downloaded, snapshot_obj.downloaded_bytes or 0)
-        self._active_task_id = snapshot_obj.task_id
-        task = self.downloads_table.get_task(snapshot_obj.task_id)
+        self._active_downloaded = max(self._active_downloaded, snapshot.downloaded_bytes or 0)
+        self._active_task_id = snapshot.task_id
+        task = self.downloads_table.get_task(snapshot.task_id)
         if task is None:
-            task = self.manager.get_task(snapshot_obj.task_id)
+            task = self.manager.get_task(snapshot.task_id)
             if task is not None:
                 self.refresh_history(
                     select_task_id=None if self._is_reading() else task.task_id
                 )
                 task = self.downloads_table.get_task(task.task_id) or task
+        elif task.status is not snapshot.status or not task.filename:
+            # The name and the site of the file become known on the way
+            task = self.manager.get_task(snapshot.task_id) or task
 
-        self.downloads_table.apply_live_snapshot(snapshot_obj, task)
-        self.details_panel.apply_live_snapshot(snapshot_obj, task)
-        if snapshot_obj.notice:
-            self._show_status_message(snapshot_obj.notice)
+        self.downloads_table.apply_live_snapshot(snapshot, task)
+        self.details_panel.apply_live_snapshot(snapshot, task)
+        if snapshot.notice:
+            self._show_status_message(snapshot.notice)
+
+    def _keep_paused(self, snapshot: ProgressSnapshot) -> ProgressSnapshot:
+        """Leave a download paused in the window when news come that it sent before it stopped.
+
+        A link, for example, is checked to the end before the download obeys the pause.
+        """
+        paused = self._active_worker is not None and self._active_worker.is_paused
+        if not paused or snapshot.status not in {TaskStatus.INSPECTING, TaskStatus.DOWNLOADING}:
+            return snapshot
+        return dataclasses.replace(
+            snapshot, status=TaskStatus.PAUSED, message=tr("main.paused_snapshot")
+        )
 
     def _on_single_finished(self, task_obj: object) -> None:
         self._active_worker = None

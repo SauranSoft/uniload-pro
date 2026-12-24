@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QTableWidgetItem
 import uniload_ui.v13_app as app_module
 from tests.file_site import Site, open_manager, running_site
 from uniload_core import i18n
-from uniload_core.models import DownloadTask, ProgressSnapshot, TaskStatus
+from uniload_core.models import DownloadTask, MediaCategory, ProgressSnapshot, TaskStatus
 from uniload_ui.downloads_table import (
     COL_NAME,
     COL_PROGRESS,
@@ -177,6 +177,48 @@ def test_columns_are_as_wide_as_their_contents(table: DownloadsTable) -> None:
     for state in (paused, longer):
         table.apply_live_snapshot(state, table.get_task(running.task_id))
     check()
+
+
+def test_a_download_joins_its_folder_when_its_kind_is_known(table: DownloadsTable) -> None:
+    table.set_tasks(rows(3))
+    table.set_filter(TreeFilterKey.VIDEO)
+    unknown = replace(rows(1, first=50)[0], status=TaskStatus.INSPECTING)
+    snapshot = ProgressSnapshot(
+        task_id=unknown.task_id, status=TaskStatus.INSPECTING, message="", percent=0
+    )
+    table.apply_live_snapshot(snapshot, unknown)
+    assert table.rowCount() == 0
+    known = replace(unknown, category=MediaCategory.VIDEO, filename="film.mp4")
+    table.apply_live_snapshot(replace(snapshot, status=TaskStatus.DOWNLOADING), known)
+    assert table.rowCount() == 1
+    assert table.get_task(unknown.task_id) is known
+
+
+def test_the_history_does_not_bring_back_an_old_state(table: DownloadsTable) -> None:
+    saved = replace(rows(1)[0], status=TaskStatus.INSPECTING)
+    snapshot = ProgressSnapshot(
+        task_id=saved.task_id,
+        status=TaskStatus.PAUSED,
+        message="",
+        percent=40,
+        downloaded_bytes=400,
+        total_bytes=1000,
+    )
+    table.set_tasks([replace(saved)])
+    table.apply_live_snapshot(snapshot, table.get_task(saved.task_id))
+    table.set_tasks([replace(saved)])
+    task = table.get_task(saved.task_id)
+    assert task is not None
+    assert (task.status, task.downloaded_bytes, task.total_bytes) == (
+        TaskStatus.PAUSED,
+        400,
+        1000,
+    )
+    # A finished download has nothing to tell about the next one in the same row
+    table.set_tasks([replace(saved, status=TaskStatus.CANCELLED)])
+    table.set_tasks([replace(saved)])
+    task = table.get_task(saved.task_id)
+    assert task is not None and task.status == TaskStatus.INSPECTING
 
 
 def test_columns_fit_when_the_table_is_filled_before_it_is_shown(qapp: QApplication) -> None:

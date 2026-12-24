@@ -325,6 +325,17 @@ def test_after_a_crash_the_list_shows_how_much_is_downloaded(tmp_path: Path, sit
         assert content_of(download(manager, site.url, task_id=row.task_id)) == OLD
 
 
+def test_a_new_attempt_without_a_network_leaves_the_row_as_it_was(tmp_path: Path) -> None:
+    with open_manager(tmp_path) as manager:
+        with running_site() as site:
+            before = download(manager, site.url)
+        after = download(manager, site.url, task_id=before.task_id)
+        assert after.status == TaskStatus.FAILED
+        (row,) = manager.list_history()
+        assert (row.filename, row.total_bytes) == ("data.bin", SIZE)
+        assert (row.target_path, row.site_key) == (before.target_path, "127.0.0.1")
+
+
 def test_rows_stay_visible_if_the_file_cannot_be_read(tmp_path: Path, site: Site) -> None:
     with open_manager(tmp_path) as manager:
         task = download(manager, site.url)

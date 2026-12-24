@@ -94,6 +94,16 @@ def _compute_task_percent(task: DownloadTask) -> int:
     return 0
 
 
+def _take_over(task: DownloadTask, snapshot: ProgressSnapshot) -> None:
+    """Bring a record up to date with the last news about its download."""
+    task.status = snapshot.status
+    if snapshot.status in ACTIVE_STATUSES:
+        # The last snapshot of a failed download has no numbers; the history has them
+        task.downloaded_bytes = snapshot.downloaded_bytes
+    if snapshot.total_bytes:
+        task.total_bytes = snapshot.total_bytes
+
+
 def _live_text(snapshot: ProgressSnapshot) -> str:
     """Describe a running download in the speed column."""
     if snapshot.status is TaskStatus.DOWNLOADING:
@@ -238,8 +248,8 @@ class DownloadsTable(QTableWidget):
         super().__init__(0, len(_HEADER_KEYS), parent)
         self._all_tasks: list[DownloadTask] = []
         self._task_map: dict[str, DownloadTask] = {}
-        # The percentage and the speed of running downloads
-        self._live: dict[str, tuple[int, str]] = {}
+        # The last news about running downloads
+        self._live: dict[str, ProgressSnapshot] = {}
         # The tasks of the rows from top to bottom, and what the rows show
         self._row_ids: list[str] = []
         self._shown: dict[str, _Row] = {}
@@ -355,28 +365,33 @@ class DownloadsTable(QTableWidget):
         """Show the history as it is now; the user stays at the same row."""
         self._all_tasks = list(tasks)
         self._task_map = {t.task_id: t for t in self._all_tasks}
+        running = {t.task_id: t for t in self._all_tasks if t.status in ACTIVE_STATUSES}
+        self._live = {tid: live for tid, live in self._live.items() if tid in running}
+        for tid, live in self._live.items():
+            # The history does not follow every step of a running download
+            _take_over(running[tid], live)
         self._show_rows(select=select_task_id)
 
     def apply_live_snapshot(self, snapshot: ProgressSnapshot, task: DownloadTask | None) -> None:
-        """Show the progress of a running download in its row."""
+        """Show the progress of a running download in its row.
+
+        The task can be a newer record than the one in the list and takes its place.
+        """
         tid = snapshot.task_id
         if snapshot.status in ACTIVE_STATUSES:
-            percent = max(0, min(100, snapshot.percent))
-            self._live[tid] = (percent, _live_text(snapshot))
+            self._live[tid] = snapshot
         else:
             self._live.pop(tid, None)
         if task is None:
             return
 
-        task.status = snapshot.status
-        if snapshot.status in ACTIVE_STATUSES:
-            # The last snapshot of a failed download has no numbers; the history has them
-            task.downloaded_bytes = snapshot.downloaded_bytes
-        if snapshot.total_bytes:
-            task.total_bytes = snapshot.total_bytes
+        _take_over(task, snapshot)
         if tid not in self._task_map:
             self._all_tasks.insert(0, task)
-            self._task_map[tid] = task
+        elif self._task_map[tid] is not task:
+            self._all_tasks = [task if t.task_id == tid else t for t in self._all_tasks]
+        self._task_map[tid] = task
+        if task_matches_filter(task, self._active_filter) != (tid in self._shown):
             self._show_rows()
         elif tid in self._shown:
             self._write_row(self._row_ids.index(tid), task)
@@ -460,16 +475,16 @@ class DownloadsTable(QTableWidget):
     def _describe(self, task: DownloadTask) -> _Row:
         """Return what the row of a task has to show."""
         live = self._live.get(task.task_id) if task.status in ACTIVE_STATUSES else None
-        percent, speed = live or (_compute_task_percent(task), "—")
+        percent = _compute_task_percent(task) if live is None else live.percent
         size = task.total_bytes or task.downloaded_bytes
         return _Row(
             name=task.filename or task.url,
             hint=str(task.target_path or task.url),
             category=task.category,
             status=task.status,
-            percent=percent,
+            percent=max(0, min(100, percent)),
             size=format_bytes(size) if size > 0 else "—",
-            speed=speed,
+            speed="—" if live is None else _live_text(live),
             source=task.site_key or "—",
         )
 

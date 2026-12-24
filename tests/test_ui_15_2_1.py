@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QAction
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMenu
 
 import uniload_ui.downloads_table as table_module
@@ -33,7 +35,7 @@ from tests.file_site import (
 from uniload_core import database, i18n, storage
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
-from uniload_core.models import DownloadTask, TaskStatus
+from uniload_core.models import DownloadTask, ProgressSnapshot, TaskStatus
 from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.theme import THEME_DARK, apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
@@ -274,6 +276,61 @@ def test_the_window_tells_that_a_file_is_open_elsewhere(
     finish(window)
     notice = tr("core.turbo.file_busy", name="data.bin")
     assert spoken == [tr("main.moving"), notice, tr("main.done", name="data.bin")]
+
+
+# --- The list during a download ---------------------------------------------------------
+
+
+def first_row(window: UniLoadV13Window) -> list[str]:
+    table = window.downloads_table
+    cells = [table.item(0, column) for column in range(table.columnCount())]
+    return [cell.text() for cell in cells if cell is not None]
+
+
+def hold_answers(site: Site) -> threading.Event:
+    """Make the server wait with its answers until the event is set."""
+    may_answer = threading.Event()
+    site.on_request = lambda _number: None if may_answer.wait(10) else (500, {}, b"")
+    return may_answer
+
+
+def test_the_row_names_the_file_while_it_is_downloaded(
+    window: UniLoadV13Window, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[list[str]] = []
+    show = window.downloads_table.apply_live_snapshot
+
+    def look(snapshot: ProgressSnapshot, task: DownloadTask | None) -> None:
+        show(snapshot, task)
+        if snapshot.status == TaskStatus.DOWNLOADING:
+            rows.append(first_row(window))
+
+    monkeypatch.setattr(window.downloads_table, "apply_live_snapshot", look)
+    may_answer = hold_answers(site)
+    window.start_single_download(app_module.DownloadRequest(url=site.url))
+    wait(lambda: window._active_task_id is not None)
+    may_answer.set()
+    finish(window)
+    assert {(name, source) for name, *_, source in rows} == {("data.bin", "127.0.0.1")}
+
+
+def test_a_pause_during_the_check_of_the_link_is_shown(
+    window: UniLoadV13Window, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    may_answer = hold_answers(site)
+    window.start_single_download(app_module.DownloadRequest(url=site.url))
+    wait(lambda: window._active_task_id is not None)
+    window.toggle_pause_active()
+    may_answer.set()
+    wait(lambda: window.manager.list_history()[0].filename == "data.bin")
+    QTest.qWait(300)  # The engine tells now that it begins
+    assert first_row(window)[:2] == ["data.bin", "Пауза"]
+    assert "Продолжить" in table_menu(window, monkeypatch)
+    window.refresh_history()
+    assert first_row(window)[:2] == ["data.bin", "Пауза"]
+    window.toggle_pause_active()
+    assert first_row(window)[1] == "Загрузка"
+    assert content_of(finish(window)) == OLD
 
 
 # --- A new link -------------------------------------------------------------------------
