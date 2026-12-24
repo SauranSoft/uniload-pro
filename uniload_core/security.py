@@ -433,6 +433,11 @@ def _origin_of(url: str) -> tuple[str, str, int | None]:
     return scheme, (parsed.hostname or "").lower(), port
 
 
+def is_content_encoded(header_value: str | None) -> bool:
+    """True if a Content-Encoding header says the body is compressed."""
+    return (header_value or "").strip().lower() not in {"", "identity"}
+
+
 def strip_credentials_on_redirect(
     headers: Mapping[str, str],
     previous_url: str,

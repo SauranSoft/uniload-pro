@@ -35,7 +35,6 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.view": "&View",
     "menu.view.details": "Details panel\tCtrl+I",
     "menu.view.refresh": "Refresh list\tF5",
-    "menu.tools.lan": "Allow downloads from the local network",
     # Settings window
     "settings.title": "Settings",
     "settings.sections.accessible": "Settings sections",
@@ -113,6 +112,12 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "The interface language will change after a restart. Restart UniLoad Pro now?"
     ),
+    "settings.section.updates": "Updates",
+    "settings.updates.check_at_start": "Check for updates at &startup",
+    "settings.updates.hint": (
+        "At most once a day the program contacts the UniLoad Pro releases page on "
+        "GitHub. Nothing is downloaded or installed without your consent."
+    ),
     "settings.section.appearance": "Appearance",
     "settings.theme.label": "&Theme:",
     "settings.theme.accessible": "Interface theme",
@@ -132,12 +137,18 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "• Higher contrast in the dark theme: button text, statuses and percentages are "
-        "easier to read.\n• The program follows the Windows text size (Accessibility → "
-        "Text size).\n• Colour emoji are replaced with consistent icons that follow the "
-        "theme.\n• Cancel and Start over ask first when 50 MB or more has been "
-        "downloaded.\n• New Download and View menus: every command of the window is in the "
-        "menu bar, with its shortcut."
+        "• Enter in the link field only checks the link, so you can choose the quality "
+        "before the download starts.\n"
+        "• With large Windows text (up to 225 %) windows fit the screen and scroll.\n"
+        "• Program and component updates show progress and can be cancelled.\n"
+        "• Tab leaves the downloads table, and screen readers speak completion and error "
+        "messages.\n"
+        "• Files that the server compresses in transit download without an error.\n"
+        "• Cancel works at once, even if the server does not answer.\n"
+        "• The program tells you about a new version at startup.\n"
+        "• Enter opens a drop-down list and does not start the download.\n"
+        "• Downloads from home network addresses are always blocked; the switch is gone.\n"
+        "• The Download menu now has Open file, Download again and Remove from list."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -272,6 +283,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The update description is damaged or meant for another program."
     ),
     "core.app_update.not_configured": "The program update server is not connected yet.",
+    "core.app_update.no_connection": (
+        "The update server cannot be reached. Check your internet connection and try "
+        "again."
+    ),
     "core.app_update.download_failed": "Could not download the update: {error}",
     "core.app_update.checking": "Checking for a new version of UniLoad Pro...",
     "core.app_update.downloading": "Downloading UniLoad Pro {version}...",
@@ -301,13 +316,9 @@ MESSAGES: Final[dict[str, str]] = {
     "main.restart.accessible": "Restart the current download from the beginning",
     "main.clear": "Clear",
     "main.clear.accessible": "Clear finished and failed entries from the history",
-    "main.lan": "Local network",
-    "main.lan.accessible": "Allow downloads from the local network",
-    "main.lan.tooltip": (
-        "Allow links to home network addresses (NAS, router, 192.168.x.x, localhost).\nOff "
-        "by default: protects against websites that try to make the program\nconnect to "
-        "devices inside your network."
-    ),
+    "main.update.available": "A new version of UniLoad Pro is available: {version}.",
+    "main.update.now": "Update…",
+    "main.update.later": "Later",
     "main.status.ready": "Ready",
     "main.status.disk_free": "Free: {free}  |  ",
     "main.wait_or_cancel": "Wait for the current download to finish or cancel it.",
@@ -336,16 +347,14 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "main.batch.with_errors": "Batch finished with issues",
     "main.batch.done": "Batch download complete",
-    "main.worker_failed_title": "Download engine error",
-    "main.lan.enabled": "Downloads from the local network are allowed",
-    "main.lan.disabled": "Downloads from the local network are blocked",
+    "main.worker_failed_title": "Download failed",
     "main.folder_opened": "Folder opened: {path}",
     "main.file_missing_title": "File not found",
     "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
     "main.risky_title": "Run a program",
     "main.risky_text": (
         "“{name}” is an executable file, script or disk image downloaded from the internet "
-        "({source}).\n\nOpen it only if you trust the source. Open it?"
+        "({source}).\n\nOpen it only if you trust the source."
     ),
     "main.unknown_source": "unknown source",
     "main.file_opened": "File opened: {name}",
@@ -363,7 +372,11 @@ MESSAGES: Final[dict[str, str]] = {
         "folders."
     ),
     "main.cleared": "History entries cleared: {count}",
-    "main.close_busy_text": "A file is being downloaded. Stop it and exit?",
+    "main.close_busy_yes": "Stop and exit",
+    "main.close_busy_text": (
+        "A file is still being downloaded. If you exit, the downloaded part is kept for "
+        "7 days. To continue, select this entry in the list and choose Download again."
+    ),
     "main.closing": "Finishing the active download...",
     "main.crash_title": "Unexpected error",
     "main.crash_text": (
@@ -445,6 +458,11 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} thr.)",
     "table.paused": "Paused",
     "table.assembling": "Merging / SHA-256",
+    "table.empty.all": (
+        "Your downloads will appear here. Paste a link in the field above and press "
+        "Enter."
+    ),
+    "table.empty.filter": "There are no downloads in this section.",
     "table.menu.open": "Open file",
     "table.menu.reveal": "Show in File Explorer",
     "table.menu.retry": "Download again",
@@ -549,6 +567,8 @@ MESSAGES: Final[dict[str, str]] = {
     "components.reinstall": "Reinstall",
     "components.install": "Install",
     "components.progress_accessible": "Progress",
+    "task.cancelling": "Cancelling…",
+    "task.cancelled": "Cancelled. Nothing was installed; the previous version is still in place.",
     "components.working": "Please wait…",
     "components.busy_text": (
         "Components can be updated once the current download finishes or after you cancel "

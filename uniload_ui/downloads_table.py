@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import Final
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
+    QLabel,
     QMenu,
     QStyle,
     QStyledItemDelegate,
@@ -50,11 +51,14 @@ _HEADER_KEYS: Final[tuple[str, ...]] = (
     "table.col.source",
 )
 
+# The name column takes the spare width but never gets narrower than this (at 100 % text)
+_MIN_NAME_WIDTH: Final[int] = 200
+
 _ROLE_TASK_ID: Final[int] = int(Qt.ItemDataRole.UserRole)
 _ROLE_PERCENT: Final[int] = int(Qt.ItemDataRole.UserRole) + 1
 _ROLE_STATUS: Final[int] = int(Qt.ItemDataRole.UserRole) + 2
 
-_ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
+ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
     {
         TaskStatus.PENDING,
         TaskStatus.INSPECTING,
@@ -149,6 +153,8 @@ class DownloadsTable(QTableWidget):
         self._row_by_task_id: dict[str, int] = {}
         self._active_filter: TreeFilterKey = TreeFilterKey.ALL
         self._mono_font = create_mono_font(9)
+        # Set by the window: a second download cannot start while one is running
+        self.busy = False
 
         self.setHorizontalHeaderLabels([tr(key) for key in _HEADER_KEYS])
         theme_notifier().changed.connect(self._on_theme_changed)
@@ -158,6 +164,8 @@ class DownloadsTable(QTableWidget):
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setShowGrid(False)
         self.setWordWrap(False)
+        # Tab leaves the table; by default it walks the cells and never gets out
+        self.setTabKeyNavigation(False)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.setAccessibleName(tr("table.accessible"))
         self.setAccessibleDescription(tr("table.description"))
@@ -171,19 +179,60 @@ class DownloadsTable(QTableWidget):
         header = self.horizontalHeader()
         if header is not None:
             header.setStretchLastSection(False)
-            header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Fixed)
             header.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
             header.setSectionResizeMode(COL_PROGRESS, QHeaderView.ResizeMode.Fixed)
             header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeMode.ResizeToContents)
             header.setSectionResizeMode(COL_SPEED, QHeaderView.ResizeMode.ResizeToContents)
             header.setSectionResizeMode(COL_SOURCE, QHeaderView.ResizeMode.ResizeToContents)
             self.setColumnWidth(COL_PROGRESS, scaled(130))
+            header.sectionResized.connect(self._on_section_resized)
 
         self.setItemDelegateForColumn(COL_PROGRESS, ProgressBarDelegate(self))
+
+        self.lbl_empty = QLabel(self.viewport())
+        self.lbl_empty.setObjectName("MutedText")
+        self.lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_empty.setWordWrap(True)
+        self.lbl_empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._update_empty_hint()
 
         self.itemSelectionChanged.connect(self._on_selection_changed)
         self.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.customContextMenuRequested.connect(self._on_context_menu)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_name_column()
+        self._place_empty_hint()
+
+    def _on_section_resized(self, column: int, _old: int, _new: int) -> None:
+        if column != COL_NAME:
+            self._fit_name_column()
+
+    def _fit_name_column(self) -> None:
+        """Give the name column the spare width; when there is none, the table scrolls."""
+        others = sum(self.columnWidth(c) for c in range(self.columnCount()) if c != COL_NAME)
+        spare = self.viewport().width() - others
+        self.setColumnWidth(COL_NAME, max(scaled(_MIN_NAME_WIDTH), spare))
+
+    def _place_empty_hint(self) -> None:
+        margin = scaled(24)
+        self.lbl_empty.setGeometry(self.viewport().rect().adjusted(margin, 0, -margin, 0))
+
+    def _update_empty_hint(self) -> None:
+        """Say what to do next when the list has no rows."""
+        empty = self.rowCount() == 0
+        hint = tr(
+            "table.empty.filter"
+            if self._all_tasks or self._active_filter != TreeFilterKey.ALL
+            else "table.empty.all"
+        )
+        self.lbl_empty.setText(hint)
+        self.lbl_empty.setVisible(empty)
+        self._place_empty_hint()
+        # Screen readers read the description when focus enters the empty table
+        self.setAccessibleDescription(hint if empty else tr("table.description"))
 
     @property
     def selected_task_id(self) -> str | None:
@@ -272,6 +321,7 @@ class DownloadsTable(QTableWidget):
                 self.selectRow(0)
         finally:
             self.setUpdatesEnabled(True)
+        self._update_empty_hint()
 
         selected = self.selected_task_id
         self.task_selected.emit(selected or "")
@@ -323,7 +373,7 @@ class DownloadsTable(QTableWidget):
         size_item.setTextAlignment(align_right)
 
         speed_text = self._live_metrics.get(task.task_id, "—")
-        if task.status not in _ACTIVE_STATUSES:
+        if task.status not in ACTIVE_STATUSES:
             speed_text = "—"
         speed_item = QTableWidgetItem(speed_text)
         speed_item.setFont(self._mono_font)
@@ -390,7 +440,7 @@ class DownloadsTable(QTableWidget):
 
         task_id: str = tid
         has_file = task.target_path is not None and task.target_path.is_file()
-        is_active = task.status in _ACTIVE_STATUSES
+        is_active = task.status in ACTIVE_STATUSES
 
         menu = QMenu(self)
 
@@ -417,7 +467,7 @@ class DownloadsTable(QTableWidget):
 
         act_retry = menu.addAction(icon("restart"), tr("table.menu.retry"))
         if act_retry is not None:
-            act_retry.setEnabled(not is_active)
+            act_retry.setEnabled(not is_active and not self.busy)
             act_retry.triggered.connect(lambda: self.retry_requested.emit(task_id))
 
         menu.addSeparator()
@@ -433,7 +483,7 @@ class DownloadsTable(QTableWidget):
 
         menu.addSeparator()
 
-        act_delete = menu.addAction(icon("trash"), tr("table.menu.delete"))
+        act_delete = menu.addAction(icon("trash"), tr("table.menu.delete") + "…")
         if act_delete is not None:
             act_delete.setEnabled(not is_active)
             act_delete.triggered.connect(lambda: self.delete_requested.emit(task_id))

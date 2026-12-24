@@ -93,10 +93,26 @@ def test_changed_signature_is_rejected() -> None:
         verify_detached(_sums(), bytes(broken), load_public_keys(YTDLP_SIGNING_KEY))
 
 
-@pytest.mark.parametrize("garbage", [b"", b"\x00\x01\x02", b"\xff" * 40])
+@pytest.mark.parametrize(
+    "garbage",
+    [
+        b"",
+        b"\x00\x01\x02",
+        b"\xff" * 40,
+        b"\xc2\xff\x00",  # Four-byte length cut short
+        b"-----BEGIN PGP SIGNATURE-----\n\n\xd0\xb6\n",
+    ],
+)
 def test_garbage_signature_is_rejected(garbage: bytes) -> None:
     with pytest.raises(OpenPGPError):
         verify_detached(_sums(), garbage, load_public_keys(YTDLP_SIGNING_KEY))
+
+
+def test_cut_signature_is_always_rejected_cleanly() -> None:
+    keys = load_public_keys(YTDLP_SIGNING_KEY)
+    for size in range(len(_sig())):
+        with pytest.raises(OpenPGPError):
+            verify_detached(_sums(), _sig()[:size], keys)
 
 
 def test_archive_hash_comes_from_signed_sums() -> None:
@@ -239,6 +255,17 @@ def test_broken_update_falls_back_to_bundled(tmp_path: Path) -> None:
     assert version != "2099.01.01"  # The bundled yt-dlp
     assert not (folder / "active.json").exists()
     assert (folder / "active.failed.json").exists()
+
+
+def test_update_older_than_the_bundled_copy_is_not_used(tmp_path: Path) -> None:
+    """After a program update the bundled yt-dlp can be newer than the one downloaded before."""
+    folder = ytdlp_update.updates_dir(tmp_path)
+    _fake_copy(folder / "2020.01.01", "2020.01.01")
+    (folder / "active.json").write_text('{"version": "2020.01.01"}', encoding="utf-8")
+    loaded, failed, version = _run_activation(tmp_path).split()
+    assert (loaded, failed) == ("None", "None")
+    assert version != "2020.01.01"
+    assert not (folder / "active.json").exists()
 
 
 def test_mismatched_version_is_not_loaded(tmp_path: Path) -> None:

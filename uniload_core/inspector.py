@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
 import logging
@@ -22,6 +21,7 @@ from uniload_core.config import (
     STRICT_SINGLE_THREAD_DOMAINS,
     CoreConfig,
 )
+from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import apply_context_cookies, build_ytdlp_http_headers
 from uniload_core.i18n import tr
 from uniload_core.models import (
@@ -36,6 +36,7 @@ from uniload_core.security import (
     SecurityError,
     extract_filename_from_disposition,
     host_matches_any,
+    is_content_encoded,
     prepare_request_target,
     sanitize_filename,
     sanitize_folder_name,
@@ -186,8 +187,10 @@ def _build_request_headers(
     if context.referer:
         headers["Referer"] = context.referer
     for key, value in context.headers.items():
-        if key.lower() != "range":
+        if key.lower() not in {"range", "accept-encoding"}:
             headers[key] = value
+    # Same as in the engine: ask for the file as stored, or its size is unknown
+    headers["Accept-Encoding"] = "identity"
     if include_range_probe:
         headers["Range"] = "bytes=0-0"
     return headers
@@ -297,7 +300,7 @@ class LinkInspector:
         instead of the video it embeds.
         """
         ctx = context or RequestContext(impersonate=self._config.impersonate_profile)
-        validated_url = await asyncio.to_thread(
+        validated_url = await run_detached(
             validate_url,
             raw_url,
             allow_private_ips=self._config.allow_private_ips,
@@ -389,6 +392,12 @@ class LinkInspector:
             total_bytes = parse_positive_int(lowered.get("content-length"))
             supports_ranges = False
 
+        if is_content_encoded(lowered.get("content-encoding")):
+            # Compressed anyway: size, ranges and checksums describe the packed bytes
+            total_bytes = None
+            supports_ranges = False
+            checksum_algo = checksum_value = None
+
         filename = _derive_filename(final_url, content_disposition, content_type)
         category = classify_media_category(filename, content_type=content_type)
         site_key = _derive_site_key(final_url)
@@ -439,7 +448,7 @@ class LinkInspector:
         current_url = start_url
         hop_headers = dict(headers)
         for _ in range(self._config.max_redirects + 1):
-            current_url, pins = await asyncio.to_thread(
+            current_url, pins = await run_detached(
                 prepare_request_target,
                 current_url,
                 allow_private_ips=self._config.allow_private_ips,
@@ -462,7 +471,7 @@ class LinkInspector:
                     location = resp.headers.get("location")
                     if not location:
                         return status_code, resp_headers, current_url
-                    next_url = await asyncio.to_thread(
+                    next_url = await run_detached(
                         validate_redirect,
                         current_url,
                         location,
@@ -504,7 +513,7 @@ class LinkInspector:
                 site_key=site_key,
             )
 
-        info = await asyncio.to_thread(
+        info = await run_detached(
             self._extract_ytdlp_info_sync,
             validated_url,
             context,
@@ -560,7 +569,7 @@ class LinkInspector:
     ) -> ProbeResult | None:
         """Attempt yt-dlp extraction on an unknown HTML page; ignore generic web pages."""
         try:
-            info = await asyncio.to_thread(self._extract_ytdlp_info_sync, url, context)
+            info = await run_detached(self._extract_ytdlp_info_sync, url, context)
         except (InspectionError, SecurityError):
             return None
 

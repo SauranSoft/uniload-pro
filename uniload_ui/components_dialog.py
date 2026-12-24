@@ -25,11 +25,13 @@ from uniload_core.config import DENO_PINNED_VERSION, FFMPEG_PINNED_VERSION
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.storage import get_local_data_dir
+from uniload_core.transfer import TransferMonitor
 from uniload_core.ytdlp_update import UpdateResult, YtDlpUpdater
 from uniload_ui import messages
 from uniload_ui.help_window import TOPIC_COMPONENTS, install_help_key
-from uniload_ui.theme import apply_windows_frame
-from uniload_ui.workers import ComponentTaskWorker
+from uniload_ui.theme import apply_windows_frame, scaled
+from uniload_ui.widgets import FlowLayout, TaskProgressRow, announce, fit_dialog, scroll_page
+from uniload_ui.workers import ComponentAction, ComponentTaskWorker
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +63,9 @@ class ComponentsDialog(QDialog):
         self.restart_requested = False
         self.setWindowTitle(tr("components.title"))
         self.setModal(True)
-        self.setMinimumSize(680, 560)
         self._build_ui()
         self.refresh()
+        fit_dialog(self, 680, 600)
         messages.force_plain_text_labels(self)
         install_help_key(self, TOPIC_COMPONENTS)
         apply_windows_frame(self)
@@ -71,8 +73,12 @@ class ComponentsDialog(QDialog):
     # --- Layout ---------------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 20)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 20)
+        outer.setSpacing(12)
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
         title = QLabel(tr("components.title"))
@@ -111,16 +117,20 @@ class ComponentsDialog(QDialog):
         self.lbl_progress = QLabel("")
         self.lbl_progress.setObjectName("MutedText")
         self.lbl_progress.setWordWrap(True)
-        self.lbl_progress.setAccessibleName(tr("components.progress_accessible"))
-        root.addWidget(self.lbl_progress)
         root.addStretch(1)
+        outer.addWidget(scroll_page(page), 1)
+        # Outside the scrolled part, so progress and Cancel are always in view
+        outer.addWidget(self.lbl_progress)
+        self.progress_row = TaskProgressRow()
+        self.progress_row.cancel_requested.connect(self._cancel_task)
+        outer.addWidget(self.progress_row)
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
         self.btn_close = QPushButton(tr("about.close"))
         self.btn_close.clicked.connect(self.reject)
         bottom.addWidget(self.btn_close)
-        root.addLayout(bottom)
+        outer.addLayout(bottom)
 
     def _add_row(
         self, blocks: QVBoxLayout, name: str, buttons: tuple[QPushButton, ...]
@@ -135,12 +145,10 @@ class ComponentsDialog(QDialog):
         status.setWordWrap(True)
         box.addWidget(heading)
         box.addWidget(status)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        actions = FlowLayout(spacing=8)  # Wraps when large text does not fit
         for button in buttons:
             button.setAccessibleDescription(name)
             actions.addWidget(button)
-        actions.addStretch(1)
         box.addSpacing(4)
         box.addLayout(actions)
         blocks.addLayout(box)
@@ -185,7 +193,7 @@ class ComponentsDialog(QDialog):
         if path is not None:
             # A long path is shortened in the middle; the full one is in the tooltip
             shown = self.fontMetrics().elidedText(
-                str(path), Qt.TextElideMode.ElideMiddle, _PATH_WIDTH
+                str(path), Qt.TextElideMode.ElideMiddle, scaled(_PATH_WIDTH)
             )
             return tr("components.found", path=shown)
         return tr(f"components.missing.{key}")
@@ -203,13 +211,14 @@ class ComponentsDialog(QDialog):
             self.btn_close,
         ):
             button.setEnabled(not busy)
+        self.progress_row.set_active(busy)
         if not busy:
             self.refresh()
             self.btn_close.setFocus()
 
     def _run(
         self,
-        action: Callable[[Callable[[str], None]], object],
+        action: ComponentAction,
         on_done: Callable[[object], None],
     ) -> None:
         if self.is_busy:
@@ -218,6 +227,9 @@ class ComponentsDialog(QDialog):
         worker.progress.connect(self.lbl_progress.setText)
         worker.finished_ok.connect(lambda result: self._finish(result, on_done))
         worker.failed.connect(self._fail)
+        worker.cancelled.connect(self._cancelled)
+        worker.percent.connect(self.progress_row.set_percent)
+        worker.finalizing.connect(self.progress_row.lock_cancel)
         self._worker = worker
         self._set_busy(True)
         self.lbl_progress.setText(tr("components.working"))
@@ -227,6 +239,16 @@ class ComponentsDialog(QDialog):
         self._worker = None
         self._set_busy(False)
         on_done(result)
+
+    def _cancel_task(self) -> None:
+        if self._worker is not None and self._worker.cancel():
+            self.lbl_progress.setText(tr("task.cancelling"))
+
+    def _cancelled(self) -> None:
+        self._worker = None
+        self._set_busy(False)
+        self.lbl_progress.setText(tr("task.cancelled"))
+        announce(self, tr("task.cancelled"))
 
     def _fail(self, error: str) -> None:
         self._worker = None
@@ -240,12 +262,13 @@ class ComponentsDialog(QDialog):
         current = bundled_ytdlp_version()
         config = self._manager.config
 
-        def action(progress: Callable[[str], None]) -> object:
+        def action(progress: Callable[[str], None], monitor: TransferMonitor) -> object:
             return YtDlpUpdater(
                 data_dir=get_local_data_dir(),
                 config=config,
                 progress_callback=progress,
                 current_version=current,
+                monitor=monitor,
             ).update()
 
         self._run(action, self._ytdlp_updated)
@@ -274,13 +297,13 @@ class ComponentsDialog(QDialog):
         manager = self._manager
         if name == _FFMPEG:
 
-            def action(progress: Callable[[str], None]) -> object:
-                manager.reinstall_ffmpeg(progress)
+            def action(progress: Callable[[str], None], monitor: TransferMonitor) -> object:
+                manager.reinstall_ffmpeg(progress, monitor)
                 return FFMPEG_PINNED_VERSION
         else:
 
-            def action(progress: Callable[[str], None]) -> object:
-                manager.reinstall_deno(progress)
+            def action(progress: Callable[[str], None], monitor: TransferMonitor) -> object:
+                manager.reinstall_deno(progress, monitor)
                 return DENO_PINNED_VERSION
 
         def done(version: object) -> None:

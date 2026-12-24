@@ -65,7 +65,10 @@ def dearmor(data: bytes) -> bytes:
     text = data.lstrip()
     if not text.startswith(b"-----BEGIN PGP"):
         return data
-    lines = text.decode("ascii", errors="strict").splitlines()
+    try:
+        lines = text.decode("ascii").splitlines()
+    except UnicodeDecodeError as exc:
+        raise OpenPGPError("Broken ASCII armor.") from exc
     body: list[str] = []
     in_body = False
     for line in lines[1:]:
@@ -106,7 +109,7 @@ def _packets(data: bytes) -> list[tuple[int, bytes]]:
                 length = ((first - 192) << 8) + _byte(data, pos + 1) + 192
                 pos += 2
             elif first == 255:
-                length = struct.unpack(">I", data[pos + 1 : pos + 5])[0]
+                length = _uint32(data, pos + 1)
                 pos += 5
             else:
                 raise OpenPGPError("Partial-length packets are not supported.")
@@ -131,6 +134,12 @@ def _byte(data: bytes, pos: int) -> int:
     if pos >= len(data):
         raise OpenPGPError("Truncated data.")
     return data[pos]
+
+
+def _uint32(data: bytes, pos: int) -> int:
+    if pos + 4 > len(data):
+        raise OpenPGPError("Truncated data.")
+    return int.from_bytes(data[pos : pos + 4], "big")
 
 
 def _read_mpi(data: bytes, pos: int) -> tuple[int, int]:
@@ -184,7 +193,7 @@ def _subpackets(data: bytes) -> list[tuple[int, bytes]]:
             length = ((first - 192) << 8) + _byte(data, pos + 1) + 192
             pos += 2
         else:
-            length = struct.unpack(">I", data[pos + 1 : pos + 5])[0]
+            length = _uint32(data, pos + 1)
             pos += 5
         if length < 1 or pos + length > len(data):
             raise OpenPGPError("Broken signature subpacket.")

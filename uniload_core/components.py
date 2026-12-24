@@ -46,6 +46,7 @@ from uniload_core.security import (
     which_without_cwd,
 )
 from uniload_core.storage import AppPaths, ensure_disk_space
+from uniload_core.transfer import TransferMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -155,11 +156,14 @@ def _stream_download_verified(
     timeout: float,
     max_redirects: int,
     allow_private_ips: bool,
+    monitor: TransferMonitor | None = None,
 ) -> int:
     """Download a binary artifact with strict redirect validation and size ceiling."""
     current_url = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=True)
 
     for _ in range(max_redirects + 1):
+        if monitor is not None:
+            monitor.check()
         _pin_session(session, current_url, allow_private_ips)
         with session.stream(
             "GET",
@@ -182,6 +186,8 @@ def _stream_download_verified(
             if resp.status_code != 200:
                 raise ComponentError(tr("core.component.http_status", status=resp.status_code))
 
+            length = str(resp.headers.get("content-length") or "")
+            total = int(length) if length.isascii() and length.isdigit() else None
             written = 0
             with dest_file.open("wb") as out_fh:
                 for chunk in resp.iter_content():
@@ -191,6 +197,8 @@ def _stream_download_verified(
                     if written > max_bytes:
                         raise ComponentError(tr("core.component.archive_too_large"))
                     out_fh.write(chunk)
+                    if monitor is not None:
+                        monitor.report(written, total)
             return written
 
     raise ComponentError(tr("core.component.too_many_redirects"))
@@ -235,8 +243,10 @@ class ComponentManager:
         paths: AppPaths,
         config: CoreConfig = DEFAULT_CONFIG,
         progress_callback: ProgressCallback | None = None,
+        monitor: TransferMonitor | None = None,
     ) -> None:
         self._paths = paths
+        self._monitor = monitor
         self._config = config
         self._progress_callback = progress_callback
         self._arch = detect_windows_arch()
@@ -290,11 +300,15 @@ class ComponentManager:
             deno_version=versions.get("deno") if _managed(deno_path) else None,
         )
 
-    def ensure_ffmpeg(self) -> tuple[Path, Path]:
+    def ensure_ffmpeg(self, monitor: TransferMonitor | None = None) -> tuple[Path, Path]:
         """Ensure verified ffmpeg.exe and ffprobe.exe exist, downloading them if missing."""
         existing = find_ffmpeg_pair(self._paths.bin_dir)
         if existing is not None:
             return existing
+        if monitor is not None:
+            return ComponentManager(
+                self._paths, self._config, self._progress_callback, monitor
+            ).install_ffmpeg()
         return self.install_ffmpeg()
 
     def install_ffmpeg(self) -> tuple[Path, Path]:
@@ -363,12 +377,15 @@ class ComponentManager:
                         timeout=self._config.component_download_timeout_sec,
                         max_redirects=self._config.max_redirects,
                         allow_private_ips=self._config.allow_private_ips,
+                        monitor=self._monitor,
                     )
 
                     self._emit(tr("core.component.verifying", name=name))
                     if not verify_file_checksum(zip_path, pin.sha256, "sha256"):
                         raise ComponentError(tr("core.component.checksum_mismatch", name=name))
 
+                    if self._monitor is not None:
+                        self._monitor.finalize()
                     self._emit(tr("core.component.unpacking", name=name))
                     return extract(zip_path)
                 except (ComponentError, SecurityError, zipfile.BadZipFile, OSError) as exc:

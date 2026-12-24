@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import logging
 from collections.abc import Callable
@@ -31,6 +30,11 @@ from uniload_core.engines import (
     ProgressCallback,
     TurboEngine,
 )
+from uniload_core.engines.cancellation import (
+    CANCEL_GRACE_SEC,
+    run_detached,
+    until_cancelled,
+)
 from uniload_core.i18n import tr
 from uniload_core.inspector import InspectionError, LinkInspector
 from uniload_core.models import (
@@ -53,6 +57,7 @@ from uniload_core.storage import (
     initialize_app_paths,
     setup_logging,
 )
+from uniload_core.transfer import TransferMonitor
 from uniload_core.ytdlp_guard import configure_js_runtime
 
 logger = logging.getLogger(__name__)
@@ -103,7 +108,7 @@ class DownloadManager:
         self._base_config = config
         self._settings: AppSettings = load_settings(
             self._db,
-            AppSettings(threads=config.threads, allow_private_ips=config.allow_private_ips),
+            AppSettings(threads=config.threads),
         )
         self._apply_runtime(self._settings)
 
@@ -135,11 +140,7 @@ class DownloadManager:
             files_dir=settings.files_dir,
         )
         self._build_services(
-            dataclasses.replace(
-                self._base_config,
-                threads=settings.threads,
-                allow_private_ips=settings.allow_private_ips,
-            )
+            dataclasses.replace(self._base_config, threads=settings.threads)
         )
 
     @property
@@ -163,7 +164,7 @@ class DownloadManager:
             self._settings = settings
             self._apply_runtime(settings)
             logger.info(
-                "Settings applied: threads=%d, custom folders=%s, LAN=%s.",
+                "Settings applied: threads=%d, custom folders=%s.",
                 settings.threads,
                 [
                     name
@@ -174,20 +175,7 @@ class DownloadManager:
                     )
                     if folder is not None
                 ],
-                settings.allow_private_ips,
             )
-
-    @property
-    def allow_private_ips(self) -> bool:
-        """Return True when downloads from LAN/private addresses are permitted."""
-        return self._config.allow_private_ips
-
-    def set_allow_private_ips(self, enabled: bool) -> None:
-        """Persistently allow or forbid LAN/private-address downloads.
-
-        Call only while no download or inspection is running: engines are rebuilt.
-        """
-        self.apply_settings(dataclasses.replace(self._settings, allow_private_ips=enabled))
 
     @property
     def paths(self) -> AppPaths:
@@ -219,16 +207,24 @@ class DownloadManager:
         """Return current availability of FFmpeg, FFprobe, and Deno."""
         return self._components.inspect_status()
 
-    def reinstall_ffmpeg(self, progress: Callable[[str], None] | None = None) -> None:
+    def reinstall_ffmpeg(
+        self,
+        progress: Callable[[str], None] | None = None,
+        monitor: TransferMonitor | None = None,
+    ) -> None:
         """Download, verify and install the pinned FFmpeg build into the bin folder."""
         ComponentManager(
-            self._paths, config=self._config, progress_callback=progress
+            self._paths, config=self._config, progress_callback=progress, monitor=monitor
         ).install_ffmpeg()
 
-    def reinstall_deno(self, progress: Callable[[str], None] | None = None) -> None:
+    def reinstall_deno(
+        self,
+        progress: Callable[[str], None] | None = None,
+        monitor: TransferMonitor | None = None,
+    ) -> None:
         """Download, verify and install the pinned Deno build, then use it from now on."""
         installed = ComponentManager(
-            self._paths, config=self._config, progress_callback=progress
+            self._paths, config=self._config, progress_callback=progress, monitor=monitor
         ).install_deno()
         configure_js_runtime(installed)
 
@@ -303,11 +299,14 @@ class DownloadManager:
                         item_count=item_count,
                     )
                 )
-                probe = await self._inspector.inspect(
-                    raw_url,
-                    context=ctx,
-                    requested_mode=requested_mode,
-                    fetch_media_formats=False,
+                probe = await until_cancelled(
+                    self._inspector.inspect(
+                        raw_url,
+                        context=ctx,
+                        requested_mode=requested_mode,
+                        fetch_media_formats=False,
+                    ),
+                    active_controller,
                 )
 
             task.final_url = probe.final_url
@@ -321,15 +320,30 @@ class DownloadManager:
             self._db.upsert_task(task)
 
             if probe.engine == EngineKind.MEDIA:
-                task = await asyncio.to_thread(
-                    self._media.download_sync,
-                    task,
-                    probe,
-                    active_controller,
-                    progress_callback=progress_callback,
-                    item_index=item_index,
-                    item_count=item_count,
-                )
+                abandoned = False
+
+                def _media_progress(snapshot: ProgressSnapshot) -> None:
+                    if not abandoned:
+                        _emit(snapshot)
+
+                try:
+                    # yt-dlp cannot be interrupted while it waits for a server, so it gets a
+                    # copy of the task and is left to end by itself after Cancel
+                    task = await until_cancelled(
+                        run_detached(
+                            self._media.download_sync,
+                            dataclasses.replace(task),
+                            probe,
+                            active_controller,
+                            progress_callback=_media_progress,
+                            item_index=item_index,
+                            item_count=item_count,
+                        ),
+                        active_controller,
+                        grace_sec=CANCEL_GRACE_SEC,
+                    )
+                finally:
+                    abandoned = True
             else:
                 task = await self._turbo.download(
                     task,
@@ -349,6 +363,11 @@ class DownloadManager:
             self._db.upsert_task(task)
             return task
         except (InspectionError, SecurityError, EngineError, ComponentError, OSError) as exc:
+            if active_controller.is_cancelled:
+                task.status = TaskStatus.CANCELLED
+                task.error_message = tr("core.operation_cancelled")
+                self._db.upsert_task(task)
+                return task
             return self._fail_task(task, raw_url, str(exc), _emit, item_index, item_count)
         except Exception as exc:
             # Never leave a history row stuck in an active state on an unexpected error

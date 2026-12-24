@@ -56,6 +56,7 @@ SETTINGS_TOPICS: Final[tuple[str, ...]] = (
     "settings-appearance",
     "settings-downloads",
     "settings-folders",
+    "settings-updates",
 )
 
 _LINE_HEIGHT_PERCENT: Final[float] = 125.0

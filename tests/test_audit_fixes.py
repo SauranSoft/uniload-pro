@@ -270,16 +270,6 @@ def test_manager_startup_reconciles_and_keeps_resumable_staging(tmp_path: Path) 
         assert not orphan.exists()
 
 
-def test_lan_setting_persists_across_restarts(tmp_path: Path) -> None:
-    data_dir = tmp_path / "appdata"
-    with DownloadManager(base_data_dir=data_dir) as manager:
-        assert manager.allow_private_ips is False
-        manager.set_allow_private_ips(True)
-        assert manager.allow_private_ips is True
-    with DownloadManager(base_data_dir=data_dir) as manager:
-        assert manager.allow_private_ips is True
-
-
 async def test_retry_with_task_id_reuses_history_row(
     server: tuple[str, int],
     tmp_path: Path,

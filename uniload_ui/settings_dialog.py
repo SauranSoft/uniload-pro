@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QComboBox,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -52,6 +52,7 @@ from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui import messages
 from uniload_ui.help_window import SETTINGS_TOPICS, install_help_key
 from uniload_ui.theme import apply_windows_frame, scaled
+from uniload_ui.widgets import ChoiceBox, FlowLayout, fit_dialog, scroll_page
 
 _FOLDER_TEXT_KEYS: dict[MediaCategory, str] = {
     MediaCategory.VIDEO: "video",
@@ -92,8 +93,10 @@ class _FolderRow:
         label.setBuddy(self.path_edit)
 
         self.btn_browse = QPushButton(tr("settings.folder.browse"))
+        # Three equal buttons on the page: the name keeps the visible text and adds the folder
         self.btn_browse.setAccessibleName(
-            tr("settings.folder.browse_accessible", name=self._name)
+            f"{self.btn_browse.text()} "
+            + tr("settings.folder.browse_accessible", name=self._name)
         )
         self.btn_browse.clicked.connect(self._browse)
 
@@ -105,6 +108,7 @@ class _FolderRow:
 
         self.hint = QLabel()
         self.hint.setObjectName("MutedText")
+        self.hint.setWordWrap(True)
 
         # Label on its own line so the path field gets the full width
         base = row * 3
@@ -172,8 +176,8 @@ class SettingsDialog(QDialog):
 
         self.setWindowTitle(tr("settings.title"))
         self.setModal(True)
-        self.setMinimumSize(760, 480)
         self._build_ui()
+        fit_dialog(self, 760, 500)
         install_help_key(self, lambda: SETTINGS_TOPICS[max(0, self.section_list.currentRow())])
         apply_windows_frame(self)
 
@@ -204,6 +208,7 @@ class SettingsDialog(QDialog):
         self._add_page(tr("settings.section.appearance"), self._build_appearance_page())
         self._add_page(tr("settings.section.downloads"), self._build_downloads_page())
         self._add_page(tr("settings.section.folders"), self._build_folders_page())
+        self._add_page(tr("settings.section.updates"), self._build_updates_page())
         self.section_list.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.section_list.setCurrentRow(0)
 
@@ -229,12 +234,13 @@ class SettingsDialog(QDialog):
             self.setTabOrder(folder_row.path_edit, folder_row.btn_browse)
             self.setTabOrder(folder_row.btn_browse, folder_row.btn_reset)
             last = folder_row.btn_reset
-        self.setTabOrder(last, self.btn_ok)
+        self.setTabOrder(last, self.check_updates)
+        self.setTabOrder(self.check_updates, self.btn_ok)
         self.setTabOrder(self.btn_ok, self.btn_cancel)
 
     def _add_page(self, title: str, page: QWidget) -> None:
         self.section_list.addItem(title)
-        self.pages.addWidget(page)
+        self.pages.addWidget(scroll_page(page))
 
     @staticmethod
     def _page_frame() -> tuple[QFrame, QVBoxLayout]:
@@ -254,7 +260,7 @@ class SettingsDialog(QDialog):
 
         row = QHBoxLayout()
         label = QLabel(tr("settings.language.label"))
-        self.combo_language = QComboBox()
+        self.combo_language = ChoiceBox()
         self.combo_language.setAccessibleName(tr("settings.language.accessible"))
         label.setBuddy(self.combo_language)
         current = self._original.language or active_language()
@@ -283,7 +289,7 @@ class SettingsDialog(QDialog):
 
         row = QHBoxLayout()
         label = QLabel(tr("settings.theme.label"))
-        self.combo_theme = QComboBox()
+        self.combo_theme = ChoiceBox()
         self.combo_theme.setAccessibleName(tr("settings.theme.accessible"))
         label.setBuddy(self.combo_theme)
         for mode in THEME_MODES:
@@ -310,7 +316,7 @@ class SettingsDialog(QDialog):
         heading.setObjectName("SectionHeading")
         layout.addWidget(heading)
 
-        row = QHBoxLayout()
+        row = FlowLayout()  # Wraps when large text does not fit on one line
         label = QLabel(tr("settings.threads.label"))
         self.spin_threads = QSpinBox()
         self.spin_threads.setRange(MIN_THREADS, MAX_THREADS)
@@ -327,7 +333,6 @@ class SettingsDialog(QDialog):
         row.addWidget(label)
         row.addWidget(self.spin_threads)
         row.addWidget(self.btn_threads_default)
-        row.addStretch(1)
         layout.addLayout(row)
 
         hint = QLabel(tr("settings.threads.hint", default=DEFAULT_THREADS))
@@ -390,6 +395,25 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return frame
 
+    def _build_updates_page(self) -> QWidget:
+        frame, layout = self._page_frame()
+
+        heading = QLabel(tr("settings.section.updates"))
+        heading.setObjectName("SectionHeading")
+        layout.addWidget(heading)
+
+        self.check_updates = QCheckBox(tr("settings.updates.check_at_start"))
+        self.check_updates.setChecked(self._original.check_updates)
+        self.check_updates.setAccessibleDescription(tr("settings.updates.hint"))
+        layout.addWidget(self.check_updates)
+
+        hint = QLabel(tr("settings.updates.hint"))
+        hint.setObjectName("MutedText")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch(1)
+        return frame
+
     def _folder_value(self, category: MediaCategory) -> Path | None:
         for folder_row in self.folder_rows:
             if folder_row.category == category:
@@ -401,6 +425,7 @@ class SettingsDialog(QDialog):
             self._original,
             threads=self.spin_threads.value(),
             language=str(self.combo_language.currentData()),
+            check_updates=self.check_updates.isChecked(),
             theme=normalize_theme(str(self.combo_theme.currentData())),
             video_dir=self._folder_value(MediaCategory.VIDEO),
             music_dir=self._folder_value(MediaCategory.AUDIO),

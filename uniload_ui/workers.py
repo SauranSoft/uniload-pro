@@ -11,10 +11,11 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal, SignalInstance
 
 from uniload_core.config import QUALITY_BEST
-from uniload_core.engines import DownloadController
+from uniload_core.engines import DownloadController, EngineCancelledError
+from uniload_core.engines.cancellation import CANCEL_GRACE_SEC, until_cancelled
 from uniload_core.i18n import tr
 from uniload_core.inspector import InspectionError
 from uniload_core.manager import DownloadManager
@@ -24,6 +25,7 @@ from uniload_core.models import (
     RequestContext,
 )
 from uniload_core.security import SecurityError
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,43 @@ class DownloadRequest:
     task_id: str | None = None  # Existing history row to retry/restart in place
 
 
-class InspectWorker(QThread):
+# Every started worker is kept here until its thread has really ended. A window drops its own
+# reference as soon as the result arrives, a moment before the thread ends, and destroying a
+# QThread that is still running aborts the whole program.
+_RUNNING: set[BackgroundWorker] = set()
+
+
+class BackgroundWorker(QThread):
+    """QThread that cannot be destroyed while it is running."""
+
+    def start(
+        self, priority: QThread.Priority = QThread.Priority.InheritPriority
+    ) -> None:
+        _RUNNING.add(self)
+        self.finished.connect(self._schedule_release)
+        super().start(priority)
+
+    def _schedule_release(self) -> None:
+        # From a timer: the object must not be deleted inside its own signal handler
+        QTimer.singleShot(0, self._release)
+
+    def _release(self) -> None:
+        self.wait()
+        _RUNNING.discard(self)
+
+
+def wait_for_running_workers(*, timeout_ms: int) -> bool:
+    """Wait at exit until all workers have ended; False if one is still running."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    for worker in list(_RUNNING):
+        left_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        if worker.isRunning() and not worker.wait(left_ms):
+            return False
+        _RUNNING.discard(worker)
+    return True
+
+
+class InspectWorker(BackgroundWorker):
     """Background worker that probes a URL via DownloadManager.inspect_url."""
 
     probe_ready = Signal(object)
@@ -106,19 +144,29 @@ class InspectWorker(QThread):
         self._url = url
         self._requested_mode = requested_mode
         self._context = context
+        self._controller = DownloadController()
+
+    def cancel(self) -> None:
+        """The answer is no longer needed: end soon and emit nothing."""
+        self._controller.request_cancel()
 
     def run(self) -> None:
         """Probe the target URL and emit either ProbeResult or a Russian error message."""
         try:
             result = _run_async_coro(
-                self._manager.inspect_url(
-                    self._url,
-                    context=self._context,
-                    requested_mode=self._requested_mode,
-                    fetch_media_formats=True,
+                until_cancelled(
+                    self._manager.inspect_url(
+                        self._url,
+                        context=self._context,
+                        requested_mode=self._requested_mode,
+                        fetch_media_formats=True,
+                    ),
+                    self._controller,
                 )
             )
             self.probe_ready.emit(result)
+        except EngineCancelledError:
+            return
         except (InspectionError, SecurityError, OSError) as exc:
             self.probe_failed.emit(str(exc))
         except Exception as exc:
@@ -126,7 +174,7 @@ class InspectWorker(QThread):
             self.probe_failed.emit(tr("worker.inspect_failed", error=exc))
 
 
-class SingleDownloadWorker(QThread):
+class SingleDownloadWorker(BackgroundWorker):
     """Background worker executing one DownloadRequest via DownloadManager.download_single."""
 
     progress_updated = Signal(object)
@@ -181,7 +229,7 @@ class SingleDownloadWorker(QThread):
             self.worker_failed.emit(tr("worker.download_failed", error=exc))
 
 
-class BatchDownloadWorker(QThread):
+class BatchDownloadWorker(BackgroundWorker):
     """Background worker executing a batch of imported URLs via DownloadManager.download_batch."""
 
     progress_updated = Signal(object)
@@ -237,25 +285,74 @@ class BatchDownloadWorker(QThread):
             self.worker_failed.emit(tr("worker.batch_failed", error=exc))
 
 
-class ComponentTaskWorker(QThread):
+# Workers whose action had to be left behind; there are never more than a few
+_ABANDONED: list[QThread] = []
+
+ComponentAction = Callable[[Callable[[str], None], TransferMonitor], object]
+
+
+class ComponentTaskWorker(BackgroundWorker):
     """Runs one component action (install, reinstall, update) off the UI thread.
 
-    The action receives a progress callback; progress text is forwarded to the window.
+    The action receives a progress callback and a TransferMonitor; progress text, percent
+    and the moment when cancelling is no longer possible are forwarded to the window.
     """
 
     progress = Signal(str)
+    percent = Signal(int)
+    finalizing = Signal()
     finished_ok = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
-    def __init__(self, action: Callable[[Callable[[str], None]], object]) -> None:
+    def __init__(self, action: ComponentAction) -> None:
         super().__init__()
         self._action = action
+        self._live = True
+        self._monitor = TransferMonitor(
+            on_percent=lambda value: self._forward(self.percent, value),
+            on_finalize=lambda: self._forward(self.finalizing),
+        )
 
-    def run(self) -> None:
+    def _forward(self, signal: SignalInstance, *args: object) -> None:
+        if self._live:
+            signal.emit(*args)
+
+    def cancel(self) -> bool:
+        """Ask the action to stop; False if it is already installing."""
+        return self._monitor.cancel()
+
+    def _run_action(self, outcome: list[Callable[[], None]]) -> None:
         try:
-            result = self._action(self.progress.emit)
+            result = self._action(
+                lambda text: self._forward(self.progress, text), self._monitor
+            )
+        except TransferCancelledError:
+            outcome.append(self.cancelled.emit)
         except Exception as exc:  # Reported to the user; the program keeps working
             logger.warning("Component action failed: %s", exc)
-            self.failed.emit(str(exc))
+            error = str(exc)
+            outcome.append(lambda: self.failed.emit(error))
+        else:
+            outcome.append(lambda: self.finished_ok.emit(result))
+
+    def run(self) -> None:
+        """Run the action in its own thread, so Cancel does not wait for a silent server.
+
+        An action left behind stops at its next check and cannot install anything:
+        TransferMonitor.finalize() refuses once Cancel has been accepted.
+        """
+        outcome: list[Callable[[], None]] = []
+        action = threading.Thread(
+            target=self._run_action, args=(outcome,), name="uniload-action", daemon=True
+        )
+        action.start()
+        while action.is_alive() and not self._monitor.is_cancelled:
+            action.join(0.1)
+        action.join(CANCEL_GRACE_SEC)
+        if outcome:
+            outcome[0]()
             return
-        self.finished_ok.emit(result)
+        self._live = False
+        _ABANDONED.append(self)  # Its thread still refers to this object
+        self.cancelled.emit()

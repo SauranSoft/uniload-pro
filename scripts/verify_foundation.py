@@ -46,6 +46,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_core/ytdlp_guard.py",
     "uniload_core/engines/__init__.py",
     "uniload_core/engines/base.py",
+    "uniload_core/engines/cancellation.py",
     "uniload_core/engines/turbo_engine.py",
     "uniload_core/engines/media_engine.py",
     "uniload_ui/__init__.py",
@@ -62,8 +63,10 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_ui/help/kk.md",
     "uniload_ui/help/en.md",
     "uniload_core/openpgp.py",
+    "uniload_core/transfer.py",
     "uniload_core/trust_keys.py",
     "uniload_core/ytdlp_update.py",
+    "uniload_ui/widgets.py",
     "uniload_ui/workers.py",
     "uniload_ui/add_dialog.py",
     "uniload_ui/explorer_tree.py",
@@ -87,6 +90,9 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_components_update.py",
     "tests/test_help.py",
     "tests/test_app_update.py",
+    "tests/test_core_15_1.py",
+    "tests/test_ui_15_1.py",
+    "tests/test_ui_accessibility.py",
     "tests/fixtures/ytdlp_release/SHA2-256SUMS",
     "tests/fixtures/ytdlp_release/SHA2-256SUMS.sig",
     "licenses/QT_LGPL_NOTICE.txt",
@@ -264,8 +270,8 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.0.1":
-        errors.append(f"Ожидалась версия 15.0.1, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "15.1.0":
+        errors.append(f"Ожидалась версия 15.1.0, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:

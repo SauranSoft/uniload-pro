@@ -23,6 +23,7 @@ from __future__ import annotations
 import compileall
 import importlib.abc
 import importlib.machinery
+import importlib.metadata
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ import sys
 import uuid
 import zipfile
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.machinery import ModuleSpec
@@ -56,6 +58,7 @@ from uniload_core.i18n import tr
 from uniload_core.openpgp import OpenPGPError, load_public_keys, verify_detached
 from uniload_core.security import compute_file_sha256
 from uniload_core.storage import get_local_data_dir
+from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.trust_keys import YTDLP_SIGNING_FINGERPRINT, YTDLP_SIGNING_KEY
 
 logger = logging.getLogger(__name__)
@@ -96,6 +99,18 @@ def parse_version(text: str) -> tuple[int, ...] | None:
     if not _VERSION_RE.fullmatch(cleaned):
         return None
     return tuple(int(part) for part in cleaned.split("."))
+
+
+def bundled_version() -> tuple[int, ...] | None:
+    """Return the version of the yt-dlp shipped with the program, without importing it."""
+    try:
+        text = importlib.metadata.version("yt-dlp")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    # Package metadata drops leading zeros (2026.12.6), so parse_version does not fit here
+    if not re.fullmatch(r"\d+(?:\.\d+){2,3}", text):
+        return None
+    return tuple(int(part) for part in text.split("."))
 
 
 def updates_dir(data_dir: Path | None = None) -> Path:
@@ -204,7 +219,7 @@ def load_copy(root: Path, expected_version: str) -> None:
 
 
 def activate_installed_update(data_dir: Path | None = None) -> str | None:
-    """Load the active update at startup; fall back to the bundled yt-dlp if it is broken.
+    """Load the active update at startup; use the bundled yt-dlp if it is newer or this breaks.
 
     Must run before anything imports yt-dlp. Returns the loaded version, or None.
     """
@@ -215,6 +230,13 @@ def activate_installed_update(data_dir: Path | None = None) -> str | None:
         return None
     if "yt_dlp" in sys.modules:
         logger.warning("yt-dlp was imported before the update could be activated.")
+        return None
+    bundled = bundled_version()
+    if bundled is not None and (parse_version(version) or ()) <= bundled:
+        # The program itself was updated and now ships this version or a newer one
+        logger.info("The bundled yt-dlp is not older than the update %s; using it.", version)
+        with suppress(OSError):
+            (folder / _ACTIVE_FILE).unlink()
         return None
     try:
         load_copy(folder / version, version)
@@ -369,7 +391,9 @@ class YtDlpUpdater:
         config: CoreConfig = DEFAULT_CONFIG,
         progress_callback: ProgressCallback | None = None,
         current_version: str,
+        monitor: TransferMonitor | None = None,
     ) -> None:
+        self._monitor = monitor
         self._data_dir = data_dir
         self._folder = updates_dir(data_dir)
         self._config = config
@@ -400,7 +424,10 @@ class YtDlpUpdater:
                     timeout=self._config.component_download_timeout_sec,
                     max_redirects=self._config.max_redirects,
                     allow_private_ips=False,
+                    monitor=self._monitor,
                 )
+        except TransferCancelledError:
+            raise
         except (ComponentError, SecurityError, OSError) as exc:
             raise YtDlpUpdateError(tr("core.ytdlp.download_failed", error=exc)) from exc
         except Exception as exc:  # curl_cffi network errors
@@ -460,6 +487,8 @@ class YtDlpUpdater:
             if compute_file_sha256(archive).lower() != expected:
                 raise YtDlpUpdateError(tr("core.ytdlp.signature_failed"))
 
+            if self._monitor is not None:
+                self._monitor.check()
             self._emit(tr("core.ytdlp.unpacking"))
             staged = work / "copy"
             staged.mkdir()
@@ -469,6 +498,8 @@ class YtDlpUpdater:
             self._emit(tr("core.ytdlp.self_testing"))
             _run_self_test_process(staged, version)
 
+            if self._monitor is not None:
+                self._monitor.finalize()
             final = self._folder / version
             if final.exists():
                 shutil.rmtree(final)

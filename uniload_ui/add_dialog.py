@@ -5,17 +5,15 @@ from __future__ import annotations
 import logging
 from typing import Final
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QProgressBar,
     QPushButton,
     QRadioButton,
@@ -31,25 +29,18 @@ from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui.help_window import TOPIC_ADD, install_help_key
 from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.messages import force_plain_text_labels
-from uniload_ui.theme import active_palette, apply_windows_frame, create_mono_font
+from uniload_ui.theme import active_palette, apply_windows_frame, create_mono_font, scaled
+from uniload_ui.widgets import (
+    ChoiceBox,
+    LinkEdit,
+    announce,
+    describe_button,
+    fit_dialog,
+    scroll_page,
+)
 from uniload_ui.workers import DownloadRequest, InspectWorker, format_bytes, play_ui_sound
 
 logger = logging.getLogger(__name__)
-
-# Keep references to detached background probe workers until they finish cleanly
-_DETACHED_WORKERS: list[InspectWorker] = []
-
-
-def wait_for_detached_workers(*, timeout_ms: int) -> bool:
-    """Wait for probe workers detached from closed dialogs; True if all have finished.
-
-    Called on application exit: destroying a still-running QThread aborts the process.
-    """
-    for worker in list(_DETACHED_WORKERS):
-        if worker.isRunning() and not worker.wait(max(0, timeout_ms)):
-            return False
-    _DETACHED_WORKERS.clear()
-    return True
 
 # Labels are parsed for numbers (2160, 720, 320) and "wav": translations must keep them.
 # None stands for "best" and is shown in the interface language.
@@ -112,12 +103,14 @@ class AddDownloadDialog(QDialog):
         self._probe: ProbeResult | None = None
         self._result_request: DownloadRequest | None = None
         self._inspect_seq = 0
+        # The exact text the current check or its result belongs to
+        self._inspected_url: str | None = None
 
         self.setWindowTitle(tr("add.window_title"))
-        self.setMinimumWidth(620)
         self.setModal(True)
 
         self._build_ui()
+        fit_dialog(self, 620, 300)
         # Titles, file names and errors come from remote servers: never render them as HTML
         force_plain_text_labels(self)
         install_help_key(self, TOPIC_ADD)
@@ -143,8 +136,12 @@ class AddDownloadDialog(QDialog):
         return self._result_request
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 20)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 20)
+        outer.setSpacing(14)
+        self._page = QWidget()
+        root = QVBoxLayout(self._page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
 
         title = QLabel(tr("add.title"))
@@ -163,7 +160,7 @@ class AddDownloadDialog(QDialog):
         url_row = QHBoxLayout()
         url_row.setSpacing(10)
 
-        self.url_input = QLineEdit()
+        self.url_input = LinkEdit()
         self.url_input.setPlaceholderText("https://...")
         self.url_input.setAccessibleName(tr("add.url_accessible"))
         self.url_input.textChanged.connect(self._on_url_changed)
@@ -172,7 +169,7 @@ class AddDownloadDialog(QDialog):
         url_row.addWidget(self.url_input, 1)
 
         self.btn_inspect = QPushButton(tr("add.inspect"))
-        self.btn_inspect.setAccessibleName(tr("add.inspect_accessible"))
+        describe_button(self.btn_inspect, tr("add.inspect_accessible"))
         self.btn_inspect.clicked.connect(self.start_inspection)
         url_row.addWidget(self.btn_inspect)
         root.addLayout(url_row)
@@ -215,6 +212,7 @@ class AddDownloadDialog(QDialog):
         self.lbl_size.setFont(create_mono_font(10))
         self.lbl_folder = QLabel(tr("add.folder", folder="—"))
         self.lbl_folder.setObjectName("MutedText")
+        self.lbl_folder.setWordWrap(True)
         meta_row.addWidget(self.lbl_size)
         meta_row.addWidget(self.lbl_folder, 1)
         card_layout.addLayout(meta_row)
@@ -256,7 +254,7 @@ class AddDownloadDialog(QDialog):
         quality_row = QHBoxLayout()
         quality_row.setSpacing(12)
         quality_label = QLabel(tr("add.quality"))
-        self.combo_format = QComboBox()
+        self.combo_format = ChoiceBox()
         self.combo_format.setAccessibleName(tr("add.quality_accessible"))
         quality_label.setBuddy(self.combo_format)
         quality_row.addWidget(quality_label)
@@ -265,15 +263,14 @@ class AddDownloadDialog(QDialog):
 
         self.media_box.setVisible(False)
         root.addWidget(self.media_box)
+        root.addStretch(1)
+        self._scroll = scroll_page(self._page)
+        outer.addWidget(self._scroll, 1)
 
         # Action footer buttons
         footer = QHBoxLayout()
         footer.setSpacing(10)
         footer.addStretch(1)
-
-        self.btn_cancel = QPushButton(tr("settings.cancel"))
-        self.btn_cancel.clicked.connect(self.reject)
-        footer.addWidget(self.btn_cancel)
 
         self.btn_start = QPushButton(tr("add.start"))
         self.btn_start.setObjectName("PrimaryButton")
@@ -281,13 +278,21 @@ class AddDownloadDialog(QDialog):
         self.btn_start.setDefault(True)
         self.btn_start.clicked.connect(self._accept_download)
         footer.addWidget(self.btn_start)
-        root.addLayout(footer)
+
+        # The same order as in Settings: the action first, then Cancel
+        self.btn_cancel = QPushButton(tr("settings.cancel"))
+        self.btn_cancel.clicked.connect(self.reject)
+        footer.addWidget(self.btn_cancel)
+        outer.addLayout(footer)
 
         text_color = active_palette().text_primary
         self.btn_inspect.setIcon(icon("search", text_color))
         self.btn_start.setIcon(on_accent_icon("download"))
         self.radio_video.setIcon(icon("film", text_color))
         self.radio_audio.setIcon(icon("headphones", text_color))
+        size = QSize(scaled(16), scaled(16))
+        for button in (self.btn_inspect, self.btn_start, self.radio_video, self.radio_audio):
+            button.setIconSize(size)
 
         # Explicit logical keyboard navigation order for NVDA
         self.setTabOrder(self.url_input, self.btn_inspect)
@@ -306,10 +311,38 @@ class AddDownloadDialog(QDialog):
             style.polish(self.badge_engine)
 
     def _on_url_changed(self, text: str) -> None:
-        has_text = bool(text.strip())
-        self.btn_start.setEnabled(has_text)
-        if self._probe is not None and text.strip() != self._probe.source_url:
-            self._probe = None
+        self.btn_start.setEnabled(bool(text.strip()))
+        if self._inspected_url is not None and text.strip() != self._inspected_url:
+            self._forget_inspection()
+
+    def _forget_inspection(self) -> None:
+        """Drop the check of the previous link: its name and formats do not fit a new one."""
+        self._detach_active_worker()
+        self._inspect_seq += 1  # A late answer about the previous link is ignored
+        self._inspected_url = None
+        self._probe = None
+        self.combo_format.clear()
+        self.probe_progress.setVisible(False)
+        self.info_card.setVisible(False)
+        self.media_box.setVisible(False)
+        self.btn_inspect.setEnabled(True)
+        self._set_badge(tr("add.badge_ready"), "BadgeBlue")
+        self.lbl_probe_status.setText(tr("add.press_inspect"))
+
+    def _grow_to_content(self) -> None:
+        """Make room for the result, up to the screen height; beyond that the page scrolls."""
+        layout = self._page.layout()
+        screen = self.screen()
+        if layout is None or screen is None:
+            return
+        outer = self.layout()
+        if outer is not None:
+            outer.activate()  # The dialog may not have been shown yet
+        layout.activate()
+        needed = max(layout.heightForWidth(self._scroll.viewport().width()), 0)
+        chrome = self.height() - self._scroll.viewport().height()
+        limit = int(screen.availableGeometry().height() * 0.9)
+        self.resize(self.width(), max(self.height(), min(needed + chrome, limit)))
 
     def start_inspection(self) -> None:
         """Start asynchronous LinkInspector probe for the entered URL."""
@@ -323,6 +356,7 @@ class AddDownloadDialog(QDialog):
         self._inspect_seq += 1
         current_seq = self._inspect_seq
         self._probe = None
+        self._inspected_url = raw_url
 
         self.probe_progress.setVisible(True)
         self.btn_inspect.setEnabled(False)
@@ -401,6 +435,8 @@ class AddDownloadDialog(QDialog):
             self.lbl_integrity.setText(f"{mode_note}{checksum_note}")
             self.lbl_probe_status.setText(tr("add.file_ready"))
             self.btn_start.setFocus()
+        self._grow_to_content()
+        announce(self, f"{self.lbl_probe_status.text()} {display_name}")
 
     def _on_probe_failed(self, seq: int, error_msg: str) -> None:
         if seq != self._inspect_seq:
@@ -411,7 +447,10 @@ class AddDownloadDialog(QDialog):
         self.lbl_probe_status.setText(error_msg)
         self.info_card.setVisible(False)
         self.media_box.setVisible(False)
+        self.combo_format.clear()
+        self._grow_to_content()
         play_ui_sound("error")
+        announce(self, error_msg)
 
     def _refresh_media_format_combo(self) -> None:
         """Populate quality selector with actual formats from server or safe presets."""
@@ -460,19 +499,10 @@ class AddDownloadDialog(QDialog):
         self.accept()
 
     def _detach_active_worker(self) -> None:
-        """Safely detach any running probe worker so closing the dialog never crashes Qt."""
-        worker = self._worker
-        if worker is None:
-            return
-        self._worker = None
-        if worker.isRunning():
-            _DETACHED_WORKERS.append(worker)
-
-            def _cleanup() -> None:
-                if worker in _DETACHED_WORKERS:
-                    _DETACHED_WORKERS.remove(worker)
-
-            worker.finished.connect(_cleanup)
+        """Let a running probe end by itself; its answer is no longer needed."""
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.cancel()
 
     def reject(self) -> None:
         """Ensure background probe worker is safely detached on Escape or Cancel."""

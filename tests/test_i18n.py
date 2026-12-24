@@ -266,7 +266,7 @@ def test_link_field_has_its_own_row(qapp: QApplication, tmp_path: Path) -> None:
             url_y = window.quick_url_input.mapTo(window, window.quick_url_input.rect().center()).y()
             add_y = window.btn_add.mapTo(window, window.btn_add.rect().center()).y()
             assert add_y == pytest.approx(url_y, abs=4)
-            for button in (window.btn_pause, window.btn_cancel, window.btn_lan):
+            for button in (window.btn_pause, window.btn_cancel, window.btn_clear):
                 url_bottom = window.quick_url_input.mapTo(
                     window, window.quick_url_input.rect().bottomLeft()
                 ).y()

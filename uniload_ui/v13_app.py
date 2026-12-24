@@ -12,6 +12,8 @@ import subprocess  # nosec B404
 import sys
 import threading
 import traceback
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Final
@@ -33,7 +35,14 @@ from PySide6.QtWidgets import (
 )
 
 from uniload_core import ytdlp_update
-from uniload_core.app_update import updates_available
+from uniload_core.app_update import (
+    AppUpdateInfo,
+    AppUpdater,
+    known_newer_version,
+    remember_check,
+    start_check_due,
+    updates_available,
+)
 from uniload_core.config import APP_NAME, APP_VERSION_NUMBER, QUALITY_BEST
 from uniload_core.i18n import (
     active_language,
@@ -53,11 +62,11 @@ from uniload_core.models import (
 from uniload_core.storage import get_category_root_dir, get_local_data_dir
 from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
-from uniload_ui.add_dialog import AddDownloadDialog, wait_for_detached_workers
+from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.details_panel import DetailsPanel
-from uniload_ui.downloads_table import DownloadsTable
+from uniload_ui.downloads_table import ACTIVE_STATUSES, DownloadsTable
 from uniload_ui.explorer_tree import ExplorerTree, TreeFilterKey, open_folder_in_explorer
 from uniload_ui.help_window import TOPIC_START, open_help
 from uniload_ui.icons import icon, on_accent_icon
@@ -70,14 +79,18 @@ from uniload_ui.theme import (
     create_mono_font,
     follow_windows_theme,
     scaled,
+    text_scale,
     theme_notifier,
 )
+from uniload_ui.widgets import FlowLayout, announce, describe_button
 from uniload_ui.workers import (
     BatchDownloadWorker,
+    ComponentTaskWorker,
     DownloadRequest,
     SingleDownloadWorker,
     format_bytes,
     play_ui_sound,
+    wait_for_running_workers,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,9 +110,12 @@ _RISKY_OPEN_EXTENSIONS: Final[frozenset[str]] = frozenset(
         ".vhdx", ".cab",
     }
 )
+_START_CHECK_DELAY_MS: Final[int] = 2000
 _LOCK_FILE_NAME: Final[str] = "uniload.lock"
 # Ask before Cancel or Start over throws away at least this much downloaded data
 CONFIRM_DISCARD_BYTES: Final[int] = 50 * 1024 * 1024
+# From this Windows text size on, the buttons next to the link field get their own row
+_WRAP_TEXT_SCALE: Final[float] = 1.5
 
 
 class UniLoadV13Window(QMainWindow):
@@ -110,6 +126,7 @@ class UniLoadV13Window(QMainWindow):
         self.manager = manager
         self._owns_manager = owns_manager
         self._active_worker: SingleDownloadWorker | BatchDownloadWorker | None = None
+        self._update_worker: ComponentTaskWorker | None = None
         self._active_task_id: str | None = None
         self._last_single_request: DownloadRequest | None = None
         self._last_batch_urls: list[str] | None = None
@@ -122,7 +139,7 @@ class UniLoadV13Window(QMainWindow):
 
         self.setWindowTitle(_WINDOW_TITLE)
         self.setMinimumSize(940, 620)
-        self.resize(1160, 740)
+        self._fit_to_screen()
 
         self._build_ui()
         self._apply_icons()
@@ -160,6 +177,12 @@ class UniLoadV13Window(QMainWindow):
             tr("menu.download.restart"), self.restart_active_download
         )
         download_menu.addSeparator()
+        self.action_open = download_menu.addAction(
+            tr("table.menu.open"), lambda: self._with_selected(self.open_task_file)
+        )
+        self.action_retry = download_menu.addAction(
+            tr("table.menu.retry"), lambda: self._with_selected(self.retry_task_by_id)
+        )
         self.action_reveal = download_menu.addAction(
             tr("menu.download.reveal"), self._reveal_selected_folder
         )
@@ -170,6 +193,9 @@ class UniLoadV13Window(QMainWindow):
             tr("menu.download.copy_url"), self._copy_selected_url
         )
         download_menu.addSeparator()
+        self.action_delete = download_menu.addAction(
+            tr("table.menu.delete") + "…", lambda: self._with_selected(self.delete_task_by_id)
+        )
         self.action_clear = download_menu.addAction(
             tr("menu.download.clear"), self.clear_finished_history
         )
@@ -185,11 +211,6 @@ class UniLoadV13Window(QMainWindow):
         self.action_components = tools_menu.addAction(
             tr("menu.tools.components"), self.open_components
         )
-        tools_menu.addSeparator()
-        self.action_lan = tools_menu.addAction(tr("menu.tools.lan"))
-        self.action_lan.setCheckable(True)
-        self.action_lan.triggered.connect(self._on_lan_action)
-
         for menu in (download_menu, view_menu, tools_menu):
             menu.aboutToShow.connect(self._sync_menu_actions)
 
@@ -215,7 +236,7 @@ class UniLoadV13Window(QMainWindow):
 
         # 1. Top command bar in two rows, so the link field always gets the full width
         #    in every interface language: [link field | check | import]
-        #    and [pause | cancel | restart ...... clear | LAN]
+        #    and [pause | cancel | restart ...... clear]
         command_bar = QFrame()
         command_bar.setObjectName("CommandBar")
         bar_layout = QVBoxLayout(command_bar)
@@ -235,47 +256,48 @@ class UniLoadV13Window(QMainWindow):
 
         self.btn_add = QPushButton(tr("main.add"))
         self.btn_add.setObjectName("PrimaryButton")
-        self.btn_add.setAccessibleName(tr("main.add.accessible"))
+        describe_button(self.btn_add, tr("main.add.accessible"))
         self.btn_add.setToolTip(tr("main.add.tooltip"))
-        url_row.addWidget(self.btn_add)
 
         self.btn_import = QPushButton(tr("main.import"))
-        self.btn_import.setAccessibleName(tr("main.import.accessible"))
+        describe_button(self.btn_import, tr("main.import.accessible"))
         self.btn_import.setToolTip(tr("main.import.tooltip"))
-        url_row.addWidget(self.btn_import)
         bar_layout.addLayout(url_row)
+        # With large text the two buttons would squeeze the link field: give them a row
+        if text_scale() < _WRAP_TEXT_SCALE:
+            url_row.addWidget(self.btn_add)
+            url_row.addWidget(self.btn_import)
+        else:
+            url_buttons = FlowLayout()
+            url_buttons.addWidget(self.btn_add)
+            url_buttons.addWidget(self.btn_import)
+            bar_layout.addLayout(url_buttons)
 
-        controls_row = QHBoxLayout()
-        controls_row.setSpacing(10)
+        # Clear stays on the right; the row wraps when large text does not fit
+        controls_row = FlowLayout(trailing_from=3)
         self.btn_pause = QPushButton(tr("main.pause"))
         self.btn_pause.setObjectName("WarningButton")
-        self.btn_pause.setAccessibleName(tr("main.pause.accessible"))
+        describe_button(self.btn_pause, tr("main.pause.accessible"))
         self.btn_pause.setToolTip(tr("main.pause.tooltip"))
         controls_row.addWidget(self.btn_pause)
 
         self.btn_cancel = QPushButton(tr("main.cancel"))
         self.btn_cancel.setObjectName("DangerButton")
-        self.btn_cancel.setAccessibleName(tr("main.cancel.accessible"))
+        describe_button(self.btn_cancel, tr("main.cancel.accessible"))
         controls_row.addWidget(self.btn_cancel)
 
         self.btn_restart = QPushButton(tr("main.restart"))
-        self.btn_restart.setAccessibleName(tr("main.restart.accessible"))
+        describe_button(self.btn_restart, tr("main.restart.accessible"))
         controls_row.addWidget(self.btn_restart)
-        controls_row.addStretch(1)
 
         self.btn_clear = QPushButton(tr("main.clear"))
-        self.btn_clear.setAccessibleName(tr("main.clear.accessible"))
+        describe_button(self.btn_clear, tr("main.clear.accessible"))
         controls_row.addWidget(self.btn_clear)
 
-        self.btn_lan = QPushButton(tr("main.lan"))
-        self.btn_lan.setCheckable(True)
-        self.btn_lan.setChecked(self.manager.allow_private_ips)
-        self.btn_lan.setAccessibleName(tr("main.lan.accessible"))
-        self.btn_lan.setToolTip(tr("main.lan.tooltip"))
-        controls_row.addWidget(self.btn_lan)
         bar_layout.addLayout(controls_row)
 
         root_layout.addWidget(command_bar)
+        root_layout.addWidget(self._build_update_bar())
 
         # 2. Center Explorer-style Split Area: Navigation Tree | Downloads Table
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -294,7 +316,7 @@ class UniLoadV13Window(QMainWindow):
         self.splitter.addWidget(table_wrapper)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([290, 870])
+        self.splitter.setSizes([scaled(290), self.width() - scaled(290)])
         root_layout.addWidget(self.splitter, 1)
 
         # 3. Bottom Two-Tier Strip: Colored Progress Bar + Speed + Expandable "Подробнее"
@@ -319,10 +341,38 @@ class UniLoadV13Window(QMainWindow):
         self.setTabOrder(self.btn_pause, self.btn_cancel)
         self.setTabOrder(self.btn_cancel, self.btn_restart)
         self.setTabOrder(self.btn_restart, self.btn_clear)
-        self.setTabOrder(self.btn_clear, self.btn_lan)
-        self.setTabOrder(self.btn_lan, self.explorer_tree)
+        self.setTabOrder(self.btn_clear, self.btn_update_now)
+        self.setTabOrder(self.btn_update_now, self.btn_update_later)
+        self.setTabOrder(self.btn_update_later, self.explorer_tree)
         self.setTabOrder(self.explorer_tree, self.downloads_table)
         self.setTabOrder(self.downloads_table, self.details_panel.btn_toggle)
+
+    def _build_update_bar(self) -> QFrame:
+        """A strip that tells about a new version; it never takes the focus by itself."""
+        self.update_bar = QFrame()
+        self.update_bar.setObjectName("UpdateBar")
+        row = QHBoxLayout(self.update_bar)
+        row.setContentsMargins(14, 6, 14, 6)
+        row.setSpacing(10)
+        self.lbl_update = QLabel("")
+        self.lbl_update.setWordWrap(True)
+        row.addWidget(self.lbl_update, 1)
+        self.btn_update_now = QPushButton(tr("main.update.now"))
+        self.btn_update_now.setObjectName("PrimaryButton")
+        self.btn_update_now.clicked.connect(self.open_app_update)
+        row.addWidget(self.btn_update_now)
+        self.btn_update_later = QPushButton(tr("main.update.later"))
+        self.btn_update_later.clicked.connect(self._hide_update_bar)
+        row.addWidget(self.btn_update_later)
+        self.update_bar.setVisible(False)
+        return self.update_bar
+
+    def _hide_update_bar(self) -> None:
+        self.update_bar.setVisible(False)
+        if self.quick_url_input.isEnabled():
+            self.quick_url_input.setFocus()
+        else:
+            self.downloads_table.setFocus()
 
     def _bind_signals(self) -> None:
         self.quick_url_input.returnPressed.connect(self.open_add_dialog_from_quick_bar)
@@ -332,7 +382,6 @@ class UniLoadV13Window(QMainWindow):
         self.btn_cancel.clicked.connect(self.cancel_active_download)
         self.btn_restart.clicked.connect(self.restart_active_download)
         self.btn_clear.clicked.connect(self.clear_finished_history)
-        self.btn_lan.toggled.connect(self._on_lan_toggled)
 
         self.explorer_tree.filter_changed.connect(self._on_tree_filter_changed)
         self.explorer_tree.folder_opened.connect(self._on_folder_opened)
@@ -366,6 +415,19 @@ class UniLoadV13Window(QMainWindow):
             sc.activated.connect(handler)
             self._shortcuts.append(sc)
 
+    def _fit_to_screen(self) -> None:
+        """Start larger when Windows text is larger, but never beyond the screen."""
+        want = QSize(scaled(1160), scaled(740))
+        screen = self.screen()
+        if screen is not None:
+            want = want.boundedTo(screen.availableGeometry().size() * 0.95)
+        self.resize(want.expandedTo(self.minimumSize()))
+
+    def _with_selected(self, action: Callable[[str], None]) -> None:
+        task_id = self.downloads_table.selected_task_id
+        if task_id:
+            action(task_id)
+
     def _center_window(self) -> None:
         screen = self.screen()
         if screen is None:
@@ -378,6 +440,8 @@ class UniLoadV13Window(QMainWindow):
         status_bar = self.statusBar()
         if status_bar is not None:
             status_bar.showMessage(text, timeout_ms)
+        # The status bar never takes focus, so screen readers have to be told
+        announce(self, text)
 
     def _refresh_environment_status(self) -> None:
         files_root = get_category_root_dir(self.manager.paths, MediaCategory.FILE)
@@ -413,7 +477,7 @@ class UniLoadV13Window(QMainWindow):
         self.btn_cancel.setEnabled(running)
         self.btn_restart.setEnabled(running)
         self.btn_clear.setEnabled(not running)
-        self.btn_lan.setEnabled(not running)
+        self.downloads_table.busy = running
 
         paused = (
             running and self._active_worker is not None and self._active_worker.is_paused
@@ -434,7 +498,6 @@ class UniLoadV13Window(QMainWindow):
         self.btn_cancel.setIcon(icon("stop", p.danger_fg))
         self.btn_restart.setIcon(icon("restart", p.text_primary))
         self.btn_clear.setIcon(icon("clear", p.text_primary))
-        self.btn_lan.setIcon(icon("network", p.text_primary))
         for button in (
             self.btn_add,
             self.btn_import,
@@ -442,7 +505,6 @@ class UniLoadV13Window(QMainWindow):
             self.btn_cancel,
             self.btn_restart,
             self.btn_clear,
-            self.btn_lan,
         ):
             button.setIconSize(size)
 
@@ -458,12 +520,16 @@ class UniLoadV13Window(QMainWindow):
             (self.action_cancel, self.btn_cancel),
             (self.action_restart, self.btn_restart),
             (self.action_clear, self.btn_clear),
-            (self.action_lan, self.btn_lan),
         ):
             action.setEnabled(button.isEnabled())
-        self.action_lan.setChecked(self.btn_lan.isChecked())
         self.action_details.setChecked(self.details_panel.btn_toggle.isChecked())
         task = self._selected_task()
+        idle_task = task is not None and task.status not in ACTIVE_STATUSES
+        self.action_open.setEnabled(
+            task is not None and task.target_path is not None and task.target_path.is_file()
+        )
+        self.action_retry.setEnabled(idle_task and not running)
+        self.action_delete.setEnabled(idle_task)
         self.action_reveal.setEnabled(task is not None and task.target_path is not None)
         self.action_copy_sha.setEnabled(task is not None and bool(task.sha256))
         self.action_copy_url.setEnabled(task is not None)
@@ -484,10 +550,6 @@ class UniLoadV13Window(QMainWindow):
 
     def _on_details_action(self, checked: bool) -> None:
         self.details_panel.set_expanded(checked)
-
-    def _on_lan_action(self, checked: bool) -> None:
-        # The button holds the state; its toggled signal saves it (and refuses while busy)
-        self.btn_lan.setChecked(checked)
 
     def _refresh_history_now(self) -> None:
         self.refresh_history()
@@ -627,13 +689,15 @@ class UniLoadV13Window(QMainWindow):
             status = TaskStatus.PAUSED if now_paused else TaskStatus.DOWNLOADING
             self.manager.db.update_status(self._active_task_id, status)
             msg = tr("main.paused_snapshot") if now_paused else tr("main.resuming_snapshot")
+            task = self.manager.db.get_task(self._active_task_id)
             snapshot = ProgressSnapshot(
                 task_id=self._active_task_id,
                 status=status,
                 message=msg,
                 percent=self.details_panel.progress_bar.value(),
+                downloaded_bytes=self._active_downloaded,
+                total_bytes=task.total_bytes if task is not None else None,
             )
-            task = self.manager.db.get_task(self._active_task_id)
             self.downloads_table.apply_live_snapshot(snapshot, task)
             self.details_panel.apply_live_snapshot(snapshot, task)
         self._show_status_message(tr("main.paused") if now_paused else tr("main.resumed"))
@@ -774,18 +838,6 @@ class UniLoadV13Window(QMainWindow):
         play_ui_sound("error")
         messages.critical(self, tr("main.worker_failed_title"), error_msg)
 
-    def _on_lan_toggled(self, enabled: bool) -> None:
-        """Persistently allow or forbid downloads from LAN/private addresses."""
-        if self.is_downloading:
-            self.btn_lan.blockSignals(True)
-            self.btn_lan.setChecked(self.manager.allow_private_ips)
-            self.btn_lan.blockSignals(False)
-            return
-        self.manager.set_allow_private_ips(enabled)
-        self._show_status_message(
-            tr("main.lan.enabled") if enabled else tr("main.lan.disabled")
-        )
-
     def open_settings(self) -> None:
         """Show the settings window and apply the result when the user presses OK."""
         if self.is_downloading:
@@ -847,13 +899,53 @@ class UniLoadV13Window(QMainWindow):
             tr("components.failed_update_text", version=failed),
         )
 
+    def announce_new_version(self, version: str) -> None:
+        """Show and speak that a newer version exists, without interrupting the user."""
+        text = tr("main.update.available", version=version)
+        self.lbl_update.setText(text)
+        self.btn_update_now.setAccessibleDescription(text)
+        self.update_bar.setVisible(True)
+        announce(self, text)
+
+    def check_updates_at_start(self) -> None:
+        """Report a version that is already known, else ask the site once a day.
+
+        Runs in the background. Without a connection it stays silent and tries again at the
+        next start; the menu command reports errors.
+        """
+        if not updates_available() or not self.manager.settings.check_updates:
+            return
+        known = known_newer_version(self.manager.db)
+        if known is not None:
+            self.announce_new_version(known)
+        elif start_check_due(self.manager.db, datetime.now(UTC)):
+            config = self.manager.config
+            worker = ComponentTaskWorker(
+                lambda _progress, monitor: AppUpdater(config=config, monitor=monitor).check()
+            )
+            worker.finished_ok.connect(self._on_start_check_done)
+            self._update_worker = worker
+            worker.start()
+
+    def _on_start_check_done(self, offer: object) -> None:
+        self._update_worker = None
+        version = offer.version if isinstance(offer, AppUpdateInfo) else None
+        remember_check(self.manager.db, version, datetime.now(UTC))
+        if version is not None:
+            self.announce_new_version(version)
+
     def open_app_update(self) -> None:
         """Check for a new program version and install it."""
         if self.is_downloading:
             messages.info(self, tr("settings.busy_title"), tr("app_update.busy_text"))
             return
-        dialog = AppUpdateDialog(self.manager.config, self)
+        # The command and the button both ask for a check, so it starts at once
+        dialog = AppUpdateDialog(self.manager.config, self, check_now=True)
         dialog.exec()
+        if dialog.checked:
+            remember_check(self.manager.db, dialog.found_version, datetime.now(UTC))
+            if dialog.found_version is None:
+                self.update_bar.setVisible(False)
         if dialog.installer_started:
             # The installer replaces the program's files and starts the new version itself
             self.close()
@@ -900,7 +992,7 @@ class UniLoadV13Window(QMainWindow):
             )
             return
         if task.target_path.suffix.lower() in _RISKY_OPEN_EXTENSIONS:
-            confirmed = messages.ask_yes_no(
+            confirmed = messages.confirm_destructive(
                 self,
                 tr("main.risky_title"),
                 tr(
@@ -908,7 +1000,8 @@ class UniLoadV13Window(QMainWindow):
                     name=task.target_path.name,
                     source=task.site_key or tr("main.unknown_source"),
                 ),
-                icon=messages.Icon.Warning,
+                confirm_label=tr("table.menu.open"),
+                keep_label=tr("settings.cancel"),
             )
             if not confirmed:
                 return
@@ -964,10 +1057,13 @@ class UniLoadV13Window(QMainWindow):
             return
         task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
         name = (task.filename or task.url) if task is not None else task_id
-        if not messages.ask_yes_no(
+        if not messages.confirm_destructive(
             self,
             tr("main.delete_title"),
             tr("main.delete_text", name=name),
+            confirm_label=tr("table.menu.delete"),
+            keep_label=tr("settings.cancel"),
+            icon=messages.Icon.Question,
         ):
             return
         self.manager.db.delete_task(task_id)
@@ -978,10 +1074,13 @@ class UniLoadV13Window(QMainWindow):
         """Clear all completed, skipped, cancelled, and failed rows from SQLite."""
         if self.is_downloading:
             return
-        if not messages.ask_yes_no(
+        if not messages.confirm_destructive(
             self,
             tr("main.clear_title"),
             tr("main.clear_text"),
+            confirm_label=tr("main.clear_title"),
+            keep_label=tr("settings.cancel"),
+            icon=messages.Icon.Question,
         ):
             return
         removed = self.manager.db.clear_finished()
@@ -990,13 +1089,25 @@ class UniLoadV13Window(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure active background workers stop safely before closing the window."""
+        if self._update_worker is not None:
+            self._update_worker.finished_ok.disconnect(self._on_start_check_done)
+            self._update_worker.cancel()
+            self._update_worker = None
         if self._active_worker is not None and self._active_worker.isRunning():
-            if not messages.ask_yes_no(
+            if not messages.confirm_destructive(
                 self,
                 tr("main.busy_title"),
                 tr("main.close_busy_text"),
+                confirm_label=tr("main.close_busy_yes"),
+                keep_label=tr("main.confirm_keep"),
             ):
                 event.ignore()
+                return
+            if self._active_worker is None:
+                # The download finished while the question was open
+                if self._owns_manager:
+                    self.manager.close()
+                event.accept()
                 return
 
             self._pending_restart = False
@@ -1135,10 +1246,12 @@ def run_v13_ui() -> int:
             window = UniLoadV13Window(manager, owns_manager=False)
             window.show()
             QTimer.singleShot(0, window.report_ytdlp_update_failure)
+            # A little later, so that a screen reader has finished with the new window
+            QTimer.singleShot(_START_CHECK_DELAY_MS, window.check_updates_at_start)
             exit_code = app.exec()
             restart = window.restart_requested
             # Link probes started from the "new download" dialog may still be running
-            if not wait_for_detached_workers(timeout_ms=3000):
+            if not wait_for_running_workers(timeout_ms=3000):
                 logger.warning("Link inspection still running at exit; forcing shutdown.")
                 manager.close()
                 instance_lock.unlock()

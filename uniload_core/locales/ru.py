@@ -35,7 +35,6 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.view": "&Вид",
     "menu.view.details": "Панель сведений\tCtrl+I",
     "menu.view.refresh": "Обновить список\tF5",
-    "menu.tools.lan": "Разрешить загрузку из локальной сети",
     # Settings window
     "settings.title": "Настройки",
     "settings.sections.accessible": "Разделы настроек",
@@ -113,6 +112,12 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "Язык интерфейса изменится после перезапуска. Перезапустить UniLoad Pro сейчас?"
     ),
+    "settings.section.updates": "Обновления",
+    "settings.updates.check_at_start": "&Проверять обновления при запуске",
+    "settings.updates.hint": (
+        "Не чаще раза в сутки программа обращается к странице выпусков UniLoad Pro на "
+        "GitHub. Без вашего согласия ничего не скачивается и не устанавливается."
+    ),
     "settings.section.appearance": "Оформление",
     "settings.theme.label": "&Тема:",
     "settings.theme.accessible": "Тема оформления",
@@ -132,12 +137,20 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "Что нового в версии {version}",
     "about.whats_new_accessible": "Список изменений в этой версии",
     "about.whats_new_body": (
-        "• Тёмная тема стала контрастнее: текст на кнопках, статусы и проценты читаются "
-        "легче.\n• Программа учитывает размер текста Windows («Специальные возможности → "
-        "Размер текста»).\n• Вместо цветных эмодзи — единые значки, которые меняются "
-        "вместе с темой.\n• «Отменить» и «Начать заново» спрашивают подтверждение, если "
-        "скачано 50 МБ или больше.\n• Новые меню «Загрузка» и «Вид»: все команды окна "
-        "доступны из строки меню, с сочетаниями клавиш."
+        "• Enter в поле ссылки только проверяет её: качество можно выбрать до начала "
+        "загрузки.\n"
+        "• При крупном тексте Windows (до 225 %) окна помещаются на экран и прокручиваются.\n"
+        "• Обновление программы и компонентов показывает ход скачивания, его можно "
+        "отменить.\n"
+        "• Tab выходит из таблицы загрузок, экранный диктор читает сообщения о готовности и "
+        "ошибках.\n"
+        "• Файлы, которые сервер сжимает при передаче, скачиваются без ошибки.\n"
+        "• «Отменить» срабатывает сразу, даже если сервер не отвечает.\n"
+        "• Программа сообщает о новой версии при запуске.\n"
+        "• Enter открывает раскрывающийся список и не запускает загрузку.\n"
+        "• Загрузка с адресов домашней сети запрещена всегда, переключатель убран.\n"
+        "• В меню «Загрузка» добавлены «Открыть файл», «Скачать заново» и «Удалить из "
+        "списка»."
     ),
     "about.third_party_heading": "Сторонние компоненты",
     "about.third_party_body": (
@@ -173,13 +186,13 @@ MESSAGES: Final[dict[str, str]] = {
         "«Скачать заново», чтобы продолжить с места остановки."
     ),
     "core.inspect.audio_format": "Аудио {bitrate} ({ext})",
-    "core.inspect.http_rejected": "Сервер отклонил запрос разведки (HTTP {status}).",
+    "core.inspect.http_rejected": "Сервер отклонил запрос проверки (HTTP {status}).",
     "core.too_many_redirects": "Превышено максимальное количество перенаправлений.",
     "core.inspect.media_network_error": "Сетевая ошибка при анализе медиа-ссылки: {error}",
     "core.import.not_found": "Файл не найден: {path}",
     "core.import.too_large": "Файл списка слишком большой (максимум {max_mb} МБ).",
     "core.cancelled_by_user": "Загрузка отменена пользователем.",
-    "core.progress.inspecting": "[{index}/{count}] Разведка ссылки...",
+    "core.progress.inspecting": "[{index}/{count}] Проверка ссылки...",
     "core.operation_cancelled": "Операция отменена пользователем.",
     "core.internal_error": "Внутренняя ошибка: {error_type}: {error}",
     "core.progress.error": "Ошибка: {reason}",
@@ -268,6 +281,9 @@ MESSAGES: Final[dict[str, str]] = {
         "Описание обновления повреждено или предназначено для другой программы."
     ),
     "core.app_update.not_configured": "Сервер обновлений программы пока не подключён.",
+    "core.app_update.no_connection": (
+        "Нет связи с сервером обновлений. Проверьте подключение к интернету и повторите."
+    ),
     "core.app_update.download_failed": "Не удалось скачать обновление: {error}",
     "core.app_update.checking": "Проверка новой версии UniLoad Pro...",
     "core.app_update.downloading": "Загрузка UniLoad Pro {version}...",
@@ -299,13 +315,9 @@ MESSAGES: Final[dict[str, str]] = {
     "main.restart.accessible": "Перезапустить текущую загрузку с начала",
     "main.clear": "Очистить",
     "main.clear.accessible": "Очистить завершённые и ошибочные записи из истории",
-    "main.lan": "Локальная сеть",
-    "main.lan.accessible": "Разрешить загрузку из локальной сети",
-    "main.lan.tooltip": (
-        "Разрешить ссылки на адреса домашней сети (NAS, роутер, 192.168.x.x, "
-        "localhost).\nВыключено по умолчанию: защищает от сайтов, которые пытаются "
-        "заставить программу\nобратиться к устройствам внутри вашей сети."
-    ),
+    "main.update.available": "Доступна новая версия UniLoad Pro: {version}.",
+    "main.update.now": "Обновить…",
+    "main.update.later": "Позже",
     "main.status.ready": "Готово к работе",
     "main.status.disk_free": "Свободно: {free}  |  ",
     "main.wait_or_cancel": "Дождитесь завершения или отмените текущую загрузку.",
@@ -334,16 +346,14 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "main.batch.with_errors": "Пакет завершён с замечаниями",
     "main.batch.done": "Пакетная загрузка завершена",
-    "main.worker_failed_title": "Ошибка ядра загрузки",
-    "main.lan.enabled": "Загрузка из локальной сети разрешена",
-    "main.lan.disabled": "Загрузка из локальной сети запрещена",
+    "main.worker_failed_title": "Загрузка не удалась",
     "main.folder_opened": "Открыта папка: {path}",
     "main.file_missing_title": "Файл не найден",
     "main.file_missing_text": "Файл перемещён или удалён с диска:\n{path}",
     "main.risky_title": "Запуск программы",
     "main.risky_text": (
         "«{name}» — исполняемый файл, сценарий или образ диска, скачанный из интернета "
-        "({source}).\n\nОткрывайте его, только если доверяете источнику. Открыть?"
+        "({source}).\n\nОткрывайте его, только если доверяете источнику."
     ),
     "main.unknown_source": "неизвестный источник",
     "main.file_opened": "Открыт файл: {name}",
@@ -360,7 +370,11 @@ MESSAGES: Final[dict[str, str]] = {
         "Проводника останутся на месте."
     ),
     "main.cleared": "Очищено записей истории: {count}",
-    "main.close_busy_text": "Идёт скачивание файла. Остановить процесс и выйти?",
+    "main.close_busy_yes": "Остановить и выйти",
+    "main.close_busy_text": (
+        "Файл ещё скачивается. Если выйти, скачанная часть сохранится на 7 дней. Чтобы "
+        "продолжить, выберите эту запись в списке и нажмите «Скачать заново»."
+    ),
     "main.closing": "Завершение активной загрузки...",
     "main.crash_title": "Непредвиденная ошибка",
     "main.crash_text": (
@@ -441,6 +455,11 @@ MESSAGES: Final[dict[str, str]] = {
     "table.threads_short": " ({threads} пот.)",
     "table.paused": "Пауза",
     "table.assembling": "Сборка / SHA-256",
+    "table.empty.all": (
+        "Здесь появятся ваши загрузки. Вставьте ссылку в поле вверху и нажмите "
+        "Enter."
+    ),
+    "table.empty.filter": "В этом разделе загрузок нет.",
     "table.menu.open": "Открыть файл",
     "table.menu.reveal": "Показать в Проводнике",
     "table.menu.retry": "Скачать заново",
@@ -543,6 +562,8 @@ MESSAGES: Final[dict[str, str]] = {
     "components.reinstall": "Переустановить",
     "components.install": "Установить",
     "components.progress_accessible": "Ход выполнения",
+    "task.cancelling": "Отмена…",
+    "task.cancelled": "Отменено. Ничего не установлено, прежняя версия осталась на месте.",
     "components.working": "Подождите…",
     "components.busy_text": (
         "Компоненты можно обновить, когда закончится текущая загрузка или после её отмены."
