@@ -34,6 +34,7 @@ from uniload_core.components import (  # noqa: E402
 from uniload_core.config import (  # noqa: E402
     APP_COPYRIGHT_YEAR,
     APP_DEVELOPER,
+    APP_FULL_VERSION,
     APP_NAME,
     APP_VERSION_NUMBER,
     FFMPEG_PINNED_VERSION,
@@ -138,7 +139,7 @@ def _write_version_file(target: Path) -> Path:
       StringStruct('InternalName', '{_EXE_NAME}'),
       StringStruct('OriginalFilename', '{_EXE_NAME}.exe'),
       StringStruct('ProductName', '{APP_NAME}'),
-      StringStruct('ProductVersion', '{APP_VERSION_NUMBER}')])]),
+      StringStruct('ProductVersion', '{APP_FULL_VERSION}')])]),
     VarFileInfo([VarStruct('Translation', [0x0419, 1200])])
   ]
 )
@@ -174,7 +175,7 @@ def _write_build_info(
 ) -> Path:
     """Record exactly what went into the release (a lightweight bill of materials)."""
     lines = [
-        f"{APP_NAME} {APP_VERSION_NUMBER} ({arch}, {mode})",
+        f"{APP_NAME} {APP_FULL_VERSION} ({arch}, {mode})",
         f"Built: {datetime.now(UTC).isoformat(timespec='seconds')}",
         f"Python: {platform.python_version()} ({platform.python_implementation()})",
         f"FFmpeg (downloaded on first use, SHA-256 pinned): {FFMPEG_PINNED_VERSION}",
@@ -304,14 +305,15 @@ def build_installer(bundle_dir: Path, release_dir: Path) -> Path:
     command = [
         str(compiler),
         "/Q",
-        f"/DAppVersion={APP_VERSION_NUMBER}",
+        f"/DAppVersion={APP_FULL_VERSION}",
+        f"/DAppNumber={APP_VERSION_NUMBER}",
         f"/DSourceDir={bundle_dir}",
         f"/DOutputDir={release_dir}",
         str(_INSTALLER_SCRIPT),
     ]
     # Fixed tool and arguments, no shell
     subprocess.run(command, check=True)  # nosec B603
-    setup = release_dir / f"{_EXE_NAME}_v{APP_VERSION_NUMBER}_Setup_win_amd64.exe"
+    setup = release_dir / f"{_EXE_NAME}_v{APP_FULL_VERSION}_Setup_win_amd64.exe"
     if not setup.is_file():
         raise RuntimeError(f"Установщик не создан: {setup}")
     return setup
@@ -378,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    print(f"=== СБОРКА UNILOAD PRO v{APP_VERSION_NUMBER} ({arch.upper()}, {opts.mode}) ===")
+    print(f"=== СБОРКА UNILOAD PRO v{APP_FULL_VERSION} ({arch.upper()}, {opts.mode}) ===")
 
     absent = missing_license_files()
     if absent:
@@ -452,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     published: list[Path] = []
     zip_path: Path | None = None
     if opts.zip:
-        zip_name = f"{_EXE_NAME}_v{APP_VERSION_NUMBER}_win_{arch}_{opts.mode}.zip"
+        zip_name = f"{_EXE_NAME}_v{APP_FULL_VERSION}_win_{arch}_{opts.mode}.zip"
         zip_path = release_dir / zip_name
         _package_release_zip(bundle_target, zip_path)
         published.append(zip_path)

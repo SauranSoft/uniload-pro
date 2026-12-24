@@ -56,6 +56,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_ui/help_window.py",
     "uniload_ui/app_update_dialog.py",
     "uniload_core/app_update.py",
+    "uniload_core/error_text.py",
     "scripts/sign_update.py",
     "installer/UniLoadPro.iss",
     "installer/Kazakh.isl",
@@ -91,6 +92,8 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_help.py",
     "tests/test_app_update.py",
     "tests/test_core_15_1.py",
+    "tests/test_core_15_2.py",
+    "tests/test_ui_15_2.py",
     "tests/test_ui_15_1.py",
     "tests/test_ui_accessibility.py",
     "tests/fixtures/ytdlp_release/SHA2-256SUMS",
@@ -270,8 +273,8 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.1.0":
-        errors.append(f"Ожидалась версия 15.1.0, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "15.2.0":
+        errors.append(f"Ожидалась версия 15.2.0, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:

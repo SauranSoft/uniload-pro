@@ -1,5 +1,6 @@
 ﻿; UniLoad Pro installer (Inno Setup 6). Built by scripts/build_exe.py --installer, which passes:
-;   AppVersion  - program version (e.g. 15.0.0)
+;   AppVersion  - program version (e.g. 15.2.0 or 15.2.0-beta.1)
+;   AppNumber   - the same version without the beta suffix (e.g. 15.2.0)
 ;   SourceDir   - the onedir bundle (dist\UniLoadPro), licenses folder included
 ;   OutputDir   - where the setup EXE is written (release\)
 ;
@@ -8,6 +9,9 @@
 ; The Qt/PySide6 DLLs stay separate files in the install folder, so users can replace them
 ; (LGPL-3.0); the licenses folder is installed next to UniLoadPro.exe.
 
+#ifndef AppNumber
+  #error AppNumber is not defined: build with scripts\build_exe.py --installer
+#endif
 #ifndef AppVersion
   #error AppVersion is not defined: build with scripts\build_exe.py --installer
 #endif
@@ -30,7 +34,7 @@ AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#Publisher}
 AppCopyright=© 2026 {#Publisher}
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#AppNumber}.0
 VersionInfoCompany={#Publisher}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup

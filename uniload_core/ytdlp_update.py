@@ -54,6 +54,7 @@ from uniload_core.config import (
     YTDLP_RELEASE_DOWNLOAD_BASE,
     CoreConfig,
 )
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.openpgp import OpenPGPError, load_public_keys, verify_detached
 from uniload_core.security import compute_file_sha256
@@ -429,9 +430,13 @@ class YtDlpUpdater:
         except TransferCancelledError:
             raise
         except (ComponentError, SecurityError, OSError) as exc:
-            raise YtDlpUpdateError(tr("core.ytdlp.download_failed", error=exc)) from exc
+            raise YtDlpUpdateError(
+                tr("core.ytdlp.download_failed", error=describe_error(exc))
+            ) from exc
         except Exception as exc:  # curl_cffi network errors
-            raise YtDlpUpdateError(tr("core.ytdlp.download_failed", error=exc)) from exc
+            raise YtDlpUpdateError(
+                tr("core.ytdlp.download_failed", error=describe_error(exc))
+            ) from exc
 
     def latest_version(self) -> str:
         """Return the tag of the latest yt-dlp release."""
@@ -442,7 +447,9 @@ class YtDlpUpdater:
             self._download(YTDLP_LATEST_RELEASE_API, tmp, MAX_YTDLP_SMALL_FILE_BYTES)
             data = json.loads(tmp.read_text(encoding="utf-8"))
         except ValueError as exc:
-            raise YtDlpUpdateError(tr("core.ytdlp.download_failed", error=exc)) from exc
+            raise YtDlpUpdateError(
+                tr("core.ytdlp.download_failed", error=describe_error(exc))
+            ) from exc
         finally:
             tmp.unlink(missing_ok=True)
         tag = data.get("tag_name") if isinstance(data, dict) else None

@@ -293,7 +293,7 @@ def resolve_unique_target_path(
         if not numbered_path.exists():
             return numbered_path, False
 
-    raise StorageError(f"Too many filename collisions for {safe_name} in {target_dir}")
+    raise StorageError(tr("storage.error.name_taken", name=safe_name))
 
 
 def ensure_disk_space(
@@ -384,7 +384,7 @@ def promote_staging_file(
     parallel task), the next free " (N)" name is used and returned instead.
     """
     if not staged_file.is_file():
-        raise StorageError(f"Staged file does not exist: {staged_file}")
+        raise StorageError(tr("storage.error.part_missing", name=staged_file.name))
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
     write_zone_identifier(staged_file, source_url, referrer_url=referrer_url)
@@ -397,7 +397,7 @@ def promote_staging_file(
             or getattr(exc, "winerror", None) == _WINERROR_NOT_SAME_DEVICE
         )
         if not is_cross_device:
-            raise StorageError(f"Failed to move file into place: {exc}") from exc
+            raise StorageError(tr("storage.error.move_failed", error=exc)) from exc
 
     # Cross-volume safe move: copy to sibling temp file, attach MotW ADS, then rename
     sibling_tmp = target_path.parent / f".uniload_tmp_{uuid.uuid4().hex}"
@@ -412,7 +412,7 @@ def promote_staging_file(
                 sibling_tmp.unlink()
             except OSError as cleanup_exc:
                 logger.debug("Temporary sibling cleanup warning: %s", cleanup_exc)
-        raise StorageError(f"Cross-volume move failed for {target_path.name}: {exc}") from exc
+        raise StorageError(tr("storage.error.move_failed", error=exc)) from exc
 
     try:
         staged_file.unlink()
@@ -437,7 +437,7 @@ def _rename_no_clobber(source: Path, target_path: Path) -> Path:
             return candidate
         except FileExistsError:
             continue
-    raise StorageError(f"Too many filename collisions for {target_path.name}")
+    raise StorageError(tr("storage.error.name_taken", name=target_path.name))
 
 
 class _SanitizingLogFilter(logging.Filter):

@@ -43,7 +43,8 @@ from uniload_core.app_update import (
     start_check_due,
     updates_available,
 )
-from uniload_core.config import APP_NAME, APP_VERSION_NUMBER, QUALITY_BEST
+from uniload_core.config import APP_FULL_VERSION, APP_NAME, QUALITY_BEST
+from uniload_core.database import DatabaseRecovery
 from uniload_core.i18n import (
     active_language,
     detect_windows_language,
@@ -95,7 +96,7 @@ from uniload_ui.workers import (
 
 logger = logging.getLogger(__name__)
 
-_WINDOW_TITLE = f"{APP_NAME} v{APP_VERSION_NUMBER}"
+_WINDOW_TITLE = f"{APP_NAME} v{APP_FULL_VERSION}"
 
 # File types that run code (or mount/unpack content that may) when opened; ask first
 _RISKY_OPEN_EXTENSIONS: Final[frozenset[str]] = frozenset(
@@ -634,7 +635,7 @@ class UniLoadV13Window(QMainWindow):
         worker.start()
 
     def import_urls_file(self) -> None:
-        """Import a UTF-8/UTF-8-BOM text file of links and run BatchDownloadWorker."""
+        """Import a text file of links and run BatchDownloadWorker."""
         if self.is_downloading:
             return
         fname, _ = QFileDialog.getOpenFileName(
@@ -780,6 +781,11 @@ class UniLoadV13Window(QMainWindow):
         if task is None:
             return
         if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+            if task.error_message:
+                play_ui_sound("error")
+                self._show_status_message(tr("main.playlist.partial"))
+                messages.warning(self, tr("main.playlist.partial"), task.error_message)
+                return
             play_ui_sound("success")
             self._show_status_message(tr("main.done", name=task.filename))
         elif task.status == TaskStatus.CANCELLED:
@@ -820,7 +826,9 @@ class UniLoadV13Window(QMainWindow):
             skipped=summary_obj.skipped,
             failed=summary_obj.failed,
         )
-        if summary_obj.failed > 0:
+        if summary_obj.partial > 0:
+            report += "\n" + tr("main.batch.partial", count=summary_obj.partial)
+        if summary_obj.failed > 0 or summary_obj.partial > 0:
             play_ui_sound("error")
             messages.warning(self, tr("main.batch.with_errors"), report)
         else:
@@ -884,6 +892,20 @@ class UniLoadV13Window(QMainWindow):
         if dialog.restart_requested:
             self.restart_requested = True
             self.close()
+
+    def report_history_recovery(self) -> None:
+        """Tell the user that the history file was damaged and what replaced it."""
+        database = self.manager.db
+        if database.recovery is None:
+            return
+        key = (
+            "main.recovery.from_backup"
+            if database.recovery is DatabaseRecovery.FROM_BACKUP
+            else "main.recovery.empty"
+        )
+        messages.warning(
+            self, tr("main.recovery.title"), tr(key, path=database.damaged_copy or "")
+        )
 
     def report_ytdlp_update_failure(self) -> None:
         """Tell the user if a yt-dlp update failed to load and was switched off at startup."""
@@ -1245,6 +1267,7 @@ def run_v13_ui() -> int:
             install_qt_translator(app, language)
             window = UniLoadV13Window(manager, owns_manager=False)
             window.show()
+            QTimer.singleShot(0, window.report_history_recovery)
             QTimer.singleShot(0, window.report_ytdlp_update_failure)
             # A little later, so that a screen reader has finished with the new window
             QTimer.singleShot(_START_CHECK_DELAY_MS, window.check_updates_at_start)

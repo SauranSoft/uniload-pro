@@ -249,9 +249,14 @@ class DetailsPanel(QFrame):
             TaskStatus.FAILED,
             TaskStatus.CANCELLED,
         }
+        # A finished playlist keeps the list of videos that could not be downloaded
+        shows_note = bool(task.error_message) and status in {
+            TaskStatus.COMPLETED,
+            TaskStatus.SKIPPED,
+        }
         self.val_url_or_error.setText(
             task.error_message or ""
-            if shows_error
+            if shows_error or shows_note
             else sanitize_url_for_log(task.final_url or task.url)
         )
         if shows_error != self._shows_error:

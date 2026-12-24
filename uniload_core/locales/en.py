@@ -10,6 +10,82 @@ MESSAGES: Final[dict[str, str]] = {
         "The download folder is unavailable: {path}. Check that the drive is connected, or "
         "choose another folder in Settings."
     ),
+    # Errors of links, network and sites; playlist report; history recovery
+    "storage.error.name_taken": (
+        "The folder has too many files named {name}. Remove some of them and download again."
+    ),
+    "storage.error.part_missing": (
+        "The temporary file {name} disappeared before the download ended. Download the file "
+        "again."
+    ),
+    "storage.error.move_failed": (
+        "Could not move the finished file to the download folder: {error}"
+    ),
+    "security.url.empty": "The link is empty.",
+    "security.url.too_long": "The link is longer than {limit} characters.",
+    "security.url.control_chars": "The link contains control characters that are not allowed.",
+    "security.url.bad_scheme": "Only links that start with http:// or https:// are supported.",
+    "security.url.no_host": "The link has no site address.",
+    "security.url.bad_host": "Invalid site address: {host}.",
+    "security.url.bad_port": "The link has a wrong port number.",
+    "security.dns_failed": (
+        "Site {host} was not found. Check the address and your internet connection."
+    ),
+    "security.internal_address": (
+        "The address {host} belongs to an internal network. Downloads from such addresses are "
+        "blocked."
+    ),
+    "security.internal_resolved": (
+        "Site {host} points to the internal network address {ip}. Downloads from such "
+        "addresses are blocked."
+    ),
+    "security.downgrade": (
+        "The site redirected from secure HTTPS to insecure HTTP. The download was stopped."
+    ),
+    "security.path_outside": "The path {path} is outside the permitted folder.",
+    "net.dns": "The site was not found. Check the address and your internet connection.",
+    "net.connect": (
+        "Could not connect to the server. Check your internet connection or try again later."
+    ),
+    "net.timeout": "The server did not answer in time.",
+    "net.tls": (
+        "The secure connection to the site could not be verified. Check the date and time in "
+        "Windows."
+    ),
+    "net.proxy": "The proxy server refused the connection.",
+    "net.dropped": "The connection to the server was lost.",
+    "net.other": "Network error (curl code {code}).",
+    "media.error.private": "private video, only the owner and invited people can watch it",
+    "media.error.members": "the video is for paying channel members only",
+    "media.error.bot": "the site asks to confirm that you are not a robot. Try again later",
+    "media.error.age": "age-restricted video, signing in is required",
+    "media.error.geo": "the video is not available in your country",
+    "media.error.removed": "the video has been removed",
+    "media.error.not_started": "the live stream or premiere has not started yet",
+    "media.error.drm": "the video is copy-protected (DRM)",
+    "media.error.login": "the site shows this video only after signing in",
+    "media.error.unsupported": "no video that can be downloaded was found on this page",
+    "media.error.no_format": "the site did not offer the video in the chosen quality",
+    "media.error.unavailable": "the video is unavailable",
+    "core.media.disk_full": "The disk is full.",
+    "core.media.playlist_failed": "Playlist videos not downloaded: {count}",
+    "core.media.playlist_failed_more": "and {count} more",
+    "core.media.playlist_interrupted": (
+        "The playlist was stopped, there is no connection: {reason} Download again continues "
+        "it; finished files are not downloaded twice."
+    ),
+    "main.playlist.partial": "Done, but part of the playlist was not downloaded",
+    "main.batch.partial": "Playlists downloaded only in part: {count}",
+    "main.recovery.title": "Download history restored",
+    "main.recovery.from_backup": (
+        "The history file was damaged. The program restored the history and settings from the "
+        "backup copy; the latest records may be missing. Downloaded files are not "
+        "affected.\n\nThe damaged file was kept: {path}"
+    ),
+    "main.recovery.empty": (
+        "The history file was damaged and there is no backup copy. The history and settings "
+        "start anew. Downloaded files are not affected.\n\nThe damaged file was kept: {path}"
+    ),
     # Menu bar
     "menu.file": "&File",
     "menu.file.new": "New download…\tCtrl+N",
@@ -137,6 +213,14 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
+        "• A playlist downloads to the end: private and removed videos are skipped and listed "
+        "when it is done.\n"
+        "• A long download over a weak connection does not give up: the count of attempts "
+        "starts again when the file moves forward.\n"
+        "• A damaged download history is restored from a backup copy.\n"
+        "• Network and site errors are shown in the program language.\n"
+        "• A file without an extension gets one from its content type: photo.jpg instead of "
+        "photo.\n"
         "• Enter in the link field only checks the link, so you can choose the quality "
         "before the download starts.\n"
         "• With large Windows text (up to 225 %) windows fit the screen and scroll.\n"
@@ -199,8 +283,8 @@ MESSAGES: Final[dict[str, str]] = {
         "Not enough disk space: {free_mb} MB available, {required_mb} MB required."
     ),
     "core.guard.internal_blocked": (
-        "Connection to the internal address {ip} (host {host}) was blocked. Turn on “Local "
-        "network” if this is your own resource."
+        "Connection to the internal address {ip} (host {host}) was blocked. "
+        "Downloads from such addresses are not allowed."
     ),
     "core.guard.resolve_failed": "Could not resolve the address of host {host}.",
     "core.guard.connect_failed": "Could not connect to {host}:{port}.",

@@ -33,14 +33,15 @@ from urllib.parse import urlsplit
 from Cryptodome.Signature import eddsa
 
 from uniload_core.config import (
+    APP_FULL_VERSION,
     APP_NAME,
-    APP_VERSION_NUMBER,
     DEFAULT_CONFIG,
     MAX_APP_INSTALLER_BYTES,
     UPDATE_SITE_BASE,
     CoreConfig,
 )
 from uniload_core.database import TaskDatabase
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.security import InvalidURLError, compute_file_sha256
 from uniload_core.storage import get_local_data_dir
@@ -117,10 +118,17 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
-def is_newer(candidate: str, current: str = APP_VERSION_NUMBER) -> bool:
-    """True if candidate is a valid version above the current one."""
-    new, old = parse_version(candidate), parse_version(current)
-    return new is not None and old is not None and new > old
+def is_newer(candidate: str, current: str | None = None) -> bool:
+    """True if candidate is a valid final version above the current (running) one.
+
+    A beta comes before the final release of the same number: 15.2.0 is newer than
+    15.2.0-beta.1, so testers are offered it like everyone else.
+    """
+    number, _, prerelease = (current or APP_FULL_VERSION).partition("-")
+    new, old = parse_version(candidate), parse_version(number)
+    if new is None or old is None:
+        return False
+    return new > old or (new == old and bool(prerelease))
 
 
 def updates_available() -> bool:
@@ -263,7 +271,9 @@ class AppUpdater:
             logger.warning("Update site not reached: %s", exc)
             raise AppUpdateError(tr("core.app_update.no_connection")) from exc
         except Exception as exc:  # HTTP status, size limit or address policy: all reported alike
-            raise AppUpdateError(tr("core.app_update.download_failed", error=exc)) from exc
+            raise AppUpdateError(
+                tr("core.app_update.download_failed", error=describe_error(exc))
+            ) from exc
 
     def check(self) -> AppUpdateInfo | None:
         """Return the verified offer if it is newer than this program, else None."""

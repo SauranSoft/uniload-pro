@@ -34,6 +34,7 @@ from uniload_core.engines.base import (
     ProgressThrottler,
 )
 from uniload_core.engines.cancellation import run_detached, until_cancelled
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.models import (
     DownloadTask,
@@ -79,6 +80,35 @@ _LAYOUT_FILENAME: Final[str] = "layout.json"
 _ASSEMBLY_BUFFER_BYTES: Final[int] = 1024 * 1024
 # Unknown-size streams re-check free disk space after every this many bytes
 _DISK_RECHECK_BYTES: Final[int] = 64 * 1024 * 1024
+
+
+# A connection that brought less than this before it broke counts as a failed attempt
+_MIN_PROGRESS_BYTES: Final[int] = 64 * 1024
+
+
+class _RetryBudget:
+    """Counts failed attempts in a row; one that moved the file forward starts a new count.
+
+    Progress is measured against the best size so far, so a server that breaks off at the
+    same place every time cannot keep the download going forever.
+    """
+
+    def __init__(self, limit: int, start_size: int = 0) -> None:
+        self._limit = limit
+        self._best_size = start_size
+        self.failures = 0
+
+    def register_failure(self, size: int) -> bool:
+        """Record a failure with this many bytes on disk; False if no attempts are left."""
+        if size >= self._best_size + _MIN_PROGRESS_BYTES:
+            self.failures = 0
+        self._best_size = max(self._best_size, size)
+        self.failures += 1
+        return self.failures < self._limit
+
+
+def _size_of(path: Path) -> int:
+    return path.stat().st_size if path.is_file() else 0
 
 
 class _RangeRejectedError(EngineError):
@@ -515,7 +545,7 @@ class TurboEngine:
             raise
         except (EngineError, SecurityError, OSError) as exc:
             task.status = TaskStatus.FAILED
-            task.error_message = sanitize_log_text(str(exc))
+            task.error_message = sanitize_log_text(describe_error(exc))
             # Keep partial data after transient (network) failures so a retry can resume;
             # discard it when the data itself is bad or the resource is gone/forbidden.
             should_cleanup_staging = verifying or isinstance(
@@ -526,7 +556,7 @@ class TurboEngine:
                 sanitize_url_for_log(task.url),
                 exc,
             )
-            raise EngineError(str(exc)) from exc
+            raise EngineError(describe_error(exc)) from exc
         finally:
             if should_cleanup_staging:
                 cleanup_staging_dir(self._paths, staging_dir)
@@ -694,6 +724,7 @@ class TurboEngine:
                     existing_size = 0
                 segment_bytes[idx] = existing_size
             segments.append((idx, start, end, part_path))
+        throttler.start_from(sum(segment_bytes))
 
         limiter = _AdaptiveLimiter.create(thread_count)
         progress_lock = asyncio.Lock()
@@ -732,9 +763,10 @@ class TurboEngine:
             expected_len = end - start + 1
             base_headers = _build_session_headers(task.context)
 
-            for attempt in range(1, self._config.max_retries + 1):
+            budget = _RetryBudget(self._config.max_retries, _size_of(part_path))
+            while True:
                 await controller.wait_if_paused_async()
-                current_size = part_path.stat().st_size if part_path.is_file() else 0
+                current_size = _size_of(part_path)
                 if current_size == expected_len:
                     segment_bytes[idx] = expected_len
                     return
@@ -762,7 +794,7 @@ class TurboEngine:
                         controller=controller,
                         on_chunk=_report_progress,
                     )
-                    final_size = part_path.stat().st_size if part_path.is_file() else 0
+                    final_size = _size_of(part_path)
                     segment_bytes[idx] = final_size
                     if final_size == expected_len:
                         return
@@ -778,21 +810,21 @@ class TurboEngine:
                     raise
                 except _RateLimitedError as exc:
                     await limiter.reduce_concurrency()
-                    if attempt >= self._config.max_retries:
+                    if not budget.register_failure(_size_of(part_path)):
                         raise EngineError(
                             tr("core.turbo.rate_limited", status=exc.status_code)
                         ) from exc
                     await asyncio.sleep(exc.retry_after)
                 except (EngineError, SecurityError, OSError) as exc:
-                    if attempt >= self._config.max_retries:
+                    if not budget.register_failure(_size_of(part_path)):
                         raise EngineError(
-                            tr("core.turbo.segment_failed", index=idx, error=exc)
+                            tr("core.turbo.segment_failed", index=idx, error=describe_error(exc))
                         ) from exc
                     delay = min(
-                        self._config.base_retry_delay_sec * (2 ** (attempt - 1)),
+                        self._config.base_retry_delay_sec * (2 ** (budget.failures - 1)),
                         self._config.max_retry_delay_sec,
                     )
-                    logger.warning("Segment %d retry %d: %s", idx, attempt, exc)
+                    logger.warning("Segment %d retry %d: %s", idx, budget.failures, exc)
                     await asyncio.sleep(delay)
                 finally:
                     await limiter.release()
@@ -937,10 +969,12 @@ class TurboEngine:
             task.filename if len(task.filename) <= 28 else f"{task.filename[:25]}..."
         )
         total_bytes = probe.total_bytes
+        budget = _RetryBudget(self._config.max_retries, _size_of(staged_final))
+        throttler.start_from(_size_of(staged_final))
 
-        for attempt in range(1, self._config.max_retries + 1):
+        while True:
             await controller.wait_if_paused_async()
-            existing_size = staged_final.stat().st_size if staged_final.is_file() else 0
+            existing_size = _size_of(staged_final)
             if total_bytes and existing_size == total_bytes:
                 return
             if total_bytes and existing_size > total_bytes:
@@ -1076,17 +1110,19 @@ class TurboEngine:
             except (EngineCancelledError, _PermanentHTTPError, InsufficientDiskSpaceError):
                 raise
             except _RateLimitedError as exc:
-                if attempt >= self._config.max_retries:
+                if not budget.register_failure(_size_of(staged_final)):
                     raise EngineError(
                         tr("core.turbo.requests_limited", status=exc.status_code)
                     ) from exc
                 await asyncio.sleep(exc.retry_after)
             except (EngineError, SecurityError, OSError) as exc:
-                if attempt >= self._config.max_retries:
-                    raise EngineError(tr("core.turbo.download_error", error=exc)) from exc
+                if not budget.register_failure(_size_of(staged_final)):
+                    raise EngineError(
+                        tr("core.turbo.download_error", error=describe_error(exc))
+                    ) from exc
                 delay = min(
-                    self._config.base_retry_delay_sec * (2 ** (attempt - 1)),
+                    self._config.base_retry_delay_sec * (2 ** (budget.failures - 1)),
                     self._config.max_retry_delay_sec,
                 )
-                logger.warning("Single-stream retry %d: %s", attempt, exc)
+                logger.warning("Single-stream retry %d: %s", budget.failures, exc)
                 await asyncio.sleep(delay)

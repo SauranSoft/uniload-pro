@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import dataclasses
 import logging
 from collections.abc import Callable
@@ -35,6 +36,7 @@ from uniload_core.engines.cancellation import (
     run_detached,
     until_cancelled,
 )
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.inspector import InspectionError, LinkInspector
 from uniload_core.models import (
@@ -67,7 +69,7 @@ RESUMABLE_STAGING_MAX_AGE_DAYS: Final[int] = 7
 
 
 def load_urls_from_text_file(file_path: Path) -> list[str]:
-    """Read URLs from a UTF-8/UTF-8-BOM text file with size and count safeguards."""
+    """Read URLs from a text file with size and count safeguards."""
     resolved = file_path.resolve()
     if not resolved.is_file():
         raise FileNotFoundError(tr("core.import.not_found", path=resolved))
@@ -79,16 +81,25 @@ def load_urls_from_text_file(file_path: Path) -> list[str]:
         )
 
     urls: list[str] = []
-    with resolved.open("r", encoding="utf-8-sig", errors="strict") as fh:
-        for raw_line in fh:
-            cleaned = raw_line.strip()
-            if not cleaned or cleaned.startswith("#"):
-                continue
-            urls.append(cleaned)
-            if len(urls) >= MAX_IMPORT_URLS:
-                logger.warning("URL import reached safety cap of %d entries.", MAX_IMPORT_URLS)
-                break
+    for raw_line in _decode_text(resolved.read_bytes()).splitlines():
+        cleaned = raw_line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        urls.append(cleaned)
+        if len(urls) >= MAX_IMPORT_URLS:
+            logger.warning("URL import reached safety cap of %d entries.", MAX_IMPORT_URLS)
+            break
     return urls
+
+
+def _decode_text(data: bytes) -> str:
+    """Decode a text file saved by any Windows editor: UTF-8, UTF-16 with BOM, or 1251."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1251", errors="replace")
 
 
 class DownloadManager:
@@ -368,7 +379,8 @@ class DownloadManager:
                 task.error_message = tr("core.operation_cancelled")
                 self._db.upsert_task(task)
                 return task
-            return self._fail_task(task, raw_url, str(exc), _emit, item_index, item_count)
+            reason = describe_error(exc)
+            return self._fail_task(task, raw_url, reason, _emit, item_index, item_count)
         except Exception as exc:
             # Never leave a history row stuck in an active state on an unexpected error
             logger.exception("Unexpected error in task %s", task.task_id)
@@ -451,8 +463,10 @@ class DownloadManager:
                 break
             if task.status == TaskStatus.COMPLETED:
                 summary.success += 1
+                summary.partial += bool(task.error_message)
             elif task.status == TaskStatus.SKIPPED:
                 summary.skipped += 1
+                summary.partial += bool(task.error_message)
             else:
                 summary.failed += 1
 

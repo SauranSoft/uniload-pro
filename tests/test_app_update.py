@@ -195,6 +195,7 @@ def test_tampered_installer_is_rejected(
 def test_same_version_is_not_offered(
     key: ECC.EccKey, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(app_update, "APP_FULL_VERSION", APP_VERSION_NUMBER)
     manifest = _manifest(version=APP_VERSION_NUMBER)
     base = "https://updates.example.com"
     _serve(

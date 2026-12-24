@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from pathlib import Path
 from typing import Final, Self
 
@@ -16,6 +20,8 @@ from uniload_core.models import (
     TaskStatus,
     utc_now_iso,
 )
+
+logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION: Final[int] = 2
 
@@ -156,24 +162,125 @@ _SQL_DELETE_TASK: Final[str] = "DELETE FROM tasks WHERE task_id = ?;"
 
 _SQL_CLEAR_FINISHED: Final[str] = """
 DELETE FROM tasks
-WHERE status IN ('completed', 'skipped', 'cancelled', 'failed');
+WHERE status NOT IN (?, ?, ?, ?, ?);
 """
 
 
+def _is_corruption(exc: sqlite3.DatabaseError) -> bool:
+    """True if the file itself is damaged, not merely locked, read-only or on a full disk."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in {
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_NOTADB,
+    }
+
+
+def _known[E: Enum](kind: type[E], raw: object, fallback: E) -> E:
+    """Read an enum value written by another version of the program."""
+    try:
+        return kind(str(raw))
+    except ValueError:
+        logger.warning("Unknown %s in the history: %r", kind.__name__, raw)
+        return fallback
+
+
+def _as_int(raw: object) -> int | None:
+    return raw if isinstance(raw, int) else None
+
+
+class DatabaseRecovery(Enum):
+    """What happened to a damaged history file at startup."""
+
+    FROM_BACKUP = "backup"
+    STARTED_EMPTY = "empty"
+
+
 class TaskDatabase:
-    """SQLite state store for download tasks and history."""
+    """SQLite state store for download tasks and history.
+
+    A copy of the healthy file is kept beside it. A damaged file is set aside (never
+    deleted) and replaced by that copy, or by an empty history if there is none.
+    """
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
+        self._backup_path = db_path.with_name(f"{db_path.stem}.backup{db_path.suffix}")
+        self.recovery: DatabaseRecovery | None = None
+        self.damaged_copy: Path | None = None
+        self._closed = False
         self._lock = threading.RLock()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._conn = self._open()
+        except sqlite3.DatabaseError as exc:
+            if not _is_corruption(exc):
+                raise
+            logger.error("The history file is damaged: %s", exc)
+            self._conn = self._recover()
+        self._save_backup()
+
+    def _open(self) -> sqlite3.Connection:
+        """Open the file and check it; sqlite3.DatabaseError if it is damaged."""
         self._conn = sqlite3.connect(
             str(self._db_path),
             timeout=10.0,
             check_same_thread=False,
         )
-        self._conn.row_factory = sqlite3.Row
-        self._initialize_schema()
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self._initialize_schema()
+            if not self._is_healthy():
+                damaged = sqlite3.DatabaseError("quick_check failed")
+                damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+                raise damaged
+        except BaseException:
+            self._conn.close()  # Windows cannot rename a file that is still open
+            raise
+        return self._conn
+
+    def _is_healthy(self) -> bool:
+        row = self._conn.execute("PRAGMA quick_check(1);").fetchone()
+        return row is not None and str(row[0]) == "ok"
+
+    def _recover(self) -> sqlite3.Connection:
+        """Set the damaged file aside and open the backup copy, or else a new file."""
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+        self.damaged_copy = self._db_path.with_name(
+            f"{self._db_path.stem}.damaged-{stamp}{self._db_path.suffix}"
+        )
+        self._db_path.replace(self.damaged_copy)
+        self._drop_journals()
+
+        if self._backup_path.is_file():
+            try:
+                shutil.copyfile(self._backup_path, self._db_path)
+                conn = self._open()
+            except (sqlite3.DatabaseError, OSError) as exc:
+                logger.error("The history backup cannot be used: %s", exc)
+                self._db_path.unlink(missing_ok=True)
+                self._drop_journals()
+            else:
+                self.recovery = DatabaseRecovery.FROM_BACKUP
+                logger.warning("History restored from %s.", self._backup_path.name)
+                return conn
+        self.recovery = DatabaseRecovery.STARTED_EMPTY
+        return self._open()
+
+    def _drop_journals(self) -> None:
+        # The journals belong to the damaged file and would be replayed into the new one
+        for suffix in ("-wal", "-shm"):
+            Path(f"{self._db_path}{suffix}").unlink(missing_ok=True)
+
+    def _save_backup(self) -> None:
+        """Copy the healthy database beside itself; a failure never stops the program."""
+        partial = Path(f"{self._backup_path}.tmp")
+        try:
+            partial.unlink(missing_ok=True)
+            with self._lock, closing(sqlite3.connect(str(partial))) as target:
+                self._conn.backup(target)
+            partial.replace(self._backup_path)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("The history backup was not saved: %s", exc)
 
     def _initialize_schema(self) -> None:
         """Apply pragmas and create tables/indexes idempotently."""
@@ -192,6 +299,14 @@ class TaskDatabase:
     def close(self) -> None:
         """Close the underlying SQLite connection safely."""
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                if self._is_healthy():
+                    self._save_backup()
+            except sqlite3.Error as exc:
+                logger.warning("The history was not checked at exit: %s", exc)
             self._conn.close()
 
     def __enter__(self) -> Self:
@@ -209,9 +324,9 @@ class TaskDatabase:
             task_id=str(row["task_id"]),
             url=str(row["url"]),
             final_url=row["final_url"],
-            engine=EngineKind(str(row["engine"])),
-            category=MediaCategory(str(row["category"])),
-            status=TaskStatus(str(row["status"])),
+            engine=_known(EngineKind, row["engine"], EngineKind.TURBO),
+            category=_known(MediaCategory, row["category"], MediaCategory.FILE),
+            status=_known(TaskStatus, row["status"], TaskStatus.FAILED),
             filename=str(row["filename"]),
             site_key=str(row["site_key"]),
             target_path=Path(target_raw) if target_raw else None,
@@ -219,8 +334,8 @@ class TaskDatabase:
             quality_label=str(row["quality_label"]),
             selected_format_id=row["selected_format_id"],
             requested_mode=str(row["requested_mode"]),
-            total_bytes=row["total_bytes"],
-            downloaded_bytes=int(row["downloaded_bytes"]),
+            total_bytes=_as_int(row["total_bytes"]),
+            downloaded_bytes=_as_int(row["downloaded_bytes"]) or 0,
             etag=row["etag"],
             last_modified=row["last_modified"],
             sha256=row["sha256"],
@@ -383,8 +498,8 @@ class TaskDatabase:
             self._conn.commit()
 
     def clear_finished(self) -> int:
-        """Delete completed, skipped, cancelled, and failed records from history."""
+        """Delete every record that is not an active download from history."""
         with self._lock:
-            cursor = self._conn.execute(_SQL_CLEAR_FINISHED)
+            cursor = self._conn.execute(_SQL_CLEAR_FINISHED, _ACTIVE_STATUSES)
             self._conn.commit()
             return cursor.rowcount

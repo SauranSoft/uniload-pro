@@ -261,12 +261,47 @@ def _make_guarded_curl_handler() -> type | None:
 _GUARDED_CURL_HANDLER = _make_guarded_curl_handler()
 
 
-class GuardedYoutubeDL(yt_dlp.YoutubeDL):
-    """YoutubeDL that swaps the curl_cffi handler for the policy-enforcing one."""
+class PlaylistStoppedError(yt_dlp.utils.DownloadError):
+    """Raised by an entry error handler when the rest of the playlist cannot succeed."""
 
-    def __init__(self, params: dict[str, Any], *, enforce_ssrf: bool) -> None:
+
+# (position in the playlist, title or address, error)
+EntryErrorHandler = Callable[[int | None, str, Exception], None]
+
+
+class GuardedYoutubeDL(yt_dlp.YoutubeDL):
+    """YoutubeDL with the policy-enforcing curl_cffi handler and per-entry error handling."""
+
+    def __init__(
+        self,
+        params: dict[str, Any],
+        *,
+        enforce_ssrf: bool,
+        on_entry_error: EntryErrorHandler | None = None,
+    ) -> None:
         self._uniload_enforce = enforce_ssrf
+        self._uniload_on_entry_error = on_entry_error
         super().__init__(params)
+
+    def process_ie_result(
+        self, ie_result: Any, download: bool = True, extra_info: Any = None
+    ) -> Any:
+        """Report a failed playlist entry and go on with the next one.
+
+        The yt-dlp option "ignoreerrors" is not used: it would also hide the error of a
+        single video and does not tell which entry failed.
+        """
+        handler = self._uniload_on_entry_error
+        if handler is None or not extra_info or "playlist_index" not in extra_info:
+            return super().process_ie_result(ie_result, download, extra_info)
+        try:
+            return super().process_ie_result(ie_result, download, extra_info)
+        except PlaylistStoppedError:
+            raise
+        except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
+            title = ie_result.get("title") or ie_result.get("url") or ie_result.get("id")
+            handler(extra_info.get("playlist_index"), str(title or ""), exc)
+            return None
 
     def build_request_director(self, handlers: Any, preferences: Any = None) -> Any:
         guarded = _GUARDED_CURL_HANDLER
@@ -287,6 +322,7 @@ def open_youtube_dl(
     *,
     enforce_ssrf: bool,
     proxy: str | None = None,
+    on_entry_error: EntryErrorHandler | None = None,
 ) -> Iterator[GuardedYoutubeDL]:
     """Open a YoutubeDL whose every connection obeys the SSRF policy while it is open."""
     if enforce_ssrf and not guard_is_available():
@@ -296,6 +332,6 @@ def open_youtube_dl(
     if _deno_path is not None and "js_runtimes" not in params:
         params = {**params, "js_runtimes": {"deno": {"path": _deno_path}}}
     with _enforcement(enforce_ssrf, proxy), GuardedYoutubeDL(
-        params, enforce_ssrf=enforce_ssrf
+        params, enforce_ssrf=enforce_ssrf, on_entry_error=on_entry_error
     ) as ydl:
         yield ydl

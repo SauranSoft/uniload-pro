@@ -34,6 +34,7 @@ from uniload_core.config import (
     CoreConfig,
     FfmpegPin,
 )
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
@@ -398,7 +399,8 @@ class ComponentManager:
                         except OSError as cleanup_exc:
                             logger.debug("Temp ZIP cleanup warning: %s", cleanup_exc)
 
-        raise ComponentError(tr("core.component.install_failed", name=name, error=last_error))
+        reason = describe_error(last_error) if last_error else tr("main.unknown")
+        raise ComponentError(tr("core.component.install_failed", name=name, error=reason))
 
     def _extract_deno(self, zip_path: Path) -> Path:
         """Extract deno.exe atomically into bin_dir."""

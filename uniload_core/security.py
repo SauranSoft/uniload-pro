@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Final
 
 from uniload_core.config import MAX_FILENAME_LENGTH, MAX_URL_LENGTH
+from uniload_core.i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -136,11 +137,11 @@ def _normalize_ascii_hostname(hostname: str) -> str:
     """Normalize a hostname using IDNA ASCII encoding and reject empty/invalid labels."""
     cleaned = hostname.strip().rstrip(".").lower()
     if not cleaned:
-        raise InvalidURLError("URL hostname is empty.")
+        raise InvalidURLError(tr("security.url.no_host"))
     try:
         return cleaned.encode("idna").decode("ascii")
     except UnicodeError as exc:
-        raise InvalidURLError(f"Invalid IDNA hostname: {hostname!r}") from exc
+        raise InvalidURLError(tr("security.url.bad_host", host=hostname)) from exc
 
 
 def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False) -> str:
@@ -154,7 +155,7 @@ def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False
         return ascii_host
 
     if ascii_host in _BLOCKED_HOSTNAMES or ascii_host.endswith(_BLOCKED_HOST_SUFFIXES):
-        raise SSRFBlockedError(f"Blocked local hostname: {ascii_host}")
+        raise SSRFBlockedError(tr("security.internal_address", host=ascii_host))
 
     try:
         literal_ip = ipaddress.ip_address(ascii_host)
@@ -163,7 +164,7 @@ def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False
 
     if literal_ip is not None:
         if _is_forbidden_ip(literal_ip):
-            raise SSRFBlockedError(f"Blocked non-global IP literal: {literal_ip}")
+            raise SSRFBlockedError(tr("security.internal_address", host=literal_ip))
         return ascii_host
 
     _resolve_checked_ips(ascii_host, port)
@@ -175,12 +176,12 @@ def _resolve_checked_ips(ascii_host: str, port: int) -> list[str]:
     try:
         addr_infos = socket.getaddrinfo(ascii_host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise InvalidURLError(f"Failed to resolve hostname: {ascii_host}") from exc
+        raise InvalidURLError(tr("security.dns_failed", host=ascii_host)) from exc
     except OSError as exc:
-        raise InvalidURLError(f"Network resolution error for {ascii_host}: {exc}") from exc
+        raise InvalidURLError(tr("security.dns_failed", host=ascii_host)) from exc
 
     if not addr_infos:
-        raise InvalidURLError(f"No DNS records found for hostname: {ascii_host}")
+        raise InvalidURLError(tr("security.dns_failed", host=ascii_host))
 
     safe_ips: list[str] = []
     for _, _, _, _, sockaddr in addr_infos:
@@ -188,10 +189,10 @@ def _resolve_checked_ips(ascii_host: str, port: int) -> list[str]:
         try:
             resolved_ip = ipaddress.ip_address(raw_ip)
         except ValueError as exc:
-            raise SSRFBlockedError(f"Unrecognized resolved address: {raw_ip}") from exc
+            raise SSRFBlockedError(tr("security.internal_address", host=raw_ip)) from exc
         if _is_forbidden_ip(resolved_ip):
             raise SSRFBlockedError(
-                f"Host {ascii_host} resolves to forbidden IP address {resolved_ip}"
+                tr("security.internal_resolved", host=ascii_host, ip=resolved_ip)
             )
         ip_text = str(resolved_ip)
         if ip_text not in safe_ips:
@@ -210,25 +211,25 @@ def build_resolve_pins(url: str, *, allow_private_ips: bool = False) -> list[str
         return []
     parsed = urllib.parse.urlsplit(url)
     if not parsed.hostname:
-        raise InvalidURLError("URL is missing a valid hostname.")
+        raise InvalidURLError(tr("security.url.no_host"))
     try:
         port = parsed.port
     except ValueError as exc:
-        raise InvalidURLError("URL contains an invalid port number.") from exc
+        raise InvalidURLError(tr("security.url.bad_port")) from exc
     effective_port = port if port is not None else (
         443 if parsed.scheme.lower() == "https" else 80
     )
 
     ascii_host = _normalize_ascii_hostname(parsed.hostname)
     if ascii_host in _BLOCKED_HOSTNAMES or ascii_host.endswith(_BLOCKED_HOST_SUFFIXES):
-        raise SSRFBlockedError(f"Blocked local hostname: {ascii_host}")
+        raise SSRFBlockedError(tr("security.internal_address", host=ascii_host))
     try:
         literal_ip = ipaddress.ip_address(ascii_host)
     except ValueError:
         literal_ip = None
     if literal_ip is not None:
         if _is_forbidden_ip(literal_ip):
-            raise SSRFBlockedError(f"Blocked non-global IP literal: {literal_ip}")
+            raise SSRFBlockedError(tr("security.internal_address", host=literal_ip))
         return []
 
     ips = _resolve_checked_ips(ascii_host, effective_port)
@@ -351,32 +352,32 @@ def validate_url(
     case-sensitive paths and query strings.
     """
     if not isinstance(raw_url, str):
-        raise InvalidURLError("URL must be a string.")
+        raise InvalidURLError(tr("security.url.empty"))
 
     cleaned = raw_url.lstrip("\ufeff").strip()
     if not cleaned:
-        raise InvalidURLError("URL cannot be empty.")
+        raise InvalidURLError(tr("security.url.empty"))
     if len(cleaned) > MAX_URL_LENGTH:
-        raise InvalidURLError(f"URL exceeds maximum length of {MAX_URL_LENGTH} characters.")
+        raise InvalidURLError(tr("security.url.too_long", limit=MAX_URL_LENGTH))
     if _CONTROL_CHARS_RE.search(cleaned):
-        raise InvalidURLError("URL contains illegal control characters.")
+        raise InvalidURLError(tr("security.url.control_chars"))
 
     parsed = urllib.parse.urlsplit(cleaned)
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
-        raise InvalidURLError(f"Unsupported URL scheme: {parsed.scheme!r}")
+        raise InvalidURLError(tr("security.url.bad_scheme"))
 
     if not parsed.hostname:
-        raise InvalidURLError("URL is missing a valid hostname.")
+        raise InvalidURLError(tr("security.url.no_host"))
 
     try:
         port = parsed.port
     except ValueError as exc:
-        raise InvalidURLError("URL contains an invalid port number.") from exc
+        raise InvalidURLError(tr("security.url.bad_port")) from exc
 
     effective_port = port if port is not None else (443 if scheme == "https" else 80)
     if effective_port < 1 or effective_port > 65535:
-        raise InvalidURLError(f"URL port out of range: {effective_port}")
+        raise InvalidURLError(tr("security.url.bad_port"))
 
     if resolve_dns:
         ascii_host = check_ssrf_host(
@@ -416,7 +417,7 @@ def validate_redirect(
     )
     next_scheme = urllib.parse.urlsplit(validated_next).scheme.lower()
     if prev_scheme == "https" and next_scheme == "http":
-        raise SecurityError("Blocked insecure HTTPS-to-HTTP redirect downgrade.")
+        raise SecurityError(tr("security.downgrade"))
     return validated_next
 
 
@@ -614,11 +615,9 @@ def ensure_path_within_base(
     resolved_candidate = candidate_path.resolve()
 
     if not resolved_candidate.is_relative_to(resolved_base):
-        raise PathSecurityError(
-            f"Path traversal blocked: {resolved_candidate} escapes {resolved_base}"
-        )
+        raise PathSecurityError(tr("security.path_outside", path=resolved_candidate))
     if not allow_equal and resolved_candidate == resolved_base:
-        raise PathSecurityError(f"Path must point to a child inside {resolved_base}")
+        raise PathSecurityError(tr("security.path_outside", path=resolved_candidate))
 
     return resolved_candidate
 

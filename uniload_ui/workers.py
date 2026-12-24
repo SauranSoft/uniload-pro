@@ -16,6 +16,7 @@ from PySide6.QtCore import QThread, QTimer, Signal, SignalInstance
 from uniload_core.config import QUALITY_BEST
 from uniload_core.engines import DownloadController, EngineCancelledError
 from uniload_core.engines.cancellation import CANCEL_GRACE_SEC, until_cancelled
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.inspector import InspectionError
 from uniload_core.manager import DownloadManager
@@ -168,7 +169,7 @@ class InspectWorker(BackgroundWorker):
         except EngineCancelledError:
             return
         except (InspectionError, SecurityError, OSError) as exc:
-            self.probe_failed.emit(str(exc))
+            self.probe_failed.emit(describe_error(exc))
         except Exception as exc:
             logger.exception("Unexpected error during URL inspection")
             self.probe_failed.emit(tr("worker.inspect_failed", error=exc))
