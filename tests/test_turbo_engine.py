@@ -18,6 +18,7 @@ import pytest
 
 from uniload_core.config import CoreConfig
 from uniload_core.engines import DownloadController, TurboEngine
+from uniload_core.engines.staging import StagingFolder
 from uniload_core.inspector import LinkInspector
 from uniload_core.models import DownloadTask, MediaCategory, TaskStatus
 from uniload_core.storage import AppPaths, initialize_app_paths
@@ -410,15 +411,14 @@ async def test_parts_from_releases_before_14_resume_or_reset_safely(
 
 
 def test_segment_layout_keeps_matching_parts_and_drops_others(tmp_path: Path) -> None:
-    engine = TurboEngine(_make_isolated_paths(tmp_path), config=_test_config())
     staging = tmp_path / "stage"
     staging.mkdir()
     (staging / "part_00.dat").write_bytes(b"abc")
     (staging / "layout.json").write_text('{"segments": 4}', encoding="utf-8")
 
-    engine._sync_segment_layout(staging, 4, 1024 * 1024)
+    StagingFolder(staging).use_layout(4)
     assert (staging / "part_00.dat").read_bytes() == b"abc"
 
-    engine._sync_segment_layout(staging, 16, 1024 * 1024)
+    StagingFolder(staging).use_layout(16)
     assert not (staging / "part_00.dat").exists()
     assert (staging / "layout.json").read_text(encoding="utf-8") == '{"segments": 16}'

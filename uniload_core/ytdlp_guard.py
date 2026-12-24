@@ -19,6 +19,7 @@ cannot be installed, guarded sessions refuse to start (fail closed).
 from __future__ import annotations
 
 import logging
+import re
 import socket
 import threading
 import urllib.parse
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_CURL_MAX_REDIRECTS: Final[int] = 5
+_HALF_CHARACTER_RE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 _state_lock = threading.Lock()
 _enforcing_sessions = 0
@@ -322,6 +324,16 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
             handler(extra_info.get("playlist_index"), entry_label(ie_result), exc)
             return None
+
+    def process_video_result(self, info_dict: Any, download: bool = True) -> Any:
+        """Repair a title that the site has cut in the middle of an emoji.
+
+        Half of a character can be neither in the name of a file nor in a command of FFmpeg.
+        """
+        title = info_dict.get("title")
+        if isinstance(title, str) and _HALF_CHARACTER_RE.search(title):
+            info_dict["title"] = _HALF_CHARACTER_RE.sub("", title).strip()
+        return super().process_video_result(info_dict, download)
 
     def build_request_director(self, handlers: Any, preferences: Any = None) -> Any:
         guarded = _GUARDED_CURL_HANDLER

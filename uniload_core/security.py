@@ -56,9 +56,11 @@ _WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
     }
 )
 
-_CONTROL_CHARS_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
-# Unicode categories that are invisible or reorder text (RTLO "exe.jpg" spoofing, ZWSP)
-_INVISIBLE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Zl", "Zp"})
+# Halves of surrogate pairs cannot be sent or stored any more than control characters
+_CONTROL_CHARS_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+# Unicode categories that are invisible or reorder text (RTLO "exe.jpg" spoofing, ZWSP),
+# and halves of surrogate pairs, which no file name can have
+_INVISIBLE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 _JWT_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(
     r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$"
 )
@@ -88,6 +90,7 @@ _MEDIA_INFO_NESTED_KEYS: Final[tuple[str, ...]] = (
 )
 
 _HASH_CHUNK_BYTES: Final[int] = 1024 * 1024
+_MAX_SHOWN_HOST: Final[int] = 100
 
 
 class SecurityError(ValueError):
@@ -133,15 +136,58 @@ def is_forbidden_ip_text(raw_ip: str) -> bool:
         return True
 
 
-def _normalize_ascii_hostname(hostname: str) -> str:
-    """Normalize a hostname using IDNA ASCII encoding and reject empty/invalid labels."""
-    cleaned = hostname.strip().rstrip(".").lower()
-    if not cleaned:
-        raise InvalidURLError(tr("security.url.no_host"))
+def _bad_host_error(hostname: str) -> InvalidURLError:
+    """Describe a wrong site address; characters that nobody can see are spelled out."""
+    shown = "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in hostname)
+    if len(shown) > _MAX_SHOWN_HOST:
+        shown = f"{shown[:_MAX_SHOWN_HOST]}…"
+    return InvalidURLError(tr("security.url.bad_host", host=shown))
+
+
+def _hostname_to_ascii(hostname: str) -> str:
+    """Convert an international name as browsers do: straße.de is not strasse.de."""
+    # Most links do not need its tables, which take a while to load
+    import idna  # noqa: PLC0415
+
     try:
-        return cleaned.encode("idna").decode("ascii")
+        return idna.encode(hostname, uts46=True).decode("ascii")
+    except idna.IDNAError:
+        # The standard forbids emoji and "_" in such names, but browsers open them
+        mapped = idna.uts46_remap(hostname, std3_rules=False)
+        if "\u200c" in mapped or "\u200d" in mapped:
+            raise  # Invisible, and a name that has them is another name
+        return ".".join(
+            label if label.isascii() else f"xn--{label.encode('punycode').decode('ascii')}"
+            for label in mapped.split(".")
+        )
+
+
+def _normalize_ascii_hostname(hostname: str) -> str:
+    """Return a hostname in ASCII, in small letters; reject empty and invalid ones."""
+    cleaned = hostname.strip()
+    try:
+        ascii_host = cleaned if cleaned.isascii() else _hostname_to_ascii(cleaned)
+        ascii_host = ascii_host.rstrip(".").lower()
+        if not ascii_host:
+            raise InvalidURLError(tr("security.url.no_host"))
+        return ascii_host.encode("idna").decode("ascii")  # Checks the length of the parts
     except UnicodeError as exc:
-        raise InvalidURLError(tr("security.url.bad_host", host=hostname)) from exc
+        raise _bad_host_error(hostname) from exc
+
+
+def _typed_hostname(parsed: urllib.parse.SplitResult) -> str | None:
+    """Return the host as it was typed: urllib makes another letter of a final capital sigma."""
+    host = parsed.netloc.rpartition("@")[2]
+    return parsed.hostname if host.startswith("[") else host.partition(":")[0]
+
+
+def _split_url(url: str) -> urllib.parse.SplitResult:
+    """Split a link; urllib refuses addresses like [abc] and letters that hide a slash."""
+    try:
+        return urllib.parse.urlsplit(url)
+    except ValueError as exc:
+        address = re.split(r"[/?#]", url.partition("//")[2], maxsplit=1)[0]
+        raise _bad_host_error(address.rpartition("@")[2]) from exc
 
 
 def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False) -> str:
@@ -362,12 +408,13 @@ def validate_url(
     if _CONTROL_CHARS_RE.search(cleaned):
         raise InvalidURLError(tr("security.url.control_chars"))
 
-    parsed = urllib.parse.urlsplit(cleaned)
+    parsed = _split_url(cleaned)
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
         raise InvalidURLError(tr("security.url.bad_scheme"))
 
-    if not parsed.hostname:
+    hostname = _typed_hostname(parsed)
+    if not hostname:
         raise InvalidURLError(tr("security.url.no_host"))
 
     try:
@@ -381,12 +428,12 @@ def validate_url(
 
     if resolve_dns:
         ascii_host = check_ssrf_host(
-            parsed.hostname,
+            hostname,
             effective_port,
             allow_private_ips=allow_private_ips,
         )
     else:
-        ascii_host = _normalize_ascii_hostname(parsed.hostname)
+        ascii_host = _normalize_ascii_hostname(hostname)
 
     host_part = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
     port_part = f":{port}" if port is not None else ""
@@ -409,6 +456,7 @@ def validate_redirect(
 ) -> str:
     """Validate a redirect target against SSRF and HTTPS-to-HTTP downgrade."""
     prev_scheme = urllib.parse.urlsplit(previous_url).scheme.lower()
+    _split_url(next_url)  # urljoin would fail without an explanation
     resolved_target = urllib.parse.urljoin(previous_url, next_url)
     validated_next = validate_url(
         resolved_target,

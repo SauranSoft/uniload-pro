@@ -47,6 +47,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_core/engines/__init__.py",
     "uniload_core/engines/base.py",
     "uniload_core/engines/cancellation.py",
+    "uniload_core/engines/staging.py",
     "uniload_core/engines/turbo_engine.py",
     "uniload_core/engines/media_engine.py",
     "uniload_ui/__init__.py",
@@ -55,8 +56,11 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_ui/components_dialog.py",
     "uniload_ui/help_window.py",
     "uniload_ui/app_update_dialog.py",
+    "uniload_ui/new_link_dialog.py",
+    "uniload_ui/risky_files.py",
     "uniload_core/app_update.py",
     "uniload_core/error_text.py",
+    "uniload_core/file_marks.py",
     "scripts/sign_update.py",
     "installer/UniLoadPro.iss",
     "installer/Kazakh.isl",
@@ -79,6 +83,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "uniload_ui/about_dialog.py",
     "tests/__init__.py",
     "tests/conftest.py",
+    "tests/file_site.py",
     "tests/test_security.py",
     "tests/test_storage_and_db.py",
     "tests/test_media_and_components.py",
@@ -93,6 +98,11 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_app_update.py",
     "tests/test_core_15_1.py",
     "tests/test_core_15_2.py",
+    "tests/test_core_15_2_1.py",
+    "tests/test_history_15_2_1.py",
+    "tests/test_security_15_2_1.py",
+    "tests/test_table_15_2_1.py",
+    "tests/test_ui_15_2_1.py",
     "tests/test_ui_15_2.py",
     "tests/test_ui_15_1.py",
     "tests/test_ui_accessibility.py",
@@ -273,8 +283,8 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.2.0":
-        errors.append(f"Ожидалась версия 15.2.0, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "15.2.1":
+        errors.append(f"Ожидалась версия 15.2.1, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:

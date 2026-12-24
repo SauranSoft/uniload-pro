@@ -24,6 +24,7 @@ from uniload_core.engines.base import (
     ProgressThrottler,
 )
 from uniload_core.error_text import describe_media_error
+from uniload_core.file_marks import MAX_FILE_BYTES
 from uniload_core.i18n import tr
 from uniload_core.models import (
     DownloadTask,
@@ -377,7 +378,7 @@ class MediaEngine:
             _stop_if_cancelled()
             chain = list(_error_chain(exc))
             if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
-                stop_reason = tr("core.media.disk_full")
+                stop_reason = tr("core.disk.full")
                 raise PlaylistStoppedError(stop_reason) from exc
             reason = blocked_reason or describe_media_error(str(exc))
             blocked_reason = None
@@ -426,7 +427,11 @@ class MediaEngine:
                 _check_disk_space()
                 total = data.get("total_bytes") or data.get("total_bytes_estimate")
                 downloaded = int(data.get("downloaded_bytes") or 0)
-                total_int = int(total) if isinstance(total, (int, float)) and total > 0 else None
+                total_int = (
+                    int(total)
+                    if isinstance(total, (int, float)) and 0 < total <= MAX_FILE_BYTES
+                    else None
+                )
                 percent = (
                     max(0, min(100, int((downloaded * 100) / total_int)))
                     if total_int

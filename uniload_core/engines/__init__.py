@@ -8,6 +8,7 @@ from uniload_core.engines.base import (
     EngineError,
     ProgressCallback,
     ProgressThrottler,
+    RemoteFileChangedError,
     format_eta,
     format_speed,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "MediaEngine",
     "ProgressCallback",
     "ProgressThrottler",
+    "RemoteFileChangedError",
     "TurboEngine",
     "build_ytdlp_format_selector",
     "format_eta",

@@ -19,7 +19,11 @@ MESSAGES: Final[dict[str, str]] = {
         "again."
     ),
     "storage.error.move_failed": (
-        "Could not move the finished file to the download folder: {error}"
+        "The file is downloaded and safe, but it was not moved to the folder {folder}: {error}. "
+        "Choose Move again or Save to another folder."
+    ),
+    "storage.error.read_only": (
+        "Files cannot be written to this folder: {path}. Choose another folder in Settings."
     ),
     "security.url.empty": "The link is empty.",
     "security.url.too_long": "The link is longer than {limit} characters.",
@@ -67,7 +71,6 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.unsupported": "no video that can be downloaded was found on this page",
     "media.error.no_format": "the site did not offer the video in the chosen quality",
     "media.error.unavailable": "the video is unavailable",
-    "core.media.disk_full": "The disk is full.",
     "core.media.playlist_failed": "Playlist videos not downloaded: {count}",
     "core.media.playlist_failed_more": "and {count} more",
     "core.media.playlist_interrupted": (
@@ -81,6 +84,11 @@ MESSAGES: Final[dict[str, str]] = {
         "The history file was damaged. The program restored the history and settings from the "
         "backup copy; the latest records may be missing. Downloaded files are not "
         "affected.\n\nThe damaged file was kept: {path}"
+    ),
+    "main.recovery.lost": (
+        "The history file was missing or empty. The program restored the history and settings "
+        "from the backup copy; the latest records may be missing. Downloaded files are not "
+        "affected."
     ),
     "main.recovery.empty": (
         "The history file was damaged and there is no backup copy. The history and settings "
@@ -119,6 +127,7 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.ok": "OK",
     "settings.cancel": "Cancel",
     "settings.reset_default": "Default",
+    "settings.not_saved_title": "The settings were not saved",
     "settings.saved_status": "Settings saved",
     "settings.busy_title": "Download in progress",
     "settings.busy_text": (
@@ -213,6 +222,21 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
+        "15.2.1\n"
+        "• If the file on the server is replaced, the program downloads the new version from the "
+        "start and tells you. Before, parts of two versions could be joined.\n"
+        "• A Wi-Fi sign-in page no longer ends up inside a downloaded file.\n"
+        "• After a dropped connection, a refusal of the server or a power failure the downloaded "
+        "part stays. Use a new link… in the Download menu continues from another link.\n"
+        "• A finished file that could not be put in its folder stays on the computer. Move again "
+        "and Save to another folder… put it in place.\n"
+        "• The history and settings are restored from the backup copy even if their file is "
+        "empty or missing.\n"
+        "• The list of downloads refreshes at once; the focus and the selected row stay where "
+        "they are.\n"
+        "• The question before opening a risky file covers 161 file types instead of 55.\n"
+        "\n"
+        "15.2.0\n"
         "• A playlist downloads to the end: private and removed videos are skipped and listed "
         "when it is done.\n"
         "• A long download over a weak connection does not give up: the count of attempts "
@@ -264,6 +288,17 @@ MESSAGES: Final[dict[str, str]] = {
     "core.component.binaries_missing": (
         "ffmpeg.exe and ffprobe.exe were not found in the FFmpeg archive."
     ),
+    "core.db.disk_full": (
+        "The disk with the program's data is full. Free some space and try again."
+    ),
+    "core.db.locked": (
+        "Another program is using the file with the history and settings. Close it and try again."
+    ),
+    "core.db.unavailable": "The file with the history and settings can't be used: {reason}.",
+    "core.db.move_interrupted": (
+        "The file is downloaded, but the program was closed before it reached its folder. Choose "
+        "Move again or Save to another folder."
+    ),
     "core.db.interrupted": (
         "Download interrupted: the program was closed or crashed. Choose “Download again” "
         "to continue where it stopped."
@@ -279,6 +314,11 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Operation cancelled by the user.",
     "core.internal_error": "Internal error: {error_type}: {error}",
     "core.progress.error": "Error: {reason}",
+    "core.part_kept": (
+        "The downloaded part is kept for 7 days. Choose Download again to continue, or Use a new "
+        "link if this link no longer works."
+    ),
+    "core.disk.full": "The disk is full.",
     "core.disk.insufficient": (
         "Not enough disk space: {free_mb} MB available, {required_mb} MB required."
     ),
@@ -318,27 +358,32 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.mode_multi": "Turbo, {threads} threads",
     "core.turbo.mode_single": "Safe single-thread mode",
     "core.turbo.verifying": "Verifying integrity: {name}",
-    "core.turbo.segment_incomplete": "Segment {index} is incomplete ({size}/{expected} bytes).",
-    "core.turbo.rate_limited": "The server limited the speed (HTTP {status}).",
-    "core.turbo.segment_failed": "Segment {index} failed: {error}",
     "core.turbo.assembling": "Merging parts: {name}",
     "core.turbo.bad_redirect": "Invalid redirect without a Location header.",
     "core.turbo.http_error": "The server returned HTTP error {status}.",
-    "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
-    "core.turbo.segment_status": "Unexpected HTTP status for a segment: {status}.",
-    "core.turbo.content_range_mismatch": "The Content-Range header does not match the request.",
-    "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
-    "core.turbo.segment_redirects": "Too many redirects while downloading a segment.",
-    "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
-    "core.turbo.resume_bad_range": (
-        "The server returned a wrong range while resuming; the file will be downloaded "
-        "again."
+    "core.turbo.page_instead": (
+        "The server sent a web page instead of the file. The network may be asking you to sign "
+        "in: open this site in a browser, then try again."
     ),
+    "core.turbo.file_changed": (
+        "The file on the server has changed, so the download started over."
+    ),
+    "core.turbo.moving": "Moving to the folder: {name}",
+    "core.turbo.file_busy": "Another program is using {name}, trying to move it again.",
+    "core.turbo.other_file": (
+        "The new link leads to another file. The previous link was kept."
+    ),
+    "core.turbo.link_cannot_resume": (
+        "The server of the new link can't continue a download where it stopped. The previous "
+        "link was kept."
+    ),
+    "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
+    "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
+    "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
     "core.turbo.oversized": (
         "The server sent more data than it announced ({total} bytes); the download was "
         "stopped."
     ),
-    "core.turbo.connection_dropped": "The connection dropped ({downloaded}/{total} bytes).",
     "core.turbo.requests_limited": "The server limited requests (HTTP {status}).",
     "core.turbo.download_error": "File download error: {error}",
     "core.component.downloading": "Downloading {name} {version} ({arch})...",
@@ -409,6 +454,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.busy_title": "Download in progress",
     "main.busy_text": "Wait for the current download to finish or stop it first.",
     "main.starting": "Starting download...",
+    "main.moving": "Moving the finished file...",
+    "main.save_elsewhere_title": "Where to save {name}",
     "main.import.pick_title": "Choose a file with a list of links",
     "main.import.filter": "Text files (*.txt)",
     "main.import.error_title": "Import error",
@@ -435,10 +482,10 @@ MESSAGES: Final[dict[str, str]] = {
     "main.folder_opened": "Folder opened: {path}",
     "main.file_missing_title": "File not found",
     "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
-    "main.risky_title": "Run a program",
+    "main.risky_title": "Open this file?",
     "main.risky_text": (
-        "“{name}” is an executable file, script or disk image downloaded from the internet "
-        "({source}).\n\nOpen it only if you trust the source."
+        "“{name}” was downloaded from the internet ({source}). Files of this type can run "
+        "programs and change Windows settings.\n\nOpen it only if you trust the source."
     ),
     "main.unknown_source": "unknown source",
     "main.file_opened": "File opened: {name}",
@@ -450,10 +497,19 @@ MESSAGES: Final[dict[str, str]] = {
         "disk."
     ),
     "main.deleted": "Entry removed from the history (the file on the disk was kept).",
+    "main.delete_text_saved": (
+        "Remove the entry “{name}” from the history?\nThe downloaded data is deleted with it: "
+        "{size}. You won't be able to continue this download."
+    ),
+    "main.deleted_saved": "The entry and the downloaded data were deleted.",
     "main.clear_title": "Clear history",
     "main.clear_text": (
         "Remove finished and failed entries from the list?\nDownloaded files stay in their "
         "folders."
+    ),
+    "main.clear_text_saved": (
+        "Remove finished and failed entries from the list?\nDownloaded files stay in their "
+        "folders. Unfinished downloads are removed with their downloaded parts: {size}."
     ),
     "main.cleared": "History entries cleared: {count}",
     "main.close_busy_yes": "Stop and exit",
@@ -462,6 +518,10 @@ MESSAGES: Final[dict[str, str]] = {
         "7 days. To continue, select this entry in the list and choose Download again."
     ),
     "main.closing": "Finishing the active download...",
+    "main.start_failed": (
+        "The program can't open its history and settings, so it did not start.\n\n{reason}"
+    ),
+    "main.history_failed_title": "The history was not changed",
     "main.crash_title": "Unexpected error",
     "main.crash_text": (
         "{error}\n\nThe details were written to the program log. If the error repeats, "
@@ -550,6 +610,9 @@ MESSAGES: Final[dict[str, str]] = {
     "table.menu.open": "Open file",
     "table.menu.reveal": "Show in File Explorer",
     "table.menu.retry": "Download again",
+    "table.menu.move_again": "Move again",
+    "table.menu.save_elsewhere": "Save to another folder…",
+    "table.menu.new_link": "Use a new link…",
     "table.menu.copy_sha": "Copy SHA-256",
     "table.menu.copy_url": "Copy link",
     "table.menu.delete": "Remove from list",
@@ -574,6 +637,15 @@ MESSAGES: Final[dict[str, str]] = {
     "details.verifying": "Verifying integrity...",
     "details.preparing": "Preparing the file...",
     "details.sha_computing": "Calculated after completion",
+    # New link for an unfinished download
+    "new_link.title": "New link",
+    "new_link.file": "File: {name}",
+    "new_link.text": (
+        "{downloaded} of {total} downloaded. Paste a new link to the same file. The program "
+        "checks it and continues where it stopped."
+    ),
+    "new_link.label": "&New link:",
+    "new_link.continue": "Continue download",
     # New download window
     "add.quality.best": "Best",
     "add.window_title": "New download — UniLoad Pro",

@@ -49,6 +49,7 @@ HELP_DIR: Final[Path] = Path(__file__).resolve().parent / "help"
 # Topics the program's windows open with F1
 TOPIC_START: Final[str] = "start"
 TOPIC_ADD: Final[str] = "add"
+TOPIC_RESUME: Final[str] = "resume"
 TOPIC_COMPONENTS: Final[str] = "components"
 TOPIC_ABOUT: Final[str] = "about"
 SETTINGS_TOPICS: Final[tuple[str, ...]] = (
