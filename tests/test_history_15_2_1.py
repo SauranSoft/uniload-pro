@@ -19,6 +19,7 @@ from tests.file_site import (
     SIZE,
     Site,
     content_of,
+    data_files,
     download,
     files_of,
     history_is_held,
@@ -314,6 +315,9 @@ def test_after_a_crash_the_list_shows_how_much_is_downloaded(tmp_path: Path, sit
     with open_manager(tmp_path) as manager:
         task = interrupted_download(manager, site)
         saved = manager.saved_bytes()
+        # The last bytes were not confirmed yet, so they are downloaded again
+        with data_files(manager)[0].open("ab") as part:
+            part.write(b"?" * 5000)
         # What the history has while a download is running
         task.status, task.downloaded_bytes, task.error_message = TaskStatus.DOWNLOADING, 0, None
         manager.db.upsert_task(task)

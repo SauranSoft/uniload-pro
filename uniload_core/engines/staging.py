@@ -230,9 +230,9 @@ class StagingFolder:
         return PartFile(self.path / f"part_{index:02d}.dat")
 
     def saved_bytes(self) -> int:
-        """Bytes downloaded so far, in all parts."""
+        """Bytes with which a download can go on, in all parts."""
         parts = [*self.path.glob(_PART_PATTERN), self.payload.path]
-        return sum(PartFile(path).size for path in parts)
+        return sum(PartFile(path).confirmed_size for path in parts)
 
     # --- Which file the data belongs to -------------------------------------------------
 

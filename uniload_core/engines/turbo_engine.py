@@ -588,7 +588,7 @@ class TurboEngine:
         return SavedData.PART if staging.saved_bytes() else SavedData.NONE
 
     def saved_bytes(self, task_id: str) -> int:
-        """Return how many bytes of the file of a task are on the disk."""
+        """Return with how many bytes of its file a task can go on."""
         return self._staging_of(task_id).saved_bytes()
 
     async def check_new_link(
