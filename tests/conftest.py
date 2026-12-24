@@ -1,4 +1,4 @@
-"""Shared test setup: the asyncio loop curl_cffi needs on Windows, and real fonts for Qt."""
+"""Shared test setup: event loop and fonts for Windows, and no files in the user's folders."""
 
 from __future__ import annotations
 
@@ -7,6 +7,11 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
+
+from uniload_core import storage
+from uniload_core.models import MediaCategory
 
 if sys.platform == "win32":
     # Qt's offscreen platform does not look for the Windows fonts. Without them every letter
@@ -25,3 +30,17 @@ def pytest_asyncio_loop_factories(
     if sys.platform == "win32":
         return {"selector": asyncio.SelectorEventLoop}
     return {"default": asyncio.new_event_loop}
+
+
+@pytest.fixture(autouse=True)
+def explorer_folders(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Downloads made by tests must not end up in the real Videos, Music and Downloads."""
+    root = tmp_path_factory.mktemp("explorer")
+
+    def folder(category: MediaCategory) -> Path:
+        return root / category.value
+
+    monkeypatch.setattr(storage, "get_explorer_folder", folder)
+    return root
