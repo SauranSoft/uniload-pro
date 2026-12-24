@@ -139,6 +139,8 @@ The Download folders section shows where files are saved. Double-click a folder 
 | Cancelled | The download was cancelled |
 | Error | The download failed; the reason is on the details panel |
 
+You can read the list in peace during a download: when it ends, the focus and the selected row stay where they are. If the focus was on Pause, Cancel or Start over, it moves to the link field, because these buttons are switched off then.
+
 **At the bottom is the details panel** for the selected or current download. Details (Ctrl+I) shows the engine, size, path on disk, link and SHA-256.
 
 **The status bar** shows free disk space and the state of the FFmpeg and Deno components.
@@ -156,7 +158,7 @@ Inside these folders, files are sorted into per-site subfolders, for example `Vi
 
 **Files with the same name are not overwritten.** If a file with the same name and the same size already exists, the download is skipped. If the file is different, a number is added to the new file's name: `file (1).zip`.
 
-**Protection from dangerous files.** Downloaded files get the Windows "from the internet" mark, so Windows SmartScreen checks them when they are run. UniLoad Pro also asks for confirmation before it opens a program, script or disk image.
+**Protection from dangerous files.** Downloaded files get the Windows "from the internet" mark, so Windows SmartScreen checks them when they are run. UniLoad Pro also asks for confirmation before it opens a file that can run a program or change Windows settings: programs, scripts, disk images, shortcuts, documents with macros. The list also has every file type that Outlook blocks.
 
 **Checksum.** SHA-256 is computed for every downloaded file. Copy it and compare it with the checksum on the file author's site: if they match, the file has not been altered.
 
@@ -251,6 +253,7 @@ UniLoad Pro protects your computer and your home network:
 - **Sign-in data.** When a site redirects to another site, sign-in data and cookies are not passed on.
 - **Safe file names.** Characters and reserved names that Windows forbids are replaced.
 - **The "from the internet" mark.** Downloaded files are marked the same way a browser marks them.
+- **yt-dlp plugins.** If other yt-dlp plugins are installed on the computer, UniLoad Pro does not load them.
 
 **Downloading from devices at home.** UniLoad Pro cannot download from your own network storage or router: the protection is always on and cannot be turned off. Open such a file in File Explorer or a browser. The Local network button of versions up to 15.0 is gone, and its earlier state has no effect.
 

@@ -84,7 +84,7 @@ ZIP-архив больше не собирается по умолчанию: �
 1. Собрать установщик (`--installer`) и выложить его на сайт.
 2. Подписать манифест:
    ```powershell
-   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.2.0_Setup_win_amd64.exe --version 15.2.0 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.2.0/UniLoadPro_v15.2.0_Setup_win_amd64.exe --notes notes.json --out site\uniload
+   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.2.1_Setup_win_amd64.exe --version 15.2.1 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.2.1/UniLoadPro_v15.2.1_Setup_win_amd64.exe --notes notes.json --out site\uniload
    ```
 3. Создать выпуск `vX.Y.Z` в GitHub Releases и приложить установщик, `SHA256SUMS.txt`,
    `manifest.json` и `manifest.json.sig`. Программа берёт описание по адресу `UPDATE_SITE_BASE`
@@ -134,9 +134,10 @@ ZIP-архив больше не собирается по умолчанию: �
 
 ## Данные пользователя
 
-`%LOCALAPPDATA%\UniLoadPro`: `state.db` (история и настройки), `logs\` (ссылки в журнале маскируются),
-`staging\` (недокачанные части хранятся 7 дней), `bin\` (FFmpeg), `uniload.lock`
-(защита от второго экземпляра).
+`%LOCALAPPDATA%\UniLoadPro`: `state.db` (история и настройки), `state.backup.db` и
+`state.backup-old.db` (последняя и вчерашняя копии), `logs\` (ссылки в журнале маскируются),
+`staging\` (недокачанные части хранятся 7 дней, готовые файлы ждут там переноса в свою папку),
+`bin\` (FFmpeg), `uniload.lock` (защита от второго экземпляра).
 
 Папки загрузки по умолчанию: «Видео» и «Музыка» Windows, `Загрузки\UniLoad`; их можно
 сменить в окне «Настройки».
@@ -156,7 +157,7 @@ ZIP-архив больше не собирается по умолчанию: �
 | 15.0 ✅ | Установщик, обновление программы с подписью Саурансофт |
 | 15.1 ✅ | Критические исправления: сжатые файлы, быстрая отмена, списки с клавиатуры, сообщения об обновлениях, крупный текст |
 | 15.2 ✅ | Надёжность: плейлисты, повторные попытки, восстановление истории, расширения файлов, перевод ошибок |
-| 15.2.1 | Целость файлов и истории: сверка с сервером при докачке, сохранность готового файла, резервная копия, быстрая таблица |
+| 15.2.1 ✅ | Целость файлов и истории: сверка с сервером при докачке, сохранность готового файла, резервная копия, быстрая таблица |
 | 15.2.2 | Видео и обрывы связи: ожидание интернета, системный прокси и VPN, отмена FFmpeg, прямые эфиры |
 | 15.3 | Удобство: очередь загрузок, полная история и сортировка, размер окна, сигнал на панели задач |
 | 15.x | Почта для обратной связи и сайт (адрес обновлений), проверка казахского текста носителем языка |

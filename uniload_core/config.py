@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final
 
 APP_NAME: Final[str] = "UniLoad Pro"
-APP_VERSION_NUMBER: Final[str] = "15.2.0"
+APP_VERSION_NUMBER: Final[str] = "15.2.1"
 # "beta.1", "rc.1", or "" for the final release
 APP_PRERELEASE: Final[str] = ""
 APP_FULL_VERSION: Final[str] = APP_VERSION_NUMBER + (f"-{APP_PRERELEASE}" if APP_PRERELEASE else "")

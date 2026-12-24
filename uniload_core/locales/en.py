@@ -222,6 +222,21 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
+        "15.2.1\n"
+        "• If the file on the server is replaced, the program downloads the new version from the "
+        "start and tells you. Before, parts of two versions could be joined.\n"
+        "• A Wi-Fi sign-in page no longer ends up inside a downloaded file.\n"
+        "• After a dropped connection, a refusal of the server or a power failure the downloaded "
+        "part stays. Use a new link… in the Download menu continues from another link.\n"
+        "• A finished file that could not be put in its folder stays on the computer. Move again "
+        "and Save to another folder… put it in place.\n"
+        "• The history and settings are restored from the backup copy even if their file is "
+        "empty or missing.\n"
+        "• The list of downloads refreshes at once; the focus and the selected row stay where "
+        "they are.\n"
+        "• The question before opening a risky file covers 161 file types instead of 55.\n"
+        "\n"
+        "15.2.0\n"
         "• A playlist downloads to the end: private and removed videos are skipped and listed "
         "when it is done.\n"
         "• A long download over a weak connection does not give up: the count of attempts "
