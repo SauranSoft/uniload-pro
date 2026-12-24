@@ -117,13 +117,17 @@ def retry_while_busy[T](
         time.sleep(_BUSY_POLL_SEC)
 
 
-def write_atomically(path: Path, text: str) -> None:
-    """Replace a small file so that a power failure leaves the old or the new text whole."""
+def write_atomically(path: Path, text: str, *, wait: bool = True) -> None:
+    """Replace a small file so that a power failure leaves the old or the new text whole.
+
+    Without waiting for the disk it can also leave the file damaged.
+    """
     temporary = path.with_name(f"{path.name}.tmp")
     with temporary.open("w", encoding="utf-8") as handle:
         handle.write(text)
         handle.flush()
-        os.fsync(handle.fileno())
+        if wait:
+            os.fsync(handle.fileno())
     retry_while_busy(lambda: os.replace(temporary, path))
 
 

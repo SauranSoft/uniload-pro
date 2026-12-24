@@ -311,9 +311,49 @@ def test_a_complete_but_unconfirmed_file_is_not_taken_for_ready(
         with payload.open("ab") as file:
             file.write(bytes(SIZE - payload.stat().st_size))
         site.can_resume = False
-        (payload.parent / "manifest.json").unlink()
+        manifest = payload.parent / "manifest.json"
+        text = manifest.read_text(encoding="utf-8")
+        assert '"can_resume": true' in text
+        manifest.write_text(text.replace("true", "false"), encoding="utf-8")
         done = download(manager, site.url, task_id=task.task_id)
     assert content_of(done) == OLD
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("manifest", [None, "", "\0" * 100, "[]"])
+def test_data_of_an_unknown_file_is_not_continued(
+    tmp_path: Path, site: Site, threads: int, manifest: str | None
+) -> None:
+    with open_manager(tmp_path, threads) as manager:
+        task = interrupted_download(manager, site)
+        path = data_files(manager)[0].parent / "manifest.json"
+        path.unlink()
+        if manifest is not None:
+            path.write_text(manifest, encoding="utf-8")
+        site.publish_new()
+        done = download(manager, site.url, task_id=task.task_id)
+    assert content_of(done) == NEW
+
+
+@pytest.mark.parametrize(("size", "waits"), [(2000, 2), (9 * 1024 * 1024, 7)])
+def test_small_files_do_not_wait_for_the_disk_more_than_needed(
+    tmp_path: Path, site: Site, monkeypatch: pytest.MonkeyPatch, size: int, waits: int
+) -> None:
+    """Six waits for every file made a list of small ones twice as slow."""
+    flushed: list[int] = []
+    real_fsync = os.fsync
+
+    def fsync(descriptor: int) -> None:
+        real_fsync(descriptor)
+        flushed.append(os.fstat(descriptor).st_size)
+
+    site.body = bytes(range(250)) * (size // 250)
+    with open_manager(tmp_path, 1) as manager:
+        monkeypatch.setattr(os, "fsync", fsync)
+        task = download(manager, site.url)
+    assert content_of(task) == site.body
+    assert len(site.body) in flushed  # The data itself always waits
+    assert len(flushed) <= waits
 
 
 # --- A finished file that does not get into its folder ---------------------------------
@@ -476,6 +516,7 @@ def test_a_half_written_copy_is_removed_at_the_next_start(
         (row,) = manager.list_history()
         assert row.status == TaskStatus.FAILED
         assert row.error_message == tr("core.db.move_interrupted")
+        assert row.downloaded_bytes == SIZE
         assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
     assert site.paths == []
 

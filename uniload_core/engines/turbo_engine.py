@@ -554,7 +554,7 @@ class TurboEngine:
             downloaded_bytes=payload.size,
             total_bytes=job.marks.size or payload.size,
         )
-        await asyncio.to_thread(payload.flush)
+        await asyncio.to_thread(payload.settle)
         algo, checksum = job.checksum
         check = functools.partial(
             _verify_and_hash_sync,
@@ -802,7 +802,9 @@ class TurboEngine:
         """Keep what an earlier attempt left if it belongs to the same file."""
         staging = job.staging
         saved = staging.load_marks()
-        if saved is not None:
+        if saved is None:
+            staging.clear()  # Nobody knows which file the data belongs to
+        else:
             likeness = saved.compare(job.marks)
             if likeness is Likeness.PAGE and (saved.mime or saved.size):
                 raise EngineError(tr("core.turbo.page_instead"))

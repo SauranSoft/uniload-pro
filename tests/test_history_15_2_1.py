@@ -310,6 +310,21 @@ def test_the_program_starts_while_another_one_holds_the_history(
         assert manager.saved_bytes() > 0
 
 
+def test_after_a_crash_the_list_shows_how_much_is_downloaded(tmp_path: Path, site: Site) -> None:
+    with open_manager(tmp_path) as manager:
+        task = interrupted_download(manager, site)
+        saved = manager.saved_bytes()
+        # What the history has while a download is running
+        task.status, task.downloaded_bytes, task.error_message = TaskStatus.DOWNLOADING, 0, None
+        manager.db.upsert_task(task)
+    with open_manager(tmp_path) as manager:
+        (row,) = manager.list_history()
+        assert row.status == TaskStatus.FAILED
+        assert row.downloaded_bytes == saved > 0
+        assert row.total_bytes == SIZE
+        assert content_of(download(manager, site.url, task_id=row.task_id)) == OLD
+
+
 def test_rows_stay_visible_if_the_file_cannot_be_read(tmp_path: Path, site: Site) -> None:
     with open_manager(tmp_path) as manager:
         task = download(manager, site.url)

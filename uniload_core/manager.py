@@ -166,14 +166,15 @@ class DownloadManager:
         }
         # Rows left "active" by a crash or forced close can never finish: mark them failed
         # (resumable) so their staging data is not pinned forever, then reclaim the rest.
-        not_moved = finished & self._db.get_active_task_ids()
+        active = self._db.get_active_task_ids()
         interrupted = self._db.reconcile_interrupted_tasks()
         if interrupted:
             logger.info("Marked %d interrupted task(s) as failed/resumable.", interrupted)
-        for task_id in not_moved:
-            self._db.update_status(
-                task_id, TaskStatus.FAILED, error_message=tr("core.db.move_interrupted")
-            )
+        for task in filter(None, map(self._db.get_task, active)):
+            task.downloaded_bytes = self.saved_bytes(task.task_id) or task.downloaded_bytes
+            if task.task_id in finished:
+                task.error_message = tr("core.db.move_interrupted")
+            self._db.upsert_task(task)
         keep = finished | self._db.get_preserved_staging_ids(
             max_age_days=RESUMABLE_STAGING_MAX_AGE_DAYS
         )

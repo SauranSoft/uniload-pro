@@ -11,6 +11,9 @@
 After a power failure Windows can show the full length of a file whose last blocks were never
 written; they read as zeros. So the length of the data is not trusted by itself: from time to
 time the data is flushed to the disk and the length reached is recorded beside it.
+
+Every such wait takes a few milliseconds, or tens of them on a hard disk. A list can have
+thousands of small files, so they wait only for what keeps wrong data out of them.
 """
 
 from __future__ import annotations
@@ -45,6 +48,11 @@ _PART_PATTERN: Final[str] = "part_*.dat"
 _CONFIRM_BYTES: Final[int] = 8 * 1024 * 1024
 _CONFIRM_SEC: Final[float] = 10.0
 _JOIN_BUFFER_BYTES: Final[int] = 1024 * 1024
+
+
+def _is_worth_waiting(size: int | None) -> bool:
+    """False if it is easier to download so much again than to wait for the disk every time."""
+    return size is None or size >= _CONFIRM_BYTES
 
 
 class PartFile:
@@ -114,6 +122,11 @@ class PartFile:
         which promises less.
         """
         self._write_record(self.flush(), wait=wait)
+
+    def settle(self) -> None:
+        """Make sure that all the data is on the disk; usually that is known already."""
+        if not self.has_record or self.confirmed_size < self.size:
+            self.confirm()
 
     def begin(self) -> None:
         """Make sure that a record exists before the first new byte is written."""
@@ -200,8 +213,9 @@ class PartWriter:
             with suppress(OSError):
                 await self._file.close()
         # A chunk that was being written when the task was stopped is in the file, not in size
-        if self._part.size != self._confirmed_size and not self._controller.wipe_on_cancel:
-            await self._confirm(wait=True)
+        size = self._part.size
+        if size != self._confirmed_size and not self._controller.wipe_on_cancel:
+            await self._confirm(wait=_is_worth_waiting(size))
 
 
 class StagingFolder:
@@ -253,6 +267,7 @@ class StagingFolder:
                 "content_type": marks.mime,
                 "can_resume": can_resume,
             },
+            wait=_is_worth_waiting(marks.size),
         )
 
     def clear(self) -> None:
@@ -323,7 +338,12 @@ class StagingFolder:
 
     def mark_ready(self, sha256: str) -> None:
         """Remember that the payload is complete and checked."""
-        _write_json(self.path / _READY_NAME, {"size": self.payload.size, "sha256": sha256})
+        size = self.payload.size
+        _write_json(
+            self.path / _READY_NAME,
+            {"size": size, "sha256": sha256},
+            wait=_is_worth_waiting(size),
+        )
 
     def ready_digest(self) -> str | None:
         """Return the SHA-256 of the finished file, or None if there is no finished file."""
@@ -347,5 +367,5 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    write_atomically(path, json.dumps(data))
+def _write_json(path: Path, data: dict[str, Any], *, wait: bool = True) -> None:
+    write_atomically(path, json.dumps(data), wait=wait)
