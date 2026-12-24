@@ -75,6 +75,7 @@ from uniload_ui.explorer_tree import ExplorerTree, TreeFilterKey, open_folder_in
 from uniload_ui.help_window import TOPIC_START, open_help
 from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.new_link_dialog import NewLinkDialog
+from uniload_ui.risky_files import can_run_code
 from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import (
     active_palette,
@@ -102,19 +103,6 @@ logger = logging.getLogger(__name__)
 
 _WINDOW_TITLE = f"{APP_NAME} v{APP_FULL_VERSION}"
 
-# File types that run code (or mount/unpack content that may) when opened; ask first
-_RISKY_OPEN_EXTENSIONS: Final[frozenset[str]] = frozenset(
-    {
-        ".exe", ".msi", ".msp", ".msix", ".msixbundle", ".appx", ".appxbundle",
-        ".appinstaller", ".bat", ".cmd", ".com", ".scr", ".pif", ".cpl", ".msc",
-        ".ps1", ".psm1", ".psd1", ".ps1xml", ".psc1", ".vb", ".vbs", ".vbe", ".js",
-        ".jse", ".wsf", ".wsh", ".wsc", ".sct", ".hta", ".lnk", ".url", ".scf",
-        ".jar", ".reg", ".inf", ".chm", ".dll", ".ocx", ".sys", ".xll", ".application",
-        ".appref-ms", ".settingcontent-ms", ".library-ms", ".search-ms",
-        ".searchconnector-ms", ".diagcab", ".gadget", ".xbap", ".iso", ".img", ".vhd",
-        ".vhdx", ".cab",
-    }
-)
 _START_CHECK_DELAY_MS: Final[int] = 2000
 _LOCK_FILE_NAME: Final[str] = "uniload.lock"
 # Ask before Cancel or Start over throws away at least this much downloaded data
@@ -1077,7 +1065,7 @@ class UniLoadV13Window(QMainWindow):
                 tr("main.file_missing_text", path=task.target_path),
             )
             return
-        if task.target_path.suffix.lower() in _RISKY_OPEN_EXTENSIONS:
+        if can_run_code(task.target_path):
             confirmed = messages.confirm_destructive(
                 self,
                 tr("main.risky_title"),

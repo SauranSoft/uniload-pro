@@ -38,7 +38,12 @@ from uniload_core.models import (
     ProgressSnapshot,
     TaskStatus,
 )
-from uniload_core.security import SSRFBlockedError, sanitize_log_text, validate_url
+from uniload_core.security import (
+    SSRFBlockedError,
+    sanitize_filename,
+    sanitize_log_text,
+    validate_url,
+)
 from uniload_core.settings import AppSettings
 from uniload_core.storage import initialize_app_paths
 
@@ -336,6 +341,20 @@ def test_an_impossible_size_of_a_video_is_not_believed(
     assert task.total_bytes == task.target_path.stat().st_size
     assert shown
     assert all(seen.total_bytes in {None, task.total_bytes} for seen in shown)
+
+
+def test_a_title_cut_in_the_middle_of_an_emoji(
+    download_media: Callable[[str], DownloadTask], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extract = _VideoIE._real_extract
+    monkeypatch.setattr(
+        _VideoIE, "_real_extract", lambda ie, url: {**extract(ie, url), "title": "Клип 😀 \ud83d"}
+    )
+    task = download_media("/video/one")
+    assert task.status == TaskStatus.COMPLETED
+    assert task.target_path is not None
+    assert task.target_path.name == "Клип 😀 [one].mp4"
+    assert sanitize_filename("Клип 😀 \ud83d.mp4") == "Клип 😀.mp4"
 
 
 def test_playlist_without_a_single_video_fails_with_reasons(

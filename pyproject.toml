@@ -9,6 +9,7 @@ dependencies = [
     "curl-cffi>=0.17.1,<0.18",
     "yt-dlp[default]>=2026.12.6",
     "aiofiles>=25.1,<26",
+    "idna>=3.22,<4",
 ]
 
 [project.optional-dependencies]

@@ -467,10 +467,10 @@ MESSAGES: Final[dict[str, str]] = {
     "main.folder_opened": "Folder opened: {path}",
     "main.file_missing_title": "File not found",
     "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
-    "main.risky_title": "Run a program",
+    "main.risky_title": "Open this file?",
     "main.risky_text": (
-        "“{name}” is an executable file, script or disk image downloaded from the internet "
-        "({source}).\n\nOpen it only if you trust the source."
+        "“{name}” was downloaded from the internet ({source}). Files of this type can run "
+        "programs and change Windows settings.\n\nOpen it only if you trust the source."
     ),
     "main.unknown_source": "unknown source",
     "main.file_opened": "File opened: {name}",
