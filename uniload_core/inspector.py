@@ -177,6 +177,19 @@ def parse_positive_int(raw_value: str | None) -> int | None:
     return parsed if parsed > 0 else None
 
 
+def _media_site_key(info: dict[str, Any], fallback: str) -> str:
+    """Return the folder yt-dlp will use: that of the videos, not of the playlist page.
+
+    YouTube playlists come from "YoutubeTab", but their videos are saved to "Youtube".
+    """
+    entries = info.get("entries")
+    first: dict[str, Any] = {}
+    if isinstance(entries, list):
+        first = next((entry for entry in entries if isinstance(entry, dict)), {})
+    key = str(first.get("ie_key") or info.get("extractor_key") or fallback)
+    return sanitize_folder_name("Youtube" if key == "YoutubeTab" else key, fallback=fallback)
+
+
 def _derive_site_key(url: str) -> str:
     """Extract a clean folder-safe site key from a URL hostname."""
     host = urllib.parse.urlsplit(url).hostname or "General"
@@ -444,7 +457,8 @@ class LinkInspector:
 
         filename = _derive_filename(final_url, content_disposition, content_type)
         category = classify_media_category(filename, content_type=content_type)
-        site_key = _derive_site_key(final_url)
+        # The site of the link itself: after a redirect it is often a nameless storage server
+        site_key = _derive_site_key(validated_url)
         final_host = urllib.parse.urlsplit(final_url).hostname
         is_strict_host = host_matches_any(final_host, STRICT_SINGLE_THREAD_DOMAINS)
 
@@ -572,10 +586,7 @@ class LinkInspector:
                 site_key=site_key,
             )
 
-        extractor_key = sanitize_folder_name(
-            str(info.get("extractor_key") or site_key),
-            fallback=site_key,
-        )
+        extractor_key = _media_site_key(info, site_key)
         title = str(info.get("title") or extractor_key).strip()
         is_playlist = info.get("_type") == "playlist" or isinstance(info.get("entries"), list)
         entries = info.get("entries")
@@ -636,7 +647,7 @@ class LinkInspector:
             engine=EngineKind.MEDIA,
             category=category,
             filename=sanitize_filename(f"{title}.{ext}", fallback=f"media.{ext}"),
-            site_key=sanitize_folder_name(extractor_key or _derive_site_key(url)),
+            site_key=_media_site_key(info, _derive_site_key(url)),
             title=title,
             formats=formats,
             is_playlist=info.get("_type") == "playlist",

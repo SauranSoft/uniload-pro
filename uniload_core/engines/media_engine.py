@@ -64,6 +64,7 @@ _DISK_RECHECK_INTERVAL_SEC: Final[float] = 5.0
 _MAX_OFFLINE_ENTRIES: Final[int] = 3
 # Longer lists are cut in the report; the log has every entry
 _MAX_REPORTED_ENTRIES: Final[int] = 10
+_MAX_TITLE_CHARS: Final[int] = 180
 # Credentials go to yt-dlp only through the site-scoped cookie jar, never as global headers
 _CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
     {"authorization", "proxy-authorization", "cookie"}
@@ -331,6 +332,7 @@ class MediaEngine:
         blocked_reason: str | None = None
         disk_full_reason: str | None = None
         stop_reason: str | None = None
+        playlist_title = ""
         failed_entries: list[str] = []
         offline_entries = 0
         last_disk_check = time.monotonic()
@@ -407,7 +409,7 @@ class MediaEngine:
                 raise yt_dlp.utils.DownloadCancelled(disk_full_reason) from exc
 
         def _progress_hook(data: dict[str, Any]) -> None:
-            nonlocal finished_downloads, offline_entries
+            nonlocal finished_downloads, offline_entries, playlist_title
             if controller.is_cancelled:
                 raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
             while controller.is_paused:
@@ -462,6 +464,9 @@ class MediaEngine:
                 )
             elif status_str == "finished":
                 finished_downloads += 1
+                if not playlist_title:
+                    info_dict = data.get("info_dict") or {}
+                    playlist_title = sanitize_log_text(str(info_dict.get("playlist_title") or ""))
                 offline_entries = 0
                 fname = data.get("filename")
                 if isinstance(fname, str) and fname:
@@ -615,8 +620,11 @@ class MediaEngine:
         if existing_outputs:
             primary_file = existing_outputs[-1]
             task.target_path = primary_file
-            task.filename = primary_file.name
-            task.downloaded_bytes = primary_file.stat().st_size
+            # A playlist is one row of the history: its own title and the size of all its files
+            task.filename = playlist_title.strip()[:_MAX_TITLE_CHARS] or primary_file.name
+            # The folder yt-dlp really used, which the check of the link could only foresee
+            task.site_key = primary_file.parent.name
+            task.downloaded_bytes = sum(p.stat().st_size for p in existing_outputs)
             task.total_bytes = task.downloaded_bytes
             if len(existing_outputs) == 1:
                 task.sha256 = compute_file_sha256(primary_file)

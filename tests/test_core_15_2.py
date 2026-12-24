@@ -27,7 +27,7 @@ from uniload_core.engines import DownloadController, EngineError, MediaEngine, m
 from uniload_core.engines.base import ProgressThrottler
 from uniload_core.error_text import describe_error, describe_media_error
 from uniload_core.i18n import active_language, set_language, tr
-from uniload_core.inspector import _derive_filename
+from uniload_core.inspector import _derive_filename, _media_site_key
 from uniload_core.manager import DownloadManager, load_urls_from_text_file
 from uniload_core.models import (
     DownloadTask,
@@ -36,7 +36,7 @@ from uniload_core.models import (
     ProbeResult,
     TaskStatus,
 )
-from uniload_core.security import SSRFBlockedError, validate_url
+from uniload_core.security import SSRFBlockedError, sanitize_log_text, validate_url
 from uniload_core.settings import AppSettings
 from uniload_core.storage import initialize_app_paths
 
@@ -52,6 +52,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         self.server.requests += 1  # type: ignore[attr-defined]
+        if self.path.startswith("/moved"):
+            port = self.server.server_address[1]
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{port}/whole.bin")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         start, end = 0, len(BODY) - 1
         wanted = self.headers.get("Range")
         ranged = wanted is not None and not self.path.startswith("/plain")
@@ -122,6 +129,19 @@ def test_a_weak_connection_that_moves_forward_reaches_the_end(
     assert task.target_path.read_bytes() == BODY
     assert task.filename == "photo.jpg"
     assert server.requests > config.max_retries + 1  # type: ignore[attr-defined]
+
+
+def test_folder_is_named_after_the_site_of_the_link(
+    tmp_path: Path, server: ThreadingHTTPServer
+) -> None:
+    with DownloadManager(base_data_dir=tmp_path, config=_config()) as manager:
+        manager.apply_settings(AppSettings(threads=1, files_dir=tmp_path / "files"))
+        task = asyncio.run(manager.download_single(f"{_address(server)}/moved"))
+    assert task.status == TaskStatus.COMPLETED, task.error_message
+    assert task.target_path is not None
+    assert "localhost" in task.final_url
+    assert task.site_key == task.target_path.parent.name == "127.0.0.1"
+    assert task.target_path.read_bytes() == BODY
 
 
 def test_a_server_that_always_starts_over_is_given_up(
@@ -239,6 +259,59 @@ def test_playlist_goes_on_past_private_videos(
     assert lines[1].startswith("2. ")
     assert lines[2].startswith("4. ")
     assert all(line.endswith(tr("media.error.private")) for line in lines[1:])
+    # One row for the whole playlist: its title, all its files and the folder really used
+    files = list(task.target_path.parent.glob("*.mp4"))
+    assert task.filename == "My list"
+    assert task.total_bytes == task.downloaded_bytes == sum(f.stat().st_size for f in files)
+    assert task.total_bytes > files[0].stat().st_size
+    assert task.site_key == task.target_path.parent.name
+
+
+def test_single_video_keeps_the_name_of_its_file(
+    download_media: Callable[[str], DownloadTask],
+) -> None:
+    task = download_media("/video/one")
+    assert task.filename == "Clip one [one].mp4"
+    assert task.target_path is not None
+    assert task.total_bytes == task.target_path.stat().st_size
+
+
+@pytest.mark.parametrize(
+    ("entry", "label"),
+    [
+        ({"title": "Song\n 1", "id": "a1"}, "Song 1"),
+        (
+            {"title": None, "id": "FzRH3iTQPrk", "url": "https://www.youtube.com/watch?v=FzRH3iTQPrk"},
+            "youtube.com/watch?v=FzRH3iTQPrk",
+        ),
+        ({"id": "7", "url": "https://u:p@example.com/v/7?token=secret"}, "example.com/v/7"),
+        ({"id": "7"}, "7"),
+        ({"id": "7", "url": "http://[broken"}, "7"),
+        ({}, ""),
+    ],
+)
+def test_skipped_video_is_named_so_that_it_can_be_found(
+    entry: dict[str, Any], label: str
+) -> None:
+    assert ytdlp_guard.entry_label(entry) == label
+    # The log hides queries of full addresses; the name must come through as it is
+    assert sanitize_log_text(label) == label
+
+
+@pytest.mark.parametrize(
+    ("info", "folder"),
+    [
+        ({"extractor_key": "YoutubeTab", "entries": [None, {"ie_key": "Youtube"}]}, "Youtube"),
+        ({"extractor_key": "YoutubeTab", "entries": [{"ie_key": "YoutubeTab"}]}, "Youtube"),
+        ({"extractor_key": "YoutubeTab", "entries": []}, "Youtube"),
+        ({"extractor_key": "Vimeo"}, "Vimeo"),
+        ({}, "example.com"),
+    ],
+)
+def test_folder_shown_before_a_download_is_the_one_used(
+    info: dict[str, Any], folder: str
+) -> None:
+    assert _media_site_key(info, "example.com") == folder
 
 
 def test_playlist_without_a_single_video_fails_with_reasons(

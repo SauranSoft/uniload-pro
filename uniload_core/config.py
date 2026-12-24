@@ -8,7 +8,7 @@ from typing import Final
 APP_NAME: Final[str] = "UniLoad Pro"
 APP_VERSION_NUMBER: Final[str] = "15.2.0"
 # "beta.1", "rc.1", or "" for the final release
-APP_PRERELEASE: Final[str] = "beta.1"
+APP_PRERELEASE: Final[str] = ""
 APP_FULL_VERSION: Final[str] = APP_VERSION_NUMBER + (f"-{APP_PRERELEASE}" if APP_PRERELEASE else "")
 APP_VERSION: Final[str] = f"UniLoad Pro v{APP_FULL_VERSION} Universal"
 APP_DATA_DIR_NAME: Final[str] = "UniLoadPro"

@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
     QGuiApplication,
+    QIcon,
     QKeyEvent,
     QPainter,
     QPaintEvent,
@@ -26,6 +27,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QStyle,
+    QStyleOptionFrame,
     QWidget,
 )
 
@@ -53,6 +56,36 @@ def describe_button(button: QAbstractButton, description: str) -> None:
     """
     button.setAccessibleName("")
     button.setAccessibleDescription(description)
+
+
+class IconLineEdit(QLineEdit):
+    """Input field with a decorative icon before the text.
+
+    QLineEdit.addAction() would make the icon a button: a screen reader finds one without a
+    name, and it does nothing. A painted icon is only seen.
+    """
+
+    _GAP: Final[int] = 8
+
+    def __init__(self, image: QIcon, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._image = image
+        self._side = scaled(16)
+        self.setTextMargins(self._side + self._GAP, 0, 0, 0)
+
+    def set_icon(self, image: QIcon) -> None:
+        self._image = image
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        super().paintEvent(event)
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        area = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        top = area.center().y() - self._side // 2
+        painter = QPainter(self)
+        self._image.paint(painter, QRect(area.left(), top, self._side, self._side))
+        painter.end()
 
 
 def fit_dialog(dialog: QDialog, width: int, height: int) -> None:

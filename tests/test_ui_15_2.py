@@ -1,4 +1,4 @@
-"""15.2 in the window: playlist report, history recovery notice, beta version number."""
+"""15.2 in the window: playlist report, history recovery notice, version number, link field."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QToolButton
 
 import uniload_ui.v13_app as app_module
 from uniload_core import i18n
@@ -101,5 +102,20 @@ def test_recovered_history_is_announced(
     ]
 
 
-def test_window_title_names_the_beta(window: UniLoadV13Window) -> None:
+def test_window_title_names_the_version(window: UniLoadV13Window) -> None:
     assert window.windowTitle().endswith(f"v{APP_FULL_VERSION}")
+
+
+def test_icon_of_the_link_field_is_not_a_button(window: UniLoadV13Window) -> None:
+    field = window.quick_url_input
+    assert field.findChildren(QToolButton) == []
+    window.resize(1100, 700)
+    window.show()
+    QApplication.processEvents()
+    margin = field.textMargins().left()
+    assert margin > 16
+    # The icon is painted, and the text starts after it
+    image = field.grab().toImage()
+    field.set_icon(QIcon())
+    assert field.grab().toImage() != image
+    assert field.cursorRect().left() >= margin - 4
