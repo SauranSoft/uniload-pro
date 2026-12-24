@@ -265,6 +265,27 @@ class PlaylistStoppedError(yt_dlp.utils.DownloadError):
     """Raised by an entry error handler when the rest of the playlist cannot succeed."""
 
 
+def entry_label(entry: Any) -> str:
+    """Name a playlist entry: its title, or a short address that a person can open.
+
+    The address goes without "https://", and only the part of the query that identifies the
+    video is kept: "youtube.com/watch?v=<id>". Other parameters may be access tokens.
+    """
+    title = " ".join(str(entry.get("title") or "").split())
+    if title:
+        return title
+    entry_id = str(entry.get("id") or "")
+    try:
+        parts = urllib.parse.urlsplit(str(entry.get("url") or entry.get("webpage_url") or ""))
+        host = (parts.hostname or "").removeprefix("www.")
+    except ValueError:
+        host = ""
+    if not host:
+        return entry_id
+    named = [f"{k}={v}" for k, v in urllib.parse.parse_qsl(parts.query) if v == entry_id]
+    return "".join(f"{host}{parts.path}{'?' if named else ''}{'&'.join(named)}".split())
+
+
 # (position in the playlist, title or address, error)
 EntryErrorHandler = Callable[[int | None, str, Exception], None]
 
@@ -299,8 +320,7 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         except PlaylistStoppedError:
             raise
         except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
-            title = ie_result.get("title") or ie_result.get("url") or ie_result.get("id")
-            handler(extra_info.get("playlist_index"), str(title or ""), exc)
+            handler(extra_info.get("playlist_index"), entry_label(ie_result), exc)
             return None
 
     def build_request_director(self, handlers: Any, preferences: Any = None) -> Any:

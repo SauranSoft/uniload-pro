@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QPushButton,
     QSplitter,
@@ -83,7 +82,7 @@ from uniload_ui.theme import (
     text_scale,
     theme_notifier,
 )
-from uniload_ui.widgets import FlowLayout, announce, describe_button
+from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
 from uniload_ui.workers import (
     BatchDownloadWorker,
     ComponentTaskWorker,
@@ -246,13 +245,10 @@ class UniLoadV13Window(QMainWindow):
 
         url_row = QHBoxLayout()
         url_row.setSpacing(10)
-        self.quick_url_input = QLineEdit()
+        self.quick_url_input = IconLineEdit(icon("link"))
         self.quick_url_input.setPlaceholderText(tr("main.url.placeholder"))
         self.quick_url_input.setAccessibleName(tr("main.url.accessible"))
         self.quick_url_input.setAccessibleDescription(tr("main.url.description"))
-        self._url_icon = self.quick_url_input.addAction(
-            icon("link"), QLineEdit.ActionPosition.LeadingPosition
-        )
         url_row.addWidget(self.quick_url_input, 1)
 
         self.btn_add = QPushButton(tr("main.add"))
@@ -491,7 +487,7 @@ class UniLoadV13Window(QMainWindow):
         """Give the command buttons their icons in the current theme's colours."""
         p = active_palette()
         size = QSize(scaled(16), scaled(16))
-        self._url_icon.setIcon(icon("link"))
+        self.quick_url_input.set_icon(icon("link"))
         self.btn_add.setIcon(on_accent_icon("search"))
         self.btn_import.setIcon(icon("folder", p.text_primary))
         paused = self._active_worker is not None and self._active_worker.is_paused
@@ -628,11 +624,12 @@ class UniLoadV13Window(QMainWindow):
         worker.worker_failed.connect(self._on_worker_failed)
 
         self._active_worker = worker
+        worker.start()
+        # Only a started worker counts as a running download, which enables Pause and Cancel
         self._update_command_buttons()
         self.btn_pause.setFocus()
         play_ui_sound("start")
         self._show_status_message(tr("main.starting"))
-        worker.start()
 
     def import_urls_file(self) -> None:
         """Import a text file of links and run BatchDownloadWorker."""
@@ -674,11 +671,12 @@ class UniLoadV13Window(QMainWindow):
         worker.worker_failed.connect(self._on_worker_failed)
 
         self._active_worker = worker
+        worker.start()
+        # Only a started worker counts as a running download, which enables Pause and Cancel
         self._update_command_buttons()
         self.btn_pause.setFocus()
         play_ui_sound("start")
         self._show_status_message(tr("main.batch.starting", count=len(urls)))
-        worker.start()
 
     def toggle_pause_active(self) -> None:
         """Pause or resume the currently running download worker."""

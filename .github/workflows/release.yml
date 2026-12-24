@@ -1,12 +1,10 @@
-name: Release
+name: Installer
 
-# A tag such as v15.2.0-beta.1 or v15.2.0-rc.1 builds the installer and publishes it as a pre-release. The final
-# release (vX.Y.Z) is not made here: its update manifest is signed with the Sauransoft key,
-# which never leaves the developer's computer. See README.md.
-# On pull requests that change the build, the installer is only built and tried out.
+# Builds the installer, installs it and starts the program, before a change is merged.
+# Nothing is published here: the update manifest of a release is signed with the Sauransoft
+# key, which never leaves the developer's computer. See README.md.
 on:
-  push:
-    tags: ["v*-beta.*", "v*-rc.*"]
+  workflow_dispatch:
   pull_request:
     branches: [main, develop]
     paths:
@@ -15,12 +13,13 @@ on:
       - "licenses/**"
       - "scripts/build_exe.py"
       - "requirements*.txt"
+      - "uniload_core/config.py"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: installer-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -43,14 +42,6 @@ jobs:
         run: |
           python -m venv .venv
           .venv\Scripts\python.exe -m pip install --require-hashes -r requirements-dev.txt
-
-      - name: Tag matches the program version
-        if: github.ref_type == 'tag'
-        run: |
-          $version = .venv\Scripts\python.exe -c "from uniload_core.config import APP_FULL_VERSION as v; print(v)"
-          if ($env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Tag $env:GITHUB_REF_NAME does not match version $version in uniload_core/config.py"
-          }
 
       - name: Build the installer
         run: .venv\Scripts\python.exe scripts\build_exe.py --mode onedir --installer
@@ -100,37 +91,3 @@ jobs:
           name: window
           path: ${{ runner.temp }}/window.png
           retention-days: 7
-
-  publish:
-    name: Publish the pre-release
-    if: github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: installer
-          path: release
-
-      - name: Create or complete the pre-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          (cd release && sha256sum --check SHA256SUMS.txt)
-          { cat .github/prerelease_notes.md; printf '\n```\n'; cat release/SHA256SUMS.txt; printf '```\n'; } > notes.md
-          title="UniLoad Pro ${GITHUB_REF_NAME#v}"
-          # The tag may come from a release page filled in by hand: complete that release
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --prerelease --title "$title" --notes-file notes.md
-            gh release upload "$GITHUB_REF_NAME" release/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease \
-              --title "$title" --notes-file notes.md
-          fi

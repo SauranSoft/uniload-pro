@@ -180,6 +180,8 @@ def test_language_setting_round_trip(tmp_path: Path) -> None:
 def test_first_launch_stores_windows_language(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # On a computer with UniLoad Pro installed the registry holds the installer's language
+    monkeypatch.setattr("uniload_ui.v13_app.installer_language", lambda: None)
     monkeypatch.setattr("uniload_ui.v13_app.detect_windows_language", lambda: "kk")
     with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
         assert resolve_interface_language(manager) == "kk"

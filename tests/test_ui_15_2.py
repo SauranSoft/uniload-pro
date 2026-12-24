@@ -1,21 +1,28 @@
-"""15.2 in the window: playlist report, history recovery notice, beta version number."""
+"""15.2 in the window: playlist report, history recovery notice, version number, link field,
+and the buttons of a download that really runs."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QToolButton
 
 import uniload_ui.v13_app as app_module
 from uniload_core import i18n
-from uniload_core.config import APP_FULL_VERSION
+from uniload_core.config import APP_FULL_VERSION, CoreConfig
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import BatchSummary, DownloadTask, TaskStatus
+from uniload_core.settings import AppSettings
 from uniload_ui.theme import THEME_DARK, apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
+from uniload_ui.workers import DownloadRequest
 
 REPORT = "Не скачано видео из плейлиста: 1\n2. <b>Клип</b>: закрытое видео"
 
@@ -101,5 +108,154 @@ def test_recovered_history_is_announced(
     ]
 
 
-def test_window_title_names_the_beta(window: UniLoadV13Window) -> None:
+def test_window_title_names_the_version(window: UniLoadV13Window) -> None:
     assert window.windowTitle().endswith(f"v{APP_FULL_VERSION}")
+
+
+def test_icon_of_the_link_field_is_not_a_button(window: UniLoadV13Window) -> None:
+    field = window.quick_url_input
+    assert field.findChildren(QToolButton) == []
+    window.resize(1100, 700)
+    window.show()
+    QApplication.processEvents()
+    margin = field.textMargins().left()
+    assert margin > 16
+    # The icon is painted, and the text starts after it
+    image = field.grab().toImage()
+    field.set_icon(QIcon())
+    assert field.grab().toImage() != image
+    assert field.cursorRect().left() >= margin - 4
+
+
+# --- Buttons while a real download runs -------------------------------------------------
+
+PIECE = b"x" * 16_384
+PIECES = 60
+
+
+class _SlowHandler(BaseHTTPRequestHandler):
+    """Sends about a megabyte in small pieces, so that there is time to press buttons."""
+
+    def log_message(self, *_args: object) -> None:
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(PIECE) * PIECES))
+        self.end_headers()
+        try:
+            for _ in range(PIECES):
+                self.wfile.write(PIECE)
+                time.sleep(0.03)
+        except OSError:
+            return
+
+
+@pytest.fixture
+def slow_site() -> Iterator[str]:
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def live(
+    qapp: QApplication, tmp_path: Path, shown: list[tuple[str, str]]
+) -> Iterator[UniLoadV13Window]:
+    del qapp, shown
+    config = CoreConfig(allow_private_ips=True, min_disk_space_mb=1)
+    with DownloadManager(base_data_dir=tmp_path / "data", config=config) as manager:
+        manager.apply_settings(AppSettings(threads=1, files_dir=tmp_path / "files"))
+        view = UniLoadV13Window(manager, owns_manager=False)
+        view.show()
+        yield view
+        if view.is_downloading:
+            view._active_worker.cancel()  # type: ignore[union-attr]
+        _until(lambda: not view.is_downloading)
+        view.close()
+
+
+def _until(ready: Callable[[], bool], timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not ready():
+        assert time.monotonic() < deadline, "Timed out"
+        QApplication.processEvents()
+        time.sleep(0.01)
+
+
+def _states(window: UniLoadV13Window) -> dict[str, bool]:
+    return {
+        "link": window.quick_url_input.isEnabled(),
+        "add": window.btn_add.isEnabled(),
+        "import": window.btn_import.isEnabled(),
+        "clear": window.btn_clear.isEnabled(),
+        "pause": window.btn_pause.isEnabled(),
+        "cancel": window.btn_cancel.isEnabled(),
+        "restart": window.btn_restart.isEnabled(),
+        "menu pause": window.action_pause.isEnabled(),
+        "menu cancel": window.action_cancel.isEnabled(),
+    }
+
+
+IDLE = {
+    "link": True, "add": True, "import": True, "clear": True,
+    "pause": False, "cancel": False, "restart": False,
+    "menu pause": False, "menu cancel": False,
+}
+BUSY = {name: not state for name, state in IDLE.items()}
+
+
+def _start(window: UniLoadV13Window, site: str, kind: str) -> None:
+    if kind == "single":
+        window.start_single_download(DownloadRequest(url=f"{site}/a.zip"))
+    else:
+        window.start_batch_download([f"{site}/a.zip", f"{site}/b.zip"])
+
+
+@pytest.mark.parametrize("kind", ["single", "batch"])
+def test_a_running_download_can_be_paused_and_cancelled(
+    live: UniLoadV13Window, slow_site: str, kind: str
+) -> None:
+    assert _states(live) == IDLE
+    _start(live, slow_site, kind)
+    assert _states(live) == BUSY
+    assert live.focusWidget() is live.btn_pause
+
+    _until(lambda: live._active_downloaded > 0)
+    live.btn_pause.click()
+    assert live.btn_pause.text() == tr("main.resume")
+    time.sleep(0.3)  # What was already on its way
+    QApplication.processEvents()
+    before = live._active_downloaded
+    time.sleep(0.5)
+    QApplication.processEvents()
+    assert live._active_downloaded == before
+    live.btn_pause.click()
+    assert live.btn_pause.text() == tr("main.pause")
+    _until(lambda: live._active_downloaded > before)
+
+    live.btn_cancel.click()
+    _until(lambda: not live.is_downloading and live._active_worker is None)
+    assert _states(live) == IDLE
+    assert live.manager.list_history()[0].status == TaskStatus.CANCELLED
+
+
+def test_a_download_can_be_started_over_and_ends_with_idle_buttons(
+    live: UniLoadV13Window, slow_site: str
+) -> None:
+    _start(live, slow_site, "single")
+    _until(lambda: live._active_downloaded > 0)
+    first = live._active_worker
+    live.btn_restart.click()
+    _until(lambda: live._active_worker is not None and live._active_worker is not first)
+    assert _states(live) == BUSY
+    _until(lambda: live._active_worker is None)
+    assert _states(live) == IDLE
+    (task,) = live.manager.list_history()
+    assert task.status == TaskStatus.COMPLETED
+    assert task.target_path is not None
+    assert task.target_path.stat().st_size == len(PIECE) * PIECES
