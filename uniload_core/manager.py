@@ -171,7 +171,8 @@ class DownloadManager:
         if interrupted:
             logger.info("Marked %d interrupted task(s) as failed/resumable.", interrupted)
         for task in filter(None, map(self._db.get_task, active)):
-            task.downloaded_bytes = self.saved_bytes(task.task_id) or task.downloaded_bytes
+            if task.engine is EngineKind.TURBO:
+                task.downloaded_bytes = self.saved_bytes(task.task_id)
             if task.task_id in finished:
                 task.error_message = tr("core.db.move_interrupted")
             self._db.upsert_task(task)

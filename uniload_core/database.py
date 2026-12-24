@@ -183,41 +183,42 @@ def _as_int(raw: object) -> int | None:
     return raw if isinstance(raw, int) else None
 
 
-def _storable_int(value: int | None) -> int | None:
-    """Return a number that fits into SQLite, or None for an impossible one."""
-    return value if value is not None and abs(value) <= _MAX_SQLITE_INT else None
-
-
-def _storable_text(text: str | None) -> str | None:
-    """Replace broken characters, which SQLite refuses; they come from damaged links."""
-    return text.encode("utf-8", "replace").decode("utf-8") if text is not None else None
+def _storable(value: str | int | None) -> str | int | None:
+    """Return what SQLite takes instead of a value from outside that it refuses."""
+    if isinstance(value, str):
+        # Damaged links and the texts of sites can have halves of characters
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if value is not None and abs(value) > _MAX_SQLITE_INT:
+        return None  # No file is that large
+    return value
 
 
 def _row_of(task: DownloadTask) -> dict[str, Any]:
     """Turn a task into a record. Cookies and other data of the session are left out."""
-    return {
+    values: dict[str, str | int | None] = {
         "task_id": task.task_id,
-        "url": _storable_text(task.url),
-        "final_url": _storable_text(task.final_url),
+        "url": task.url,
+        "final_url": task.final_url,
         "engine": task.engine.value,
         "category": task.category.value,
         "status": task.status.value,
-        "filename": _storable_text(task.filename),
-        "site_key": _storable_text(task.site_key),
-        "target_path": _storable_text(str(task.target_path)) if task.target_path else None,
-        "staging_dir": _storable_text(str(task.staging_dir)) if task.staging_dir else None,
+        "filename": task.filename,
+        "site_key": task.site_key,
+        "target_path": str(task.target_path) if task.target_path else None,
+        "staging_dir": str(task.staging_dir) if task.staging_dir else None,
         "quality_label": task.quality_label,
         "selected_format_id": task.selected_format_id,
         "requested_mode": task.requested_mode,
-        "total_bytes": _storable_int(task.total_bytes),
-        "downloaded_bytes": _storable_int(task.downloaded_bytes) or 0,
-        "etag": _storable_text(task.etag),
-        "last_modified": _storable_text(task.last_modified),
+        "total_bytes": task.total_bytes,
+        "downloaded_bytes": _storable(task.downloaded_bytes) or 0,
+        "etag": task.etag,
+        "last_modified": task.last_modified,
         "sha256": task.sha256,
-        "error_message": _storable_text(task.error_message),
+        "error_message": task.error_message,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
     }
+    return {name: _storable(value) for name, value in values.items()}
 
 
 def _has_records(conn: sqlite3.Connection) -> bool:

@@ -329,6 +329,20 @@ def test_after_a_crash_the_list_shows_how_much_is_downloaded(tmp_path: Path, sit
         assert content_of(download(manager, site.url, task_id=row.task_id)) == OLD
 
 
+def test_after_a_crash_an_old_progress_is_not_shown(tmp_path: Path, site: Site) -> None:
+    with open_manager(tmp_path) as manager:
+        task = interrupted_download(manager, site)
+        assert task.downloaded_bytes > 0
+        # The next attempt found another file on the server and has just begun from zero
+        for path in data_files(manager):
+            path.unlink()
+        task.status, task.error_message = TaskStatus.DOWNLOADING, None
+        manager.db.upsert_task(task)
+    with open_manager(tmp_path) as manager:
+        (row,) = manager.list_history()
+        assert (row.status, row.downloaded_bytes) == (TaskStatus.FAILED, 0)
+
+
 def test_a_new_attempt_without_a_network_leaves_the_row_as_it_was(tmp_path: Path) -> None:
     with open_manager(tmp_path) as manager:
         with running_site() as site:
@@ -368,6 +382,17 @@ def test_impossible_values_do_not_break_a_record(path: Path) -> None:
         assert (stored.total_bytes, stored.downloaded_bytes) == (None, 0)
         assert stored.url.startswith("https://example.com/")
         assert stored.filename.endswith(".bin")
+
+
+def test_broken_text_of_a_site_does_not_hold_up_other_records(path: Path) -> None:
+    with TaskDatabase(path) as db:
+        task = _task("a")
+        task.selected_format_id = "137-\ud83d"
+        task.quality_label = "1080p (\ud83d)"
+        db.upsert_task(task)
+        db.upsert_task(_task("b"))
+    with TaskDatabase(path) as db:
+        assert {task.task_id for task in db.list_tasks()} == {"a", "b"}
 
 
 def test_a_server_that_announces_an_impossible_size(tmp_path: Path, site: Site) -> None:
