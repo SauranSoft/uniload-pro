@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -41,6 +42,7 @@ from tests.file_site import (
     wait_until,
 )
 from uniload_core import storage
+from uniload_core.config import PROGRESS_THROTTLE_SEC
 from uniload_core.engines import DownloadController, staging
 from uniload_core.engines.staging import PartFile, PartWriter
 from uniload_core.i18n import active_language, set_language, tr
@@ -355,6 +357,17 @@ def test_small_files_do_not_wait_for_the_disk_more_than_needed(
     assert content_of(task) == site.body
     assert len(site.body) in flushed  # The data itself always waits
     assert len(flushed) <= waits
+
+
+def test_a_small_file_does_not_flood_the_window_with_news(tmp_path: Path, site: Site) -> None:
+    """65 messages about every megabyte kept the window busy during a list of small files."""
+    seen: list[ProgressSnapshot] = []
+    with open_manager(tmp_path) as manager:
+        begun = time.monotonic()
+        assert content_of(download(manager, site.url, seen)) == OLD
+        spent = time.monotonic() - begun
+    news = [snapshot for snapshot in seen if snapshot.status == TaskStatus.DOWNLOADING]
+    assert 1 <= len(news) <= 3 + spent / PROGRESS_THROTTLE_SEC
 
 
 # --- A finished file that does not get into its folder ---------------------------------

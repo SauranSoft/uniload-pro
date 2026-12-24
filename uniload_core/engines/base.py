@@ -149,7 +149,6 @@ class ProgressThrottler:
         self._started_at = time.monotonic()
         self._paused_baseline = controller.paused_duration_seconds()
         self._last_emit_at = 0.0
-        self._last_percent = -1
         self._resumed_from = 0
 
     def reset_clock(self) -> None:
@@ -157,7 +156,6 @@ class ProgressThrottler:
         self._started_at = time.monotonic()
         self._paused_baseline = self._controller.paused_duration_seconds()
         self._last_emit_at = 0.0
-        self._last_percent = -1
         self._resumed_from = 0
 
     def start_from(self, bytes_on_disk: int) -> None:
@@ -193,18 +191,17 @@ class ProgressThrottler:
         return percent, speed_bps, eta_seconds
 
     def emit(self, snapshot: ProgressSnapshot, *, force: bool = False) -> None:
-        """Emit snapshot immediately if forced or if throttle interval elapsed."""
+        """Emit snapshot immediately if forced or if throttle interval elapsed.
+
+        A new percentage is no reason to hurry: a small file has a hundred of them in an
+        instant, and the window would do nothing but show them.
+        """
         if self._callback is None:
             return
         now = time.monotonic()
-        if (
-            not force
-            and snapshot.percent == self._last_percent
-            and (now - self._last_emit_at) < self._min_interval_sec
-        ):
+        if not force and now - self._last_emit_at < self._min_interval_sec:
             return
         self._last_emit_at = now
-        self._last_percent = snapshot.percent
         self._callback(snapshot)
 
 
