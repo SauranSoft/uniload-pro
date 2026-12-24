@@ -44,7 +44,7 @@ If the server publishes a checksum for the file, the program compares the downlo
 - Video — video with sound, saved as MP4;
 - Audio — sound only: MP3 at 320 or 192 kbit/s, or uncompressed WAV, as chosen in the quality list.
 
-The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded.
+The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded. Private and removed videos are skipped and listed with the reasons at the end. The list stays in the download details. If the connection is gone altogether, the playlist stops; Download again continues it.
 
 The first video download may take longer than usual: the program downloads FFmpeg once and checks its checksum. See [Components](#components).
 
@@ -56,7 +56,7 @@ To download many files in a row, put the links into a text file and choose File 
 The file must have:
 
 - one link per line (empty lines, and lines that start with `#`, are skipped, so you can keep notes);
-- UTF-8 encoding (Notepad's default);
+- UTF-8 (Notepad's default), UTF-16 or Windows-1251 encoding;
 - no more than 5,000 links and 5 MB.
 
 Files are downloaded one after another. At the end the program shows a report: how many were downloaded, how many were skipped (they were already on disk), and how many failed.
@@ -268,9 +268,11 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 
 **"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser.
 
-**Downloads often break off.** The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
+**Downloads often break off.** The program continues from where the connection broke and gives up only after five failed attempts in a row. The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
 
 **"Connection to the internal address … was blocked".** Home network protection was triggered. It cannot be turned off. If it is your own device, get the file with File Explorer or a browser.
+
+**"Download history restored".** The history file was damaged, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. The damaged file stays beside it as `state.damaged-….db` and can be deleted.
 
 **"Not enough disk space".** The program keeps a margin: free space must be at least 500 MB and at least twice the size of the file, because the parts and the finished file are on disk together for a while. Free up space or choose a folder on another drive.
 
@@ -288,6 +290,7 @@ The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste
 | What | Where |
 |---|---|
 | History and settings | `state.db` |
+| Backup copy of the history and settings | `state.backup.db` |
 | Activity log | `logs` folder |
 | Unfinished parts (kept for 7 days) | `staging` folder |
 | FFmpeg and Deno installed by the program | `bin` folder |

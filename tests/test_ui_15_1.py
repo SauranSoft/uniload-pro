@@ -651,7 +651,7 @@ def test_update_answer_reaches_the_screen_reader(
         answer = dialog.lbl_status.text()
         # The reader used to say the fixed name "Progress" instead of the answer
         assert label.text(QAccessible.Text.Name) == answer
-        assert (offer.version if offer else app_module.APP_VERSION_NUMBER) in answer
+        assert (offer.version if offer else app_module.APP_FULL_VERSION) in answer
         button = dialog.btn_install if offer else dialog.btn_close
         assert button.accessibleDescription() == answer
         assert dialog.focusWidget() is button

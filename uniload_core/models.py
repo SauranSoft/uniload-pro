@@ -162,6 +162,8 @@ class BatchSummary:
     success: int = 0
     skipped: int = 0
     failed: int = 0
+    # Playlists among them where some of the videos could not be downloaded
+    partial: int = 0
     cancelled: bool = False
 
     @property

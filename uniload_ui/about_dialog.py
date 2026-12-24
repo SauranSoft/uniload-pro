@@ -15,7 +15,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from uniload_core.config import APP_COPYRIGHT_YEAR, APP_NAME, APP_VERSION_NUMBER
+from uniload_core.config import (
+    APP_COPYRIGHT_YEAR,
+    APP_FULL_VERSION,
+    APP_NAME,
+    APP_VERSION_NUMBER,
+)
 from uniload_core.i18n import tr
 from uniload_ui import messages
 from uniload_ui.explorer_tree import open_folder_in_explorer
@@ -71,7 +76,7 @@ class AboutDialog(QDialog):
         header.addWidget(title, 1)
         root.addLayout(header)
 
-        self.lbl_version = QLabel(tr("about.version", version=APP_VERSION_NUMBER))
+        self.lbl_version = QLabel(tr("about.version", version=APP_FULL_VERSION))
         root.addWidget(self.lbl_version)
         root.addWidget(QLabel(tr("about.developer", developer=developer)))
 

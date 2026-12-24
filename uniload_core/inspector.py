@@ -9,6 +9,7 @@ import mimetypes
 import re
 import urllib.parse
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Final
 
 import yt_dlp
@@ -23,6 +24,7 @@ from uniload_core.config import (
 )
 from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import apply_context_cookies, build_ytdlp_http_headers
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
 from uniload_core.models import (
     EngineKind,
@@ -65,6 +67,39 @@ _LEGACY_DIGEST_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 _HEX_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-fA-F]+$")
+# Built-in table only: the Windows registry may name odd extensions for common types
+_MIME_TYPES: Final = mimetypes.MimeTypes()
+_MIME_EXTENSIONS: Final[dict[str, str]] = {
+    "application/gzip": ".gz",
+    "application/java-archive": ".jar",
+    "application/vnd.android.package-archive": ".apk",
+    "application/vnd.microsoft.portable-executable": ".exe",
+    "application/vnd.rar": ".rar",
+    "application/x-7z-compressed": ".7z",
+    "application/x-bittorrent": ".torrent",
+    "application/x-gzip": ".gz",
+    "application/x-iso9660-image": ".iso",
+    "application/x-msdownload": ".exe",
+    "application/x-msi": ".msi",
+    "application/x-rar-compressed": ".rar",
+    "application/x-zip-compressed": ".zip",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/webm": ".weba",
+    "audio/x-m4a": ".m4a",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "text/html": ".html",
+    "video/mp4": ".mp4",
+    "video/x-matroska": ".mkv",
+}
+# Sent for anything the server does not recognise, e.g. LICENSE or Makefile
+_VAGUE_MIME_TYPES: Final[frozenset[str]] = frozenset(
+    {"", "application/octet-stream", "binary/octet-stream", "text/plain"}
+)
 _AUDIO_FIRST_HOSTS: Final[frozenset[str]] = frozenset(
     {"soundcloud.com", "music.youtube.com"}
 )
@@ -150,6 +185,22 @@ def _derive_site_key(url: str) -> str:
     return sanitize_folder_name(host, fallback="General")
 
 
+def _extension_for(content_type: str | None) -> str | None:
+    """Return the usual extension of a MIME type, or None if the type says nothing."""
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if mime in _VAGUE_MIME_TYPES:
+        return None
+    return _MIME_EXTENSIONS.get(mime) or _MIME_TYPES.guess_extension(mime)
+
+
+def _with_extension(filename: str, content_type: str | None) -> str:
+    """Add an extension to a name without one: Windows cannot open "photo", only "photo.jpg"."""
+    if Path(filename).suffix:
+        return filename
+    extension = _extension_for(content_type)
+    return sanitize_filename(f"{filename}{extension}") if extension else filename
+
+
 def _derive_filename(
     final_url: str,
     content_disposition: str | None,
@@ -158,20 +209,13 @@ def _derive_filename(
     """Resolve a clean filename from Content-Disposition, URL path, or Content-Type."""
     from_cd = extract_filename_from_disposition(content_disposition)
     if from_cd:
-        return from_cd
+        return _with_extension(from_cd, content_type)
 
     path_part = urllib.parse.urlsplit(final_url).path
     url_basename = path_part.rsplit("/", 1)[-1] if path_part else ""
     if url_basename:
-        return sanitize_filename(url_basename)
-
-    ext = ".bin"
-    if content_type:
-        mime = content_type.split(";", 1)[0].strip().lower()
-        guessed = mimetypes.guess_extension(mime)
-        if guessed:
-            ext = guessed
-    return sanitize_filename(f"download{ext}")
+        return _with_extension(sanitize_filename(url_basename), content_type)
+    return sanitize_filename(f"download{_extension_for(content_type) or '.bin'}")
 
 
 def _build_request_headers(
@@ -628,7 +672,9 @@ class LinkInspector:
             logger.info("yt-dlp probe declined %s: %s", sanitize_url_for_log(url), exc)
             return None
         except OSError as exc:
-            raise InspectionError(tr("core.inspect.media_network_error", error=exc)) from exc
+            raise InspectionError(
+                tr("core.inspect.media_network_error", error=describe_error(exc))
+            ) from exc
 
         if not isinstance(extracted, dict):
             return None

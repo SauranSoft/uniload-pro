@@ -141,6 +141,7 @@ class ProgressThrottler:
         self._paused_baseline = controller.paused_duration_seconds()
         self._last_emit_at = 0.0
         self._last_percent = -1
+        self._resumed_from = 0
 
     def reset_clock(self) -> None:
         """Reset speed/ETA timers when starting a new file."""
@@ -148,6 +149,13 @@ class ProgressThrottler:
         self._paused_baseline = self._controller.paused_duration_seconds()
         self._last_emit_at = 0.0
         self._last_percent = -1
+        self._resumed_from = 0
+
+    def start_from(self, bytes_on_disk: int) -> None:
+        """Measure speed from here: bytes of an earlier run did not arrive just now."""
+        self._started_at = time.monotonic()
+        self._paused_baseline = self._controller.paused_duration_seconds()
+        self._resumed_from = bytes_on_disk
 
     def compute_metrics(
         self,
@@ -155,13 +163,15 @@ class ProgressThrottler:
         total_bytes: int | None,
     ) -> tuple[int, float, int | None]:
         """Compute (percent, speed_bps, eta_seconds) excluding paused time."""
+        if downloaded_bytes < self._resumed_from:
+            self.start_from(0)  # The server made the file start over
         wall_elapsed = max(0.0, time.monotonic() - self._started_at)
         paused_since_start = max(
             0.0,
             self._controller.paused_duration_seconds() - self._paused_baseline,
         )
         active_elapsed = max(0.001, wall_elapsed - paused_since_start)
-        speed_bps = max(0.0, downloaded_bytes / active_elapsed)
+        speed_bps = (downloaded_bytes - self._resumed_from) / active_elapsed
 
         if total_bytes and total_bytes > 0:
             percent = max(0, min(100, int((downloaded_bytes * 100) / total_bytes)))

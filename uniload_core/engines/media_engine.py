@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import http.cookiejar
 import logging
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 
 import yt_dlp
+from yt_dlp.networking.exceptions import TransportError
 
 from uniload_core.components import ComponentManager
 from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
@@ -21,6 +23,7 @@ from uniload_core.engines.base import (
     ProgressCallback,
     ProgressThrottler,
 )
+from uniload_core.error_text import describe_media_error
 from uniload_core.i18n import tr
 from uniload_core.models import (
     DownloadTask,
@@ -47,7 +50,7 @@ from uniload_core.storage import (
     max_name_length_for_dir,
 )
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
-from uniload_core.ytdlp_guard import open_youtube_dl
+from uniload_core.ytdlp_guard import PlaylistStoppedError, open_youtube_dl
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,10 @@ _MEDIA_LOCK: Final = threading.Lock()
 _EXTRACTOR_DIR_RESERVE: Final[int] = 32
 # How often free disk space is re-checked while yt-dlp writes data
 _DISK_RECHECK_INTERVAL_SEC: Final[float] = 5.0
+# After this many entries in a row without a connection the playlist is stopped
+_MAX_OFFLINE_ENTRIES: Final[int] = 3
+# Longer lists are cut in the report; the log has every entry
+_MAX_REPORTED_ENTRIES: Final[int] = 10
 # Credentials go to yt-dlp only through the site-scoped cookie jar, never as global headers
 _CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
     {"authorization", "proxy-authorization", "cookie"}
@@ -117,6 +124,32 @@ def apply_context_cookies(
         )
         installed += 1
     return installed
+
+
+def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield an error and everything that led to it, including what yt-dlp keeps aside."""
+    queue: list[object] = [exc]
+    seen: set[int] = set()
+    while queue:
+        item = queue.pop(0)
+        if not isinstance(item, BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        yield item
+        exc_info = getattr(item, "exc_info", None)
+        if isinstance(exc_info, tuple) and len(exc_info) > 1:
+            queue.append(exc_info[1])
+        queue += [getattr(item, "cause", None), item.__cause__, item.__context__]
+
+
+def _playlist_report(failed_entries: list[str]) -> str:
+    """List the videos of a playlist that could not be downloaded."""
+    lines = [tr("core.media.playlist_failed", count=len(failed_entries))]
+    lines += failed_entries[:_MAX_REPORTED_ENTRIES]
+    hidden = len(failed_entries) - _MAX_REPORTED_ENTRIES
+    if hidden > 0:
+        lines.append(tr("core.media.playlist_failed_more", count=hidden))
+    return "\n".join(lines)
 
 
 class _MediaEngineLogger:
@@ -297,6 +330,9 @@ class MediaEngine:
         last_error_text: str | None = None
         blocked_reason: str | None = None
         disk_full_reason: str | None = None
+        stop_reason: str | None = None
+        failed_entries: list[str] = []
+        offline_entries = 0
         last_disk_check = time.monotonic()
         final_files: list[Path] = []
         partial_candidates: set[Path] = set()
@@ -334,6 +370,25 @@ class MediaEngine:
             nonlocal last_error_text
             last_error_text = msg
 
+        def _on_entry_error(index: int | None, title: str, exc: Exception) -> None:
+            nonlocal blocked_reason, stop_reason, offline_entries
+            _stop_if_cancelled()
+            chain = list(_error_chain(exc))
+            if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
+                stop_reason = tr("core.media.disk_full")
+                raise PlaylistStoppedError(stop_reason) from exc
+            reason = blocked_reason or describe_media_error(str(exc))
+            blocked_reason = None
+            name = sanitize_log_text(title) or tr("core.media.untitled")
+            label = f"{index}. {name}" if index else name
+            failed_entries.append(f"{label}: {reason}")
+            logger.warning("Playlist entry skipped: %s", failed_entries[-1])
+            offline = any(isinstance(e, TransportError) for e in chain)
+            offline_entries = offline_entries + 1 if offline else 0
+            if offline_entries >= _MAX_OFFLINE_ENTRIES:
+                stop_reason = tr("core.media.playlist_interrupted", reason=reason)
+                raise PlaylistStoppedError(stop_reason) from exc
+
         def _stop_if_cancelled() -> None:
             # yt-dlp logs every retry, so a silent server cannot outlast Cancel for long
             if controller.is_cancelled:
@@ -352,7 +407,7 @@ class MediaEngine:
                 raise yt_dlp.utils.DownloadCancelled(disk_full_reason) from exc
 
         def _progress_hook(data: dict[str, Any]) -> None:
-            nonlocal finished_downloads
+            nonlocal finished_downloads, offline_entries
             if controller.is_cancelled:
                 raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
             while controller.is_paused:
@@ -407,6 +462,7 @@ class MediaEngine:
                 )
             elif status_str == "finished":
                 finished_downloads += 1
+                offline_entries = 0
                 fname = data.get("filename")
                 if isinstance(fname, str) and fname:
                     fpath = Path(fname)
@@ -511,6 +567,7 @@ class MediaEngine:
                 ydl_opts,
                 enforce_ssrf=check_urls,
                 proxy=task.context.proxy,
+                on_entry_error=_on_entry_error,
             ) as ydl:
                 if task.context.cookies:
                     apply_context_cookies(ydl.cookiejar, validated_url, task.context.cookies)
@@ -534,7 +591,11 @@ class MediaEngine:
                     self._cleanup_partial_files(partial_candidates)
                 raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
             task.status = TaskStatus.FAILED
-            task.error_message = blocked_reason or last_error_text or sanitize_log_text(str(exc))
+            task.error_message = (
+                stop_reason
+                or blocked_reason
+                or describe_media_error(last_error_text or str(exc))
+            )
             logger.error(
                 "MediaEngine failed for %s: %s",
                 sanitize_url_for_log(validated_url),
@@ -550,6 +611,7 @@ class MediaEngine:
                 referrer_url=task.context.referer,
             )
 
+        report = _playlist_report(failed_entries) if failed_entries else None
         if existing_outputs:
             primary_file = existing_outputs[-1]
             task.target_path = primary_file
@@ -559,17 +621,17 @@ class MediaEngine:
             if len(existing_outputs) == 1:
                 task.sha256 = compute_file_sha256(primary_file)
             task.status = TaskStatus.COMPLETED
-            task.error_message = None
+            task.error_message = report
         elif skipped_count > 0:
             task.status = TaskStatus.SKIPPED
-            task.error_message = None
+            task.error_message = report
         elif finished_downloads > 0:
             # Something was downloaded but post-processing moved it beyond our hooks' view
             task.status = TaskStatus.COMPLETED
-            task.error_message = None
+            task.error_message = report
         else:
             task.status = TaskStatus.FAILED
-            task.error_message = tr("core.media.nothing_downloaded")
+            task.error_message = report or tr("core.media.nothing_downloaded")
             logger.warning(
                 "MediaEngine produced no files for %s", sanitize_url_for_log(validated_url)
             )

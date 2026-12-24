@@ -373,8 +373,7 @@ def test_yt_dlp_gets_the_chosen_deno(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     seen: list[dict[str, object]] = []
 
     class _Fake:
-        def __init__(self, params: dict[str, object], *, enforce_ssrf: bool) -> None:
-            del enforce_ssrf
+        def __init__(self, params: dict[str, object], **_options: object) -> None:
             seen.append(params)
 
         def __enter__(self) -> Self:

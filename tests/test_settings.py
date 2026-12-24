@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from uniload_core import i18n
 from uniload_core.config import (
+    APP_FULL_VERSION,
     DEFAULT_THREADS,
     MAX_MEDIA_FRAGMENT_THREADS,
     MAX_THREADS,
@@ -247,7 +248,7 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
 def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> None:
     del qapp
     dialog = AboutDialog()
-    assert dialog.lbl_version.text() == "Версия 15.1.0"
+    assert dialog.lbl_version.text() == f"Версия {APP_FULL_VERSION}"
     assert release_series("14.0.0") == "14.0"
     texts = [label.text() for label in dialog.findChildren(type(dialog.lbl_version))]
     assert any("Саурансофт" in text for text in texts)

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from uniload_core.app_update import AppUpdateInfo, AppUpdater, start_installer
-from uniload_core.config import APP_VERSION_NUMBER, CoreConfig
+from uniload_core.config import APP_FULL_VERSION, CoreConfig
 from uniload_core.i18n import active_language, tr
 from uniload_core.transfer import TransferMonitor
 from uniload_ui import messages
@@ -65,7 +65,7 @@ class AppUpdateDialog(QDialog):
         title.setObjectName("DialogTitle")
         root.addWidget(title)
 
-        self.lbl_current = QLabel(tr("app_update.current", version=APP_VERSION_NUMBER))
+        self.lbl_current = QLabel(tr("app_update.current", version=APP_FULL_VERSION))
         root.addWidget(self.lbl_current)
 
         intro = QLabel(tr("app_update.intro"))
@@ -191,7 +191,7 @@ class AppUpdateDialog(QDialog):
             self.btn_install.setVisible(False)
             self.notes.setVisible(False)
             self._report(
-                tr("app_update.up_to_date", version=APP_VERSION_NUMBER), self.btn_close
+                tr("app_update.up_to_date", version=APP_FULL_VERSION), self.btn_close
             )
             return
         self._offer = offer

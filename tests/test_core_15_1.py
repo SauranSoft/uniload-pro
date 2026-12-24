@@ -16,7 +16,7 @@ import pytest
 
 from uniload_core import app_update, i18n
 from uniload_core.app_update import AppUpdateError, AppUpdater
-from uniload_core.config import APP_VERSION_NUMBER, CoreConfig
+from uniload_core.config import CoreConfig
 from uniload_core.database import TaskDatabase
 from uniload_core.engines import DownloadController, EngineCancelledError, MediaEngine
 from uniload_core.engines.cancellation import run_detached, until_cancelled
@@ -249,7 +249,7 @@ def test_update_site_is_asked_once_a_day(tmp_path: Path) -> None:
 
         app_update.remember_check(db, "99.0.0", now)
         assert app_update.known_newer_version(db) == "99.0.0"
-        app_update.remember_check(db, APP_VERSION_NUMBER, now)
+        app_update.remember_check(db, "15.1.0", now)
         assert app_update.known_newer_version(db) is None
 
         db.set_setting("update_last_check", "garbage")
