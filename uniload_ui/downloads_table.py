@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Final
+from collections.abc import Callable, Iterable
+from itertools import groupby, pairwise
+from typing import Final, NamedTuple
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen, QResizeEvent
@@ -22,7 +23,13 @@ from PySide6.QtWidgets import (
 
 from uniload_core.engines import format_eta, format_speed
 from uniload_core.i18n import tr
-from uniload_core.models import DownloadTask, ProgressSnapshot, SavedData, TaskStatus
+from uniload_core.models import (
+    DownloadTask,
+    MediaCategory,
+    ProgressSnapshot,
+    SavedData,
+    TaskStatus,
+)
 from uniload_ui.explorer_tree import TreeFilterKey, task_matches_filter
 from uniload_ui.icons import category_icon, icon, status_icon
 from uniload_ui.theme import (
@@ -52,6 +59,8 @@ _HEADER_KEYS: Final[tuple[str, ...]] = (
     "table.col.source",
 )
 
+# These columns are as wide as their longest text
+_CONTENT_COLUMNS: Final[tuple[int, ...]] = (COL_STATUS, COL_SIZE, COL_SPEED, COL_SOURCE)
 # The name column takes the spare width but never gets narrower than this (at 100 % text)
 _MIN_NAME_WIDTH: Final[int] = 200
 
@@ -83,6 +92,78 @@ def _compute_task_percent(task: DownloadTask) -> int:
     if task.total_bytes and task.total_bytes > 0:
         return max(0, min(100, int((task.downloaded_bytes * 100) / task.total_bytes)))
     return 0
+
+
+def _live_text(snapshot: ProgressSnapshot) -> str:
+    """Describe a running download in the speed column."""
+    if snapshot.status is TaskStatus.DOWNLOADING:
+        threads = (
+            tr("table.threads_short", threads=snapshot.active_threads)
+            if snapshot.active_threads > 1
+            else ""
+        )
+        speed = format_speed(snapshot.speed_bps)
+        return f"{speed} · {format_eta(snapshot.eta_seconds)}{threads}"
+    if snapshot.status is TaskStatus.PAUSED:
+        return tr("table.paused")
+    if snapshot.status is TaskStatus.ASSEMBLING:
+        return tr("table.assembling")
+    return "—"
+
+
+def _runs(flags: Iterable[bool]) -> list[tuple[int, int]]:
+    """Return the first place and the length of every unbroken run of true values."""
+    runs = []
+    for flag, group in groupby(enumerate(flags), key=lambda pair: pair[1]):
+        if flag:
+            places = [place for place, _flag in group]
+            runs.append((places[0], len(places)))
+    return runs
+
+
+class _Row(NamedTuple):
+    """What one row of the table shows."""
+
+    name: str
+    hint: str
+    category: MediaCategory
+    status: TaskStatus
+    percent: int
+    size: str
+    speed: str
+    source: str
+
+    def cells(self) -> tuple[tuple[object, ...], ...]:
+        """Return what each cell shows, to find the cells that have to change."""
+        return (
+            (self.name, self.hint, self.category),
+            (self.status,),
+            (self.percent, self.status),
+            (self.size,),
+            (self.speed,),
+            (self.source,),
+        )
+
+    def fill(self, column: int, item: QTableWidgetItem) -> None:
+        """Write one cell."""
+        if column == COL_NAME:
+            item.setText(self.name)
+            item.setToolTip(self.hint)
+            item.setIcon(category_icon(self.category))
+        elif column == COL_STATUS:
+            item.setText(status_display_label(self.status))
+            item.setIcon(status_icon(self.status))
+            item.setForeground(QColor(status_accent_color(self.status)))
+        elif column == COL_PROGRESS:
+            item.setText(f"{self.percent}%")
+            item.setData(_ROLE_PERCENT, self.percent)
+            item.setData(_ROLE_STATUS, self.status.value)
+        elif column == COL_SIZE:
+            item.setText(self.size)
+        elif column == COL_SPEED:
+            item.setText(self.speed)
+        else:
+            item.setText(self.source)
 
 
 class ProgressBarDelegate(QStyledItemDelegate):
@@ -157,9 +238,12 @@ class DownloadsTable(QTableWidget):
         super().__init__(0, len(_HEADER_KEYS), parent)
         self._all_tasks: list[DownloadTask] = []
         self._task_map: dict[str, DownloadTask] = {}
-        self._live_metrics: dict[str, str] = {}
-        self._live_percent: dict[str, int] = {}
-        self._row_by_task_id: dict[str, int] = {}
+        # The percentage and the speed of running downloads
+        self._live: dict[str, tuple[int, str]] = {}
+        # The tasks of the rows from top to bottom, and what the rows show
+        self._row_ids: list[str] = []
+        self._shown: dict[str, _Row] = {}
+        self._changing_rows = False
         self._active_filter: TreeFilterKey = TreeFilterKey.ALL
         self._mono_font = create_mono_font(9)
         # Set by the window: a second download cannot start while one is running
@@ -190,12 +274,8 @@ class DownloadsTable(QTableWidget):
         header = self.horizontalHeader()
         if header is not None:
             header.setStretchLastSection(False)
-            header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Fixed)
-            header.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
-            header.setSectionResizeMode(COL_PROGRESS, QHeaderView.ResizeMode.Fixed)
-            header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeMode.ResizeToContents)
-            header.setSectionResizeMode(COL_SPEED, QHeaderView.ResizeMode.ResizeToContents)
-            header.setSectionResizeMode(COL_SOURCE, QHeaderView.ResizeMode.ResizeToContents)
+            # ResizeToContents would measure all the rows after every changed cell
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
             self.setColumnWidth(COL_PROGRESS, scaled(130))
             header.sectionResized.connect(self._on_section_resized)
 
@@ -226,6 +306,11 @@ class DownloadsTable(QTableWidget):
         others = sum(self.columnWidth(c) for c in range(self.columnCount()) if c != COL_NAME)
         spare = self.viewport().width() - others
         self.setColumnWidth(COL_NAME, max(scaled(_MIN_NAME_WIDTH), spare))
+
+    def _fit_content_columns(self) -> None:
+        """Make the other columns as wide as their longest text."""
+        for column in _CONTENT_COLUMNS:
+            self.resizeColumnToContents(column)
 
     def _place_empty_hint(self) -> None:
         margin = scaled(24)
@@ -262,141 +347,162 @@ class DownloadsTable(QTableWidget):
         return self._task_map.get(task_id)
 
     def set_filter(self, filter_key: TreeFilterKey) -> None:
-        """Switch active category/status filter and rebuild visible rows."""
+        """Show another part of the list."""
         self._active_filter = filter_key
-        self._rebuild_rows(preserve_task_id=self.selected_task_id)
+        self._show_rows(new_filter=True)
 
     def set_tasks(self, tasks: list[DownloadTask], *, select_task_id: str | None = None) -> None:
-        """Replace task dataset from SQLite and refresh visible table rows."""
-        preserved = select_task_id or self.selected_task_id
+        """Show the history as it is now; the user stays at the same row."""
         self._all_tasks = list(tasks)
         self._task_map = {t.task_id: t for t in self._all_tasks}
-        self._rebuild_rows(preserve_task_id=preserved)
+        self._show_rows(select=select_task_id)
 
     def apply_live_snapshot(self, snapshot: ProgressSnapshot, task: DownloadTask | None) -> None:
-        """Update a running task row in-place without rebuilding the entire table."""
+        """Show the progress of a running download in its row."""
         tid = snapshot.task_id
-        self._live_percent[tid] = max(0, min(100, snapshot.percent))
-
-        if snapshot.status == TaskStatus.DOWNLOADING:
-            speed_str = format_speed(snapshot.speed_bps)
-            eta_str = format_eta(snapshot.eta_seconds)
-            threads = (
-                tr("table.threads_short", threads=snapshot.active_threads)
-                if snapshot.active_threads > 1
-                else ""
-            )
-            self._live_metrics[tid] = f"{speed_str} · {eta_str}{threads}"
-        elif snapshot.status == TaskStatus.PAUSED:
-            self._live_metrics[tid] = tr("table.paused")
-        elif snapshot.status == TaskStatus.ASSEMBLING:
-            self._live_metrics[tid] = tr("table.assembling")
+        if snapshot.status in ACTIVE_STATUSES:
+            percent = max(0, min(100, snapshot.percent))
+            self._live[tid] = (percent, _live_text(snapshot))
         else:
-            self._live_metrics[tid] = "—"
-
-        if task is not None:
-            task.status = snapshot.status
-            task.downloaded_bytes = snapshot.downloaded_bytes
-            if snapshot.total_bytes:
-                task.total_bytes = snapshot.total_bytes
-            if tid not in self._task_map:
-                self._all_tasks.insert(0, task)
-                self._task_map[tid] = task
-                self._rebuild_rows(preserve_task_id=self.selected_task_id or tid)
-                return
-
-        row = self._row_by_task_id.get(tid)
-        if row is None or task is None:
+            self._live.pop(tid, None)
+        if task is None:
             return
-        self._populate_row(row, task)
 
-    def _rebuild_rows(self, *, preserve_task_id: str | None) -> None:
-        """Render rows matching the active tree filter while keeping selection stable."""
+        task.status = snapshot.status
+        if snapshot.status in ACTIVE_STATUSES:
+            # The last snapshot of a failed download has no numbers; the history has them
+            task.downloaded_bytes = snapshot.downloaded_bytes
+        if snapshot.total_bytes:
+            task.total_bytes = snapshot.total_bytes
+        if tid not in self._task_map:
+            self._all_tasks.insert(0, task)
+            self._task_map[tid] = task
+            self._show_rows()
+        elif tid in self._shown:
+            self._write_row(self._row_ids.index(tid), task)
+
+    def _show_rows(self, *, select: str | None = None, new_filter: bool = False) -> None:
+        """Bring the rows in line with the list and leave alone all that has not changed.
+
+        Rows are inserted and removed where the list has changed, so the current cell, the
+        selection and the place on the screen stay with their rows.
+        """
         visible = [t for t in self._all_tasks if task_matches_filter(t, self._active_filter)]
+        order = {task.task_id: row for row, task in enumerate(visible)}
+        kept = [tid for tid in self._row_ids if tid in order]
+        if any(order[upper] > order[lower] for upper, lower in pairwise(kept)):
+            kept = []  # Rows never change places; if they do, all of them are made anew
+        staying = set(kept)
 
+        current, row = self.selected_task_id, self.currentRow()
+        column = max(COL_NAME, self.currentColumn())
+        nearby = [current]
+        if current is not None and not new_filter:
+            # After deleting, the next row is selected, or the last one
+            nearby += self._row_ids[row + 1 :] + self._row_ids[:row][::-1]
+        target = next((tid for tid in (select, *nearby, *order) if tid in order), None)
+
+        top = self.rowAt(0)
+        first_on_screen = None
+        if top > 0 and not new_filter:
+            first_on_screen = next((tid for tid in self._row_ids[top:] if tid in staying), None)
+
+        self._changing_rows = True
         self.setUpdatesEnabled(False)
         try:
-            self.setRowCount(len(visible))
-            self._row_by_task_id.clear()
-            restore_row: int | None = None
+            if target is not None and target in staying and target != current:
+                # Before the removing, or Qt would choose a neighbour of its own
+                self.setCurrentCell(self._row_ids.index(target), column)
+            model = self.model()
+            for first, count in reversed(_runs(tid not in staying for tid in self._row_ids)):
+                model.removeRows(first, count)
+            for first, count in _runs(tid not in staying for tid in order):
+                model.insertRows(first, count)
+            self._row_ids = list(order)
+            self._shown = {tid: self._shown[tid] for tid in kept}
+            for place, task in enumerate(visible):
+                self._write_row(place, task, fit=False)
+            self._fit_content_columns()
 
-            for row_idx, task in enumerate(visible):
-                self._row_by_task_id[task.task_id] = row_idx
-                self._populate_row(row_idx, task)
-                if preserve_task_id and task.task_id == preserve_task_id:
-                    restore_row = row_idx
-
-            if restore_row is not None:
-                self.selectRow(restore_row)
-            elif visible:
-                self.selectRow(0)
+            if first_on_screen is not None:
+                self._move_view(order[first_on_screen] - top)
+            if target is not None and target not in staying:
+                self.setCurrentCell(order[target], column)
+            if new_filter:
+                self.scrollTo(self.currentIndex())
         finally:
             self.setUpdatesEnabled(True)
+            self._changing_rows = False
         self._update_empty_hint()
+        self._on_selection_changed()
 
-        selected = self.selected_task_id
-        self.task_selected.emit(selected or "")
+    def _move_view(self, rows: int) -> None:
+        """Scroll by a number of rows that were added or removed above the visible ones."""
+        if rows == 0:
+            return
+        per_row = self.verticalScrollMode() is QAbstractItemView.ScrollMode.ScrollPerItem
+        step = 1 if per_row else self.verticalHeader().defaultSectionSize()
+        # The scroll bar has to know the new number of rows first
+        self.executeDelayedItemsLayout()
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + rows * step)
 
     def _on_theme_changed(self) -> None:
         """Recolour status text and progress bars after the theme changes."""
-        for row in range(self.rowCount()):
-            status_item = self.item(row, COL_STATUS)
-            progress_item = self.item(row, COL_PROGRESS)
-            if status_item is None or progress_item is None:
-                continue
-            try:
-                status = TaskStatus(str(progress_item.data(_ROLE_STATUS)))
-            except ValueError:
-                continue
-            status_item.setForeground(QColor(status_accent_color(status)))
-            status_item.setIcon(status_icon(status))
-            name_item = self.item(row, COL_NAME)
-            task = self._task_map.get(str(name_item.data(_ROLE_TASK_ID))) if name_item else None
-            if name_item is not None and task is not None:
-                name_item.setIcon(category_icon(task.category))
+        for row, tid in enumerate(self._row_ids):
+            for column in (COL_NAME, COL_STATUS):
+                item = self.item(row, column)
+                if item is not None:
+                    self._shown[tid].fill(column, item)
+        self._fit_content_columns()
         self.viewport().update()
 
-    def _populate_row(self, row: int, task: DownloadTask) -> None:
-        """Populate or refresh all 6 columns for a single DownloadTask."""
-        display_name = task.filename or task.url
-        name_item = QTableWidgetItem(category_icon(task.category), display_name)
-        name_item.setData(_ROLE_TASK_ID, task.task_id)
-        name_item.setToolTip(str(task.target_path or task.url))
-
-        status_item = QTableWidgetItem(status_icon(task.status), status_display_label(task.status))
-        status_item.setForeground(QColor(status_accent_color(task.status)))
-
-        percent = self._live_percent.get(task.task_id, _compute_task_percent(task))
-        if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
-            percent = 100
-        progress_item = QTableWidgetItem(f"{percent}%")
-        progress_item.setData(_ROLE_PERCENT, percent)
-        progress_item.setData(_ROLE_STATUS, task.status.value)
-
-        size_text = (
-            format_bytes(task.total_bytes)
-            if task.total_bytes
-            else (format_bytes(task.downloaded_bytes) if task.downloaded_bytes > 0 else "—")
+    def _describe(self, task: DownloadTask) -> _Row:
+        """Return what the row of a task has to show."""
+        live = self._live.get(task.task_id) if task.status in ACTIVE_STATUSES else None
+        percent, speed = live or (_compute_task_percent(task), "—")
+        size = task.total_bytes or task.downloaded_bytes
+        return _Row(
+            name=task.filename or task.url,
+            hint=str(task.target_path or task.url),
+            category=task.category,
+            status=task.status,
+            percent=percent,
+            size=format_bytes(size) if size > 0 else "—",
+            speed=speed,
+            source=task.site_key or "—",
         )
-        size_item = QTableWidgetItem(size_text)
-        size_item.setFont(self._mono_font)
-        align_right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        size_item.setTextAlignment(align_right)
 
-        speed_text = self._live_metrics.get(task.task_id, "—")
-        if task.status not in ACTIVE_STATUSES:
-            speed_text = "—"
-        speed_item = QTableWidgetItem(speed_text)
-        speed_item.setFont(self._mono_font)
-
-        source_item = QTableWidgetItem(task.site_key or "—")
-
-        self.setItem(row, COL_NAME, name_item)
-        self.setItem(row, COL_STATUS, status_item)
-        self.setItem(row, COL_PROGRESS, progress_item)
-        self.setItem(row, COL_SIZE, size_item)
-        self.setItem(row, COL_SPEED, speed_item)
-        self.setItem(row, COL_SOURCE, source_item)
+    def _write_row(self, row: int, task: DownloadTask, *, fit: bool = True) -> None:
+        """Show a task in its row, writing only the cells that differ."""
+        new, old = self._describe(task), self._shown.get(task.task_id)
+        if new == old:
+            return
+        self._shown[task.task_id] = new
+        if old is None:
+            for column in range(len(_HEADER_KEYS)):
+                item = QTableWidgetItem()
+                if column in {COL_SIZE, COL_SPEED}:
+                    item.setFont(self._mono_font)
+                if column == COL_SIZE:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                elif column == COL_NAME:
+                    item.setData(_ROLE_TASK_ID, task.task_id)
+                new.fill(column, item)
+                self.setItem(row, column, item)
+            return
+        for column, (now, before) in enumerate(zip(new.cells(), old.cells(), strict=True)):
+            cell = self.item(row, column)
+            if now == before or cell is None:
+                continue
+            new.fill(column, cell)
+            if fit and column in _CONTENT_COLUMNS:
+                # Only wider: a column that follows every change of the speed flickers
+                needed = self.sizeHintForIndex(self.model().index(row, column)).width()
+                if needed > self.columnWidth(column):
+                    self.setColumnWidth(column, needed)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         """Support full keyboard shortcuts: Enter, Space, Delete, Shift+F10/Menu."""
@@ -430,7 +536,8 @@ class DownloadsTable(QTableWidget):
         super().keyPressEvent(e)
 
     def _on_selection_changed(self) -> None:
-        self.task_selected.emit(self.selected_task_id or "")
+        if not self._changing_rows:
+            self.task_selected.emit(self.selected_task_id or "")
 
     def _on_cell_double_clicked(self, row: int, column: int) -> None:
         del column

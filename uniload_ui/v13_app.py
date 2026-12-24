@@ -141,6 +141,8 @@ class UniLoadV13Window(QMainWindow):
         self._active_downloaded = 0
         # A finished file on its way to its folder; Cancel does not delete it
         self._only_moving = False
+        # Where Qt put the focus when the button that had it was switched off
+        self._stand_in_focus: QWidget | None = None
         # Set when the user changes the interface language and agrees to restart now
         self.restart_requested = False
 
@@ -500,6 +502,40 @@ class UniLoadV13Window(QMainWindow):
         self.btn_pause.setIcon(icon("play" if paused else "pause", active_palette().warning_fg))
         self._sync_menu_actions()
 
+    def _is_on_command_button(self) -> bool:
+        """Tell if the focus is on Pause, Cancel or Start over."""
+        return self.focusWidget() in (self.btn_pause, self.btn_cancel, self.btn_restart)
+
+    def _is_reading(self) -> bool:
+        """Tell if the user is in the list or in the details of the selected download."""
+        place = self.focusWidget()
+        return place is self.downloads_table or (
+            place is not None and self.details_panel.isAncestorOf(place)
+        )
+
+    def _switch_commands_off(self) -> None:
+        """Make Pause, Cancel and Start over unavailable while a download is stopping."""
+        had_focus = self._is_on_command_button()
+        for button in (self.btn_pause, self.btn_cancel, self.btn_restart):
+            button.setEnabled(False)
+        self._stand_in_focus = self.focusWidget() if had_focus else None
+
+    def _show_stopped(self, task_id: str | None = None) -> None:
+        """Bring the window up to date after a download; the user stays in their place.
+
+        Only from a button that is switched off the focus goes to the link field, and the
+        download is selected unless the user is reading the list.
+        """
+        place = self.focusWidget()
+        reading = self._is_reading() and place is not self._stand_in_focus
+        if place is None or place is self._stand_in_focus or self._is_on_command_button():
+            self.quick_url_input.setEnabled(True)
+            self.quick_url_input.setFocus()
+        self._stand_in_focus = None
+        self._update_command_buttons()
+        self.refresh_history(select_task_id=None if reading else task_id)
+        self._refresh_environment_status()
+
     def _apply_icons(self) -> None:
         """Give the command buttons their icons in the current theme's colours."""
         p = active_palette()
@@ -751,9 +787,7 @@ class UniLoadV13Window(QMainWindow):
         if not self._confirm_discard(restart=False) or not self.is_downloading:
             return
         self._pending_restart = False
-        self.btn_pause.setEnabled(False)
-        self.btn_cancel.setEnabled(False)
-        self.btn_restart.setEnabled(False)
+        self._switch_commands_off()
         self._show_status_message(tr("main.cancelling"))
         self._active_worker.cancel(wipe=True)
 
@@ -764,9 +798,7 @@ class UniLoadV13Window(QMainWindow):
         if not self._confirm_discard(restart=True) or not self.is_downloading:
             return
         self._pending_restart = True
-        self.btn_pause.setEnabled(False)
-        self.btn_cancel.setEnabled(False)
-        self.btn_restart.setEnabled(False)
+        self._switch_commands_off()
         self._show_status_message(tr("main.restarting"))
         self._active_worker.cancel(wipe=True)
 
@@ -781,7 +813,10 @@ class UniLoadV13Window(QMainWindow):
         if task is None:
             task = self.manager.get_task(snapshot_obj.task_id)
             if task is not None:
-                self.refresh_history(select_task_id=task.task_id)
+                self.refresh_history(
+                    select_task_id=None if self._is_reading() else task.task_id
+                )
+                task = self.downloads_table.get_task(task.task_id) or task
 
         self.downloads_table.apply_live_snapshot(snapshot_obj, task)
         self.details_panel.apply_live_snapshot(snapshot_obj, task)
@@ -803,10 +838,7 @@ class UniLoadV13Window(QMainWindow):
             QTimer.singleShot(250, lambda: self.start_single_download(req))
             return
 
-        self._update_command_buttons()
-        self.refresh_history(select_task_id=task.task_id if task else None)
-        self._refresh_environment_status()
-        self.quick_url_input.setFocus()
+        self._show_stopped(task.task_id if task else None)
 
         if task is None:
             return
@@ -825,7 +857,8 @@ class UniLoadV13Window(QMainWindow):
             self._show_status_message(
                 tr("main.failed", reason=task.error_message or tr("main.unknown"))
             )
-            self.details_panel.set_expanded(True)
+            if self.downloads_table.selected_task_id == task.task_id:
+                self.details_panel.set_expanded(True)
 
     def _on_batch_finished(self, summary_obj: object) -> None:
         self._active_worker = None
@@ -838,10 +871,7 @@ class UniLoadV13Window(QMainWindow):
             QTimer.singleShot(250, lambda: self.start_batch_download(urls))
             return
 
-        self._update_command_buttons()
-        self.refresh_history()
-        self._refresh_environment_status()
-        self.quick_url_input.setFocus()
+        self._show_stopped()
 
         if not isinstance(summary_obj, BatchSummary):
             return
@@ -871,8 +901,7 @@ class UniLoadV13Window(QMainWindow):
         if self._pending_close:
             self.close()
             return
-        self._update_command_buttons()
-        self.refresh_history()
+        self._show_stopped()
         play_ui_sound("error")
         messages.critical(self, tr("main.worker_failed_title"), error_msg)
 
@@ -1226,9 +1255,7 @@ class UniLoadV13Window(QMainWindow):
 
             self._pending_restart = False
             self._pending_close = True
-            self.btn_pause.setEnabled(False)
-            self.btn_cancel.setEnabled(False)
-            self.btn_restart.setEnabled(False)
+            self._switch_commands_off()
             self._show_status_message(tr("main.closing"))
             # Keep partial data so "Скачать заново" can resume after the next launch
             self._active_worker.cancel(wipe=False)

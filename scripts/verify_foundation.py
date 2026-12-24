@@ -99,6 +99,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_core_15_2.py",
     "tests/test_core_15_2_1.py",
     "tests/test_history_15_2_1.py",
+    "tests/test_table_15_2_1.py",
     "tests/test_ui_15_2_1.py",
     "tests/test_ui_15_2.py",
     "tests/test_ui_15_1.py",
