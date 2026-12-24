@@ -1,4 +1,4 @@
-"""Turns English error texts of curl and yt-dlp into short messages in the interface language.
+"""Turns English error texts of curl, yt-dlp and SQLite into messages in the interface language.
 
 The original text always goes to the log; a text nobody foresaw is shown as it is, because
 an untranslated reason is still better than a wrong one.
@@ -7,6 +7,7 @@ an untranslated reason is still better than a wrong one.
 from __future__ import annotations
 
 import re
+import sqlite3
 from typing import Final
 
 from curl_cffi.curl import CurlError
@@ -73,6 +74,8 @@ _YTDLP_PREFIX_RE: Final = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]\s]+\]\s*(?:[\w-]
 
 def describe_error(exc: BaseException) -> str:
     """Return the message of an exception; frequent technical ones are translated."""
+    if isinstance(exc, sqlite3.Error):
+        return _describe_history_error(exc)
     if is_disk_full(exc):
         return tr("core.disk.full")
     if not isinstance(exc, CurlError):
@@ -85,6 +88,17 @@ def describe_error(exc: BaseException) -> str:
         return tr("net.proxy")
     key = _CURL_CODES.get(code)
     return tr(key) if key else tr("net.other", code=code)
+
+
+def _describe_history_error(exc: sqlite3.Error) -> str:
+    """Return the reason why the file with the history and settings cannot be used."""
+    code = getattr(exc, "sqlite_errorcode", 0)
+    # The journal of a file on a full disk cannot be created, which SQLite calls an I/O error
+    if code & 0xFF == sqlite3.SQLITE_FULL or code == sqlite3.SQLITE_IOERR_SHMSIZE:
+        return tr("core.db.disk_full")
+    if code & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+        return tr("core.db.locked")
+    return tr("core.db.unavailable", reason=exc)
 
 
 def describe_media_error(raw_text: str) -> str:

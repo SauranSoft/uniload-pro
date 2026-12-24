@@ -7,10 +7,11 @@ import dataclasses
 import errno
 import random
 import re
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -230,3 +231,13 @@ def wait_until(ready: Callable[[], bool]) -> None:
     while not ready():
         assert time.monotonic() < deadline
         time.sleep(0.02)
+
+
+@contextmanager
+def history_is_held(history: DownloadManager | Path) -> Iterator[None]:
+    """Another program is in the middle of changing the file of the history."""
+    path = history if isinstance(history, Path) else history.paths.db_path
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        yield
+        other.execute("ROLLBACK")

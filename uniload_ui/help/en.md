@@ -294,7 +294,9 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 
 **"Connection to the internal address … was blocked".** Home network protection was triggered. It cannot be turned off. If it is your own device, get the file with File Explorer or a browser.
 
-**"Download history restored".** The history file was damaged, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. The damaged file stays beside it as `state.damaged-….db` and can be deleted.
+**"Download history restored".** The history file was damaged or lost, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. A damaged file stays beside it as `state.damaged-….db` and can be deleted. The program keeps the last three of them.
+
+**"Another program is using the file with the history and settings".** This usually happens during a backup, or if `state.db` is open in another program. Downloads go on, and the program saves their records as soon as the file is free. Settings, removing entries and clearing the list have to be repeated.
 
 **"Not enough disk space".** A file needs as much space as is left to download, and a margin for joining the parts: the size of one part and another 64 MB. The size of a video is not known in advance, so it needs at least 500 MB. If the download folder is on another drive, both drives need the space: until the download ends, the parts are on the system drive. Free up space or choose a folder on another drive.
 
@@ -312,7 +314,7 @@ The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste
 | What | Where |
 |---|---|
 | History and settings | `state.db` |
-| Backup copy of the history and settings | `state.backup.db` |
+| Backup copies of the history and settings: the latest and yesterday's | `state.backup.db`, `state.backup-old.db` |
 | Activity log | `logs` folder |
 | Unfinished parts (kept for 7 days) and finished files that could not be moved | `staging` folder |
 | FFmpeg and Deno installed by the program | `bin` folder |

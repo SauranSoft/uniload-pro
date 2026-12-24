@@ -18,6 +18,7 @@ import binascii
 import json
 import logging
 import re
+import sqlite3
 
 # Starts the verified installer with fixed arguments and no shell
 import subprocess  # nosec B404
@@ -82,7 +83,10 @@ def start_check_due(db: TaskDatabase, now: datetime) -> bool:
 
 def remember_check(db: TaskDatabase, version: str | None, now: datetime) -> None:
     """Store the answer, so the next start can report a known version without the network."""
-    db.set_settings({_KEY_LAST_CHECK: now.isoformat(), _KEY_KNOWN_VERSION: version or ""})
+    try:
+        db.set_settings({_KEY_LAST_CHECK: now.isoformat(), _KEY_KNOWN_VERSION: version or ""})
+    except sqlite3.Error as exc:
+        logger.warning("The answer of the update site was not stored: %s", exc)
 
 
 def known_newer_version(db: TaskDatabase) -> str | None:

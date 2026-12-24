@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import dataclasses
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -142,6 +143,7 @@ class DownloadManager:
         self._paths: AppPaths = self._default_paths
         setup_logging(self._paths.logs_dir)
         self._db = TaskDatabase(self._paths.db_path)
+        self._last_history: list[DownloadTask] = []
 
         self._base_config = config
         self._settings: AppSettings = load_settings(
@@ -219,7 +221,8 @@ class DownloadManager:
         """Save settings and apply them to download folders and engines.
 
         Call only while no download or inspection is running: engines are rebuilt.
-        Folders must already have passed settings.validate_download_folder.
+        Folders must already have passed settings.validate_download_folder. Raises
+        sqlite3.Error, and changes nothing, if the settings cannot be saved.
         """
         save_settings(self._db, settings)
         if settings != self._settings:
@@ -341,7 +344,7 @@ class DownloadManager:
             context=ctx,
             status=TaskStatus.INSPECTING,
         )
-        existing = self._db.get_task(task_id) if task_id else None
+        existing = self.get_task(task_id) if task_id else None
         if existing is not None:
             _take_over_row(task, existing)
         # A row keeps its link until the new one is checked
@@ -595,8 +598,33 @@ class DownloadManager:
         category: MediaCategory | None = None,
         limit: int = 200,
     ) -> list[DownloadTask]:
-        """Return persisted tasks for Explorer-style tree views."""
-        return self._db.list_tasks(status=status, category=category, limit=limit)
+        """Return persisted tasks for Explorer-style tree views.
+
+        If the file cannot be read, these are the rows that were returned last.
+        """
+        try:
+            self._last_history = self._db.list_tasks(
+                status=status, category=category, limit=limit
+            )
+        except sqlite3.Error as exc:
+            logger.error("The history cannot be read: %s", exc)
+        return list(self._last_history)
+
+    def get_task(self, task_id: str) -> DownloadTask | None:
+        """Return a row of the history, also if the file cannot be read any more."""
+        try:
+            return self._db.get_task(task_id)
+        except sqlite3.Error as exc:
+            logger.error("The history cannot be read: %s", exc)
+            return next((task for task in self._last_history if task.task_id == task_id), None)
+
+    def set_paused(self, task_id: str, paused: bool) -> None:
+        """Show in the history that a running download waits or goes on."""
+        status = TaskStatus.PAUSED if paused else TaskStatus.DOWNLOADING
+        try:
+            self._db.update_status(task_id, status)
+        except sqlite3.Error as exc:
+            logger.error("The history cannot be read: %s", exc)
 
     def saved_data(self, task_id: str) -> SavedData:
         """Tell what is already downloaded for a row that is not finished."""
@@ -608,12 +636,18 @@ class DownloadManager:
         return sum(self._turbo.saved_bytes(name) for name in task_ids)
 
     def delete_task(self, task_id: str) -> None:
-        """Remove a row from the history together with what is left of its download."""
+        """Remove a row from the history together with what is left of its download.
+
+        Raises sqlite3.Error, and removes nothing, if the history cannot be changed.
+        """
         self._db.delete_task(task_id)
         self._discard([staging_dir_for(self._paths, task_id)])
 
     def clear_finished(self) -> int:
-        """Remove all rows but the active ones, and what is left of their downloads."""
+        """Remove all rows but the active ones, and what is left of their downloads.
+
+        Raises sqlite3.Error, and removes nothing, if the history cannot be changed.
+        """
         removed = self._db.clear_finished()
         active = self._db.get_active_task_ids()
         self._discard([folder for folder in self._staging_folders() if folder.name not in active])

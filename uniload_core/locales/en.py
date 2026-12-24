@@ -85,6 +85,11 @@ MESSAGES: Final[dict[str, str]] = {
         "backup copy; the latest records may be missing. Downloaded files are not "
         "affected.\n\nThe damaged file was kept: {path}"
     ),
+    "main.recovery.lost": (
+        "The history file was missing or empty. The program restored the history and settings "
+        "from the backup copy; the latest records may be missing. Downloaded files are not "
+        "affected."
+    ),
     "main.recovery.empty": (
         "The history file was damaged and there is no backup copy. The history and settings "
         "start anew. Downloaded files are not affected.\n\nThe damaged file was kept: {path}"
@@ -122,6 +127,7 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.ok": "OK",
     "settings.cancel": "Cancel",
     "settings.reset_default": "Default",
+    "settings.not_saved_title": "The settings were not saved",
     "settings.saved_status": "Settings saved",
     "settings.busy_title": "Download in progress",
     "settings.busy_text": (
@@ -267,6 +273,13 @@ MESSAGES: Final[dict[str, str]] = {
     "core.component.binaries_missing": (
         "ffmpeg.exe and ffprobe.exe were not found in the FFmpeg archive."
     ),
+    "core.db.disk_full": (
+        "The disk with the program's data is full. Free some space and try again."
+    ),
+    "core.db.locked": (
+        "Another program is using the file with the history and settings. Close it and try again."
+    ),
+    "core.db.unavailable": "The file with the history and settings can't be used: {reason}.",
     "core.db.move_interrupted": (
         "The file is downloaded, but the program was closed before it reached its folder. Choose "
         "Move again or Save to another folder."
@@ -490,6 +503,10 @@ MESSAGES: Final[dict[str, str]] = {
         "7 days. To continue, select this entry in the list and choose Download again."
     ),
     "main.closing": "Finishing the active download...",
+    "main.start_failed": (
+        "The program can't open its history and settings, so it did not start.\n\n{reason}"
+    ),
+    "main.history_failed_title": "The history was not changed",
     "main.crash_title": "Unexpected error",
     "main.crash_text": (
         "{error}\n\nThe details were written to the program log. If the error repeats, "

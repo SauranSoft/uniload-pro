@@ -97,6 +97,7 @@ def test_recovered_history_is_announced(
     del qapp
     with DownloadManager(base_data_dir=tmp_path) as manager:
         path = manager.paths.db_path
+        manager.apply_settings(manager.settings)
     path.write_bytes(b"broken" * 1000)
     with DownloadManager(base_data_dir=tmp_path) as manager:
         view = UniLoadV13Window(manager, owns_manager=False)

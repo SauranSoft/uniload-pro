@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -21,14 +23,16 @@ from tests.file_site import (
     content_of,
     download,
     files_of,
+    history_is_held,
     interrupted_download,
     not_moved,
     open_manager,
     running_site,
     saved_bytes,
 )
-from uniload_core import i18n, storage
+from uniload_core import database, i18n, storage
 from uniload_core.i18n import tr
+from uniload_core.manager import DownloadManager
 from uniload_core.models import DownloadTask, TaskStatus
 from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.theme import THEME_DARK, apply_app_theme
@@ -414,3 +418,107 @@ def test_the_question_about_a_finished_row_is_the_usual_one(
     choose(window, window.action_clear)
     assert questions == [tr("main.delete_text", name="data.bin"), tr("main.clear_text")]
     assert [path.read_bytes() for path in files_of(window.manager)] == [OLD]
+
+
+# --- The history cannot be changed ------------------------------------------------------
+
+
+@pytest.fixture
+def impatient(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(database, "_BUSY_TIMEOUT_MS", 20)
+
+
+@pytest.mark.parametrize("command", ["delete", "clear", "settings"])
+def test_a_held_history_is_explained_and_nothing_is_lost(
+    impatient: None,
+    window: UniLoadV13Window,
+    site: Site,
+    spoken: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    task = download(window.manager, site.url)
+    window.refresh_history(select_task_id=task.task_id)
+    before = window.manager.settings
+    changed = dataclasses.replace(before, threads=before.threads + 1)
+    accepted = app_module.SettingsDialog.DialogCode.Accepted
+    monkeypatch.setattr(app_module.SettingsDialog, "exec", lambda _self: accepted)
+    monkeypatch.setattr(app_module.SettingsDialog, "result_settings", changed, raising=False)
+    monkeypatch.setattr(app_module.messages, "confirm_destructive", lambda *_a, **_k: True)
+    commands: dict[str, tuple[Callable[[], None], str]] = {
+        "delete": (lambda: window.delete_task_by_id(task.task_id), tr("main.deleted")),
+        "clear": (window.clear_finished_history, tr("main.cleared", count=1)),
+        "settings": (window.open_settings, tr("settings.saved_status")),
+    }
+    run, done = commands[command]
+    with history_is_held(window.manager):
+        run()
+        assert spoken == [tr("core.db.locked")]
+        assert window._selected_task() is not None
+        assert window.manager.settings == before
+    run()
+    assert spoken == [tr("core.db.locked"), done]
+    if command == "settings":
+        assert window.manager.settings == changed
+    else:
+        assert window._selected_task() is None
+
+
+def test_pause_works_while_the_history_is_held(
+    impatient: None, window: UniLoadV13Window, site: Site
+) -> None:
+    site.on_request = lambda _number: time.sleep(0.1)
+    window.start_single_download(app_module.DownloadRequest(url=site.url))
+    wait(lambda: window._active_task_id is not None)
+    with history_is_held(window.manager):
+        window.toggle_pause_active()
+        window.refresh_history(select_task_id=window._active_task_id)
+        task = window._selected_task()
+        assert task is not None and task.status == TaskStatus.PAUSED
+        window.toggle_pause_active()
+        assert content_of(finish(window)) == OLD
+
+
+def test_a_history_that_came_back_is_announced(
+    qapp: QApplication, tmp_path: Path, spoken: list[str]
+) -> None:
+    del qapp
+    with DownloadManager(base_data_dir=tmp_path) as manager:
+        manager.apply_settings(manager.settings)
+    manager.paths.db_path.write_bytes(b"")
+    with DownloadManager(base_data_dir=tmp_path) as manager:
+        view = UniLoadV13Window(manager, owns_manager=False)
+        view.report_history_recovery()
+        view.close()
+    assert spoken == [tr("main.recovery.lost")]
+
+
+def test_the_first_launch_does_not_depend_on_the_history(
+    impatient: None, qapp: QApplication, tmp_path: Path
+) -> None:
+    del qapp
+    with DownloadManager(base_data_dir=tmp_path) as manager:
+        with history_is_held(manager):
+            assert app_module.resolve_interface_language(manager) in {"ru", "kk", "en"}
+            assert manager.settings.language is None
+        app_module.resolve_interface_language(manager)
+        assert manager.settings.language is not None
+    i18n.set_language("ru")
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR_SHMSIZE, None])
+def test_the_program_tells_why_it_does_not_start(
+    qapp: QApplication, spoken: list[str], monkeypatch: pytest.MonkeyPatch, code: int | None
+) -> None:
+    error: Exception = PermissionError("Access is denied")
+    if code is not None:
+        error = sqlite3.OperationalError("disk I/O error")
+        error.sqlite_errorcode = code  # type: ignore[attr-defined]
+
+    def refuse() -> DownloadManager:
+        raise error
+
+    monkeypatch.setattr(app_module, "DownloadManager", refuse)
+    assert app_module._open_manager(qapp) is None
+    reason = tr("core.db.disk_full") if code is not None else "Access is denied"
+    assert spoken == [tr("main.start_failed", reason=reason)]

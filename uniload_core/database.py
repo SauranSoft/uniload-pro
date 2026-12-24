@@ -6,11 +6,13 @@ import logging
 import shutil
 import sqlite3
 import threading
-from contextlib import closing
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Final, Self
+from typing import Any, Final, Self
 
 from uniload_core.i18n import tr
 from uniload_core.models import (
@@ -20,11 +22,21 @@ from uniload_core.models import (
     TaskStatus,
     utc_now_iso,
 )
+from uniload_core.storage import retry_while_busy
 
 logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION: Final[int] = 2
+# How long a change waits for another program that holds the file. The window waits too, and
+# nothing is lost: records that were not written are written later.
+_BUSY_TIMEOUT_MS: Final[int] = 1000
+_RETRY_SEC: Final[float] = 30.0
+_OLDER_BACKUP_AGE_SEC: Final[float] = 24 * 60 * 60
+_DAMAGED_COPIES_KEPT: Final[int] = 3
+_MAX_SQLITE_INT: Final[int] = 2**63 - 1
 
+# A record as SQLite stores it
+type _Row = Mapping[str, Any] | sqlite3.Row
 
 _ACTIVE_STATUSES: Final[tuple[str, ...]] = (
     TaskStatus.PENDING.value,
@@ -72,7 +84,12 @@ INSERT INTO tasks (
     target_path, staging_dir, quality_label, selected_format_id, requested_mode,
     total_bytes, downloaded_bytes, etag, last_modified, sha256, error_message,
     created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (
+    :task_id, :url, :final_url, :engine, :category, :status, :filename, :site_key,
+    :target_path, :staging_dir, :quality_label, :selected_format_id, :requested_mode,
+    :total_bytes, :downloaded_bytes, :etag, :last_modified, :sha256, :error_message,
+    :created_at, :updated_at
+)
 ON CONFLICT(task_id) DO UPDATE SET
     url = excluded.url,
     final_url = excluded.final_url,
@@ -95,25 +112,6 @@ ON CONFLICT(task_id) DO UPDATE SET
     updated_at = excluded.updated_at;
 """
 
-_SQL_UPDATE_PROGRESS: Final[str] = """
-UPDATE tasks
-SET downloaded_bytes = ?,
-    total_bytes = COALESCE(?, total_bytes),
-    status = ?,
-    updated_at = ?
-WHERE task_id = ?;
-"""
-
-_SQL_UPDATE_STATUS: Final[str] = """
-UPDATE tasks
-SET status = ?,
-    error_message = ?,
-    sha256 = COALESCE(?, sha256),
-    target_path = COALESCE(?, target_path),
-    updated_at = ?
-WHERE task_id = ?;
-"""
-
 _SQL_GET_TASK: Final[str] = "SELECT * FROM tasks WHERE task_id = ?;"
 
 _SQL_LIST_TASKS: Final[str] = """
@@ -124,23 +122,19 @@ ORDER BY created_at DESC
 LIMIT ?;
 """
 
-_SQL_ACTIVE_TASK_IDS: Final[str] = """
-SELECT task_id FROM tasks
+_SQL_ACTIVE_TASKS: Final[str] = """
+SELECT * FROM tasks
 WHERE status IN (?, ?, ?, ?, ?);
 """
 
-_SQL_RECONCILE_INTERRUPTED: Final[str] = """
-UPDATE tasks
-SET status = 'failed',
-    error_message = ?,
-    updated_at = ?
-WHERE status IN (?, ?, ?, ?, ?);
-"""
-
-_SQL_RECENT_RESUMABLE_IDS: Final[str] = """
-SELECT task_id FROM tasks
+_SQL_RECENT_RESUMABLE_TASKS: Final[str] = """
+SELECT * FROM tasks
 WHERE status IN ('failed', 'cancelled')
   AND updated_at >= ?;
+"""
+
+_SQL_HAS_RECORDS: Final[str] = """
+SELECT EXISTS(SELECT 1 FROM tasks) OR EXISTS(SELECT 1 FROM settings);
 """
 
 _SQL_CREATE_SETTINGS: Final[str] = """
@@ -189,8 +183,66 @@ def _as_int(raw: object) -> int | None:
     return raw if isinstance(raw, int) else None
 
 
+def _storable_int(value: int | None) -> int | None:
+    """Return a number that fits into SQLite, or None for an impossible one."""
+    return value if value is not None and abs(value) <= _MAX_SQLITE_INT else None
+
+
+def _storable_text(text: str | None) -> str | None:
+    """Replace broken characters, which SQLite refuses; they come from damaged links."""
+    return text.encode("utf-8", "replace").decode("utf-8") if text is not None else None
+
+
+def _row_of(task: DownloadTask) -> dict[str, Any]:
+    """Turn a task into a record. Cookies and other data of the session are left out."""
+    return {
+        "task_id": task.task_id,
+        "url": _storable_text(task.url),
+        "final_url": _storable_text(task.final_url),
+        "engine": task.engine.value,
+        "category": task.category.value,
+        "status": task.status.value,
+        "filename": _storable_text(task.filename),
+        "site_key": _storable_text(task.site_key),
+        "target_path": _storable_text(str(task.target_path)) if task.target_path else None,
+        "staging_dir": _storable_text(str(task.staging_dir)) if task.staging_dir else None,
+        "quality_label": task.quality_label,
+        "selected_format_id": task.selected_format_id,
+        "requested_mode": task.requested_mode,
+        "total_bytes": _storable_int(task.total_bytes),
+        "downloaded_bytes": _storable_int(task.downloaded_bytes) or 0,
+        "etag": _storable_text(task.etag),
+        "last_modified": _storable_text(task.last_modified),
+        "sha256": task.sha256,
+        "error_message": _storable_text(task.error_message),
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    }
+
+
+def _has_records(conn: sqlite3.Connection) -> bool:
+    """True if there is at least one download or setting."""
+    return bool(conn.execute(_SQL_HAS_RECORDS).fetchone()[0])
+
+
+def _is_healthy(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("PRAGMA quick_check(1);").fetchone()
+    return row is not None and str(row[0]) == "ok"
+
+
+def _is_useful_copy(path: Path) -> bool:
+    """True if a copy of the history is whole and has something in it."""
+    try:
+        # "Immutable" also keeps SQLite from putting its journals beside the copy
+        address = f"{path.absolute().as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(address, uri=True)) as copy:
+            return _is_healthy(copy) and _has_records(copy)
+    except sqlite3.Error:
+        return False
+
+
 class DatabaseRecovery(Enum):
-    """What happened to a damaged history file at startup."""
+    """What happened at startup to a history file that was damaged or lost."""
 
     FROM_BACKUP = "backup"
     STARTED_EMPTY = "empty"
@@ -199,15 +251,26 @@ class DatabaseRecovery(Enum):
 class TaskDatabase:
     """SQLite state store for download tasks and history.
 
-    A copy of the healthy file is kept beside it. A damaged file is set aside (never
-    deleted) and replaced by that copy, or by an empty history if there is none.
+    A download does not depend on it. A record that cannot be written now, because the disk
+    is full or another program holds the file, waits in memory: every reader gets it from
+    there, and the next change that succeeds writes it. Reading and the commands of the user
+    (settings, removing) raise sqlite3.Error.
+
+    Two copies of the healthy file are kept beside it: the newest one, and one that is about
+    a day old. A copy takes the place of a file that is damaged, lost or emptied. A damaged
+    file is set aside.
     """
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._backup_path = db_path.with_name(f"{db_path.stem}.backup{db_path.suffix}")
+        self._older_backup_path = db_path.with_name(
+            f"{db_path.stem}.backup-old{db_path.suffix}"
+        )
         self.recovery: DatabaseRecovery | None = None
         self.damaged_copy: Path | None = None
+        self._waiting: dict[str, dict[str, Any]] = {}
+        self._retry: threading.Timer | None = None
         self._closed = False
         self._lock = threading.RLock()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,85 +280,173 @@ class TaskDatabase:
             if not _is_corruption(exc):
                 raise
             logger.error("The history file is damaged: %s", exc)
-            self._conn = self._recover()
+            self._set_aside()
+            self.recovery = DatabaseRecovery.STARTED_EMPTY
+            self._conn = self._open()
+        # Even a history that the user has cleared holds settings, so this one is new or lost
+        if not _has_records(self._conn) and self._restore():
+            self.recovery = DatabaseRecovery.FROM_BACKUP
+        self._drop_old_damaged_copies()
+        self._keep_older_backup()
         self._save_backup()
 
     def _open(self) -> sqlite3.Connection:
         """Open the file and check it; sqlite3.DatabaseError if it is damaged."""
-        self._conn = sqlite3.connect(
-            str(self._db_path),
-            timeout=10.0,
-            check_same_thread=False,
-        )
+        conn = sqlite3.connect(str(self._db_path), timeout=10.0, check_same_thread=False)
         try:
-            self._conn.row_factory = sqlite3.Row
-            self._initialize_schema()
-            if not self._is_healthy():
+            conn.row_factory = sqlite3.Row
+            self._initialize_schema(conn)
+            if not _is_healthy(conn):
                 damaged = sqlite3.DatabaseError("quick_check failed")
                 damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
                 raise damaged
         except BaseException:
-            self._conn.close()  # Windows cannot rename a file that is still open
+            conn.close()  # Windows cannot rename a file that is still open
             raise
-        return self._conn
+        return conn
 
-    def _is_healthy(self) -> bool:
-        row = self._conn.execute("PRAGMA quick_check(1);").fetchone()
-        return row is not None and str(row[0]) == "ok"
+    @staticmethod
+    def _initialize_schema(conn: sqlite3.Connection) -> None:
+        """Apply pragmas and create tables/indexes idempotently.
 
-    def _recover(self) -> sqlite3.Connection:
-        """Set the damaged file aside and open the backup copy, or else a new file."""
+        A file that has them already is only read, so the program also starts while the disk
+        is full or another program holds the file.
+        """
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS};")
+        conn.execute(_SQL_CREATE_TASKS)
+        conn.execute(_SQL_CREATE_SETTINGS)
+        for idx_sql in _SQL_CREATE_INDEXES:
+            conn.execute(idx_sql)
+        if conn.execute("PRAGMA user_version;").fetchone()[0] != _SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION};")
+
+    # --- Copies of the file ----------------------------------------------------------------
+
+    def _set_aside(self) -> None:
+        """Rename the damaged file, so that a new one can be made in its place."""
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
-        self.damaged_copy = self._db_path.with_name(
+        damaged_copy = self._db_path.with_name(
             f"{self._db_path.stem}.damaged-{stamp}{self._db_path.suffix}"
         )
-        self._db_path.replace(self.damaged_copy)
+        retry_while_busy(lambda: self._db_path.replace(damaged_copy))
+        self.damaged_copy = damaged_copy
         self._drop_journals()
 
-        if self._backup_path.is_file():
-            try:
-                shutil.copyfile(self._backup_path, self._db_path)
-                conn = self._open()
-            except (sqlite3.DatabaseError, OSError) as exc:
-                logger.error("The history backup cannot be used: %s", exc)
-                self._db_path.unlink(missing_ok=True)
-                self._drop_journals()
-            else:
-                self.recovery = DatabaseRecovery.FROM_BACKUP
-                logger.warning("History restored from %s.", self._backup_path.name)
-                return conn
-        self.recovery = DatabaseRecovery.STARTED_EMPTY
-        return self._open()
-
     def _drop_journals(self) -> None:
-        # The journals belong to the damaged file and would be replayed into the new one
+        # The journals belong to the old file and would be replayed into the new one
         for suffix in ("-wal", "-shm"):
             Path(f"{self._db_path}{suffix}").unlink(missing_ok=True)
+
+    def _restore(self) -> bool:
+        """Put the newest useful copy in place of the empty file; False if there is none."""
+        for copy in (self._backup_path, self._older_backup_path):
+            if not _is_useful_copy(copy):
+                continue
+            self._conn.close()
+            try:
+                self._replace_with(copy)
+                self._conn = self._open()
+            except (sqlite3.Error, OSError) as exc:
+                logger.error("The history was not restored from %s: %s", copy.name, exc)
+                self._replace_with(None)
+                self._conn = self._open()
+            else:
+                logger.warning("History restored from %s.", copy.name)
+                return True
+        return False
+
+    def _replace_with(self, copy: Path | None) -> None:
+        retry_while_busy(lambda: self._db_path.unlink(missing_ok=True))
+        self._drop_journals()
+        if copy is not None:
+            shutil.copyfile(copy, self._db_path)
+
+    def _drop_old_damaged_copies(self) -> None:
+        pattern = f"{self._db_path.stem}.damaged-*{self._db_path.suffix}"
+        # The names end with the time, so the last ones are the newest
+        for path in sorted(self._db_path.parent.glob(pattern))[:-_DAMAGED_COPIES_KEPT]:
+            self._drop_copy(path)
+
+    @staticmethod
+    def _drop_copy(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("A copy of the history was not deleted: %s", exc)
+
+    def _keep_older_backup(self) -> None:
+        """Once a day put the copy of the last run aside, before a new one replaces it."""
+        try:
+            age = time.time() - self._older_backup_path.stat().st_mtime
+            if 0 <= age < _OLDER_BACKUP_AGE_SEC:
+                return
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("The older copy of the history cannot be checked: %s", exc)
+        if _is_useful_copy(self._backup_path):
+            try:
+                self._backup_path.replace(self._older_backup_path)
+            except OSError as exc:
+                logger.warning("The older copy of the history was not kept: %s", exc)
 
     def _save_backup(self) -> None:
         """Copy the healthy database beside itself; a failure never stops the program."""
         partial = Path(f"{self._backup_path}.tmp")
         try:
-            partial.unlink(missing_ok=True)
-            with self._lock, closing(sqlite3.connect(str(partial))) as target:
-                self._conn.backup(target)
+            with self._lock:
+                if not _has_records(self._conn):
+                    return  # Must not take the place of a copy that has some
+                partial.unlink(missing_ok=True)
+                with closing(sqlite3.connect(str(partial))) as target:
+                    self._conn.backup(target)
             partial.replace(self._backup_path)
         except (sqlite3.Error, OSError) as exc:
             logger.warning("The history backup was not saved: %s", exc)
+            self._drop_copy(partial)
 
-    def _initialize_schema(self) -> None:
-        """Apply pragmas and create tables/indexes idempotently."""
+    def _renew_backups(self) -> None:
+        """Make the copies forget what the user has just removed."""
+        self._drop_copy(self._older_backup_path)
+        if not _has_records(self._conn):
+            self._drop_copy(self._backup_path)
+        self._save_backup()
+
+    # --- Changes ---------------------------------------------------------------------------
+
+    @contextmanager
+    def _change(self) -> Iterator[sqlite3.Connection]:
+        """Make a change in one transaction together with the records that wait in memory."""
         with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=NORMAL;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.execute(_SQL_CREATE_TASKS)
-            self._conn.execute(_SQL_CREATE_SETTINGS)
-            for idx_sql in _SQL_CREATE_INDEXES:
-                self._conn.execute(idx_sql)
-            self._conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION};")
-            self._conn.commit()
+            with self._conn:
+                self._conn.executemany(_SQL_UPSERT_TASK, list(self._waiting.values()))
+                yield self._conn
+            self._waiting.clear()
+
+    def _write_waiting(self) -> None:
+        """Write the records that wait in memory; if that fails, try again later."""
+        with self._lock:
+            if self._closed or not self._waiting:
+                return
+            try:
+                with self._change():
+                    pass
+            except sqlite3.Error as exc:
+                logger.warning(
+                    "The history was not saved, %d record(s) wait: %s", len(self._waiting), exc
+                )
+                self._stop_retry()
+                self._retry = threading.Timer(_RETRY_SEC, self._write_waiting)
+                self._retry.daemon = True
+                self._retry.start()
+
+    def _stop_retry(self) -> None:
+        if self._retry is not None:
+            self._retry.cancel()
+            self._retry = None
 
     def close(self) -> None:
         """Close the underlying SQLite connection safely."""
@@ -303,8 +454,15 @@ class TaskDatabase:
             if self._closed:
                 return
             self._closed = True
+            self._stop_retry()
             try:
-                if self._is_healthy():
+                if self._waiting:
+                    with self._change():
+                        pass
+            except sqlite3.Error as exc:
+                logger.error("%d record(s) of the history are lost: %s", len(self._waiting), exc)
+            try:
+                if _is_healthy(self._conn):
                     self._save_backup()
             except sqlite3.Error as exc:
                 logger.warning("The history was not checked at exit: %s", exc)
@@ -316,8 +474,92 @@ class TaskDatabase:
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.close()
 
+    def upsert_task(self, task: DownloadTask) -> None:
+        """Insert or update a full DownloadTask record; it waits in memory if that fails."""
+        task.updated_at = utc_now_iso()
+        with self._lock:
+            self._waiting[task.task_id] = _row_of(task)
+            self._write_waiting()
+
+    def update_status(
+        self, task_id: str, status: TaskStatus, *, error_message: str | None = None
+    ) -> None:
+        """Update task lifecycle status and the message that belongs to it."""
+        with self._lock:
+            task = self.get_task(task_id)
+            if task is not None:
+                task.status = status
+                task.error_message = error_message
+                self.upsert_task(task)
+
+    def reconcile_interrupted_tasks(self) -> int:
+        """Mark tasks left in an active state by a crash/close as failed (resumable).
+
+        Must run at startup before any new download begins; otherwise such rows stay
+        "active" forever and their staging folders are never reclaimed.
+        """
+        with self._lock:
+            interrupted = self._active_rows()
+            changes = {
+                "status": TaskStatus.FAILED.value,
+                "error_message": tr("core.db.interrupted"),
+                "updated_at": utc_now_iso(),
+            }
+            for row in interrupted:
+                self._waiting[row["task_id"]] = {**dict(row), **changes}
+            self._write_waiting()
+            return len(interrupted)
+
+    def delete_task(self, task_id: str) -> None:
+        """Delete a single task record by ID."""
+        with self._lock:
+            with self._change() as conn:
+                conn.execute(_SQL_DELETE_TASK, (task_id,))
+            self._renew_backups()
+
+    def clear_finished(self) -> int:
+        """Delete every record that is not an active download from history."""
+        with self._lock:
+            with self._change() as conn:
+                removed = conn.execute(_SQL_CLEAR_FINISHED, _ACTIVE_STATUSES).rowcount
+            self._renew_backups()
+            return removed
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Persist a UI/core setting value."""
+        self.set_settings({key: value})
+
+    def set_settings(self, values: dict[str, str]) -> None:
+        """Persist several setting values atomically: all of them or none."""
+        with self._change() as conn:
+            conn.executemany(_SQL_SET_SETTING, list(values.items()))
+
+    def delete_setting(self, key: str) -> None:
+        """Remove a stored setting; does nothing if it is not there."""
+        if self.get_setting(key) is not None:
+            with self._change() as conn:
+                conn.execute(_SQL_DELETE_SETTING, (key,))
+
+    # --- Reading ---------------------------------------------------------------------------
+
+    def _select(
+        self, sql: str, params: tuple[object, ...], belongs: Callable[[_Row], bool]
+    ) -> list[_Row]:
+        """Read records of the file; those that wait in memory take the place of older ones."""
+        with self._lock:
+            rows: list[_Row] = self._conn.execute(sql, params).fetchall()
+            if self._waiting:
+                rows = [row for row in rows if row["task_id"] not in self._waiting]
+                rows += [row for row in self._waiting.values() if belongs(row)]
+        return rows
+
+    def _active_rows(self) -> list[_Row]:
+        return self._select(
+            _SQL_ACTIVE_TASKS, _ACTIVE_STATUSES, lambda row: row["status"] in _ACTIVE_STATUSES
+        )
+
     @staticmethod
-    def _row_to_task(row: sqlite3.Row) -> DownloadTask:
+    def _row_to_task(row: _Row) -> DownloadTask:
         """Convert a database row into a DownloadTask instance."""
         target_raw = row["target_path"]
         staging_raw = row["staging_dir"]
@@ -345,74 +587,12 @@ class TaskDatabase:
             updated_at=str(row["updated_at"]),
         )
 
-    def upsert_task(self, task: DownloadTask) -> None:
-        """Insert or update a full DownloadTask record (excluding sensitive session cookies)."""
-        task.updated_at = utc_now_iso()
-        params = (
-            task.task_id,
-            task.url,
-            task.final_url,
-            task.engine.value,
-            task.category.value,
-            task.status.value,
-            task.filename,
-            task.site_key,
-            str(task.target_path) if task.target_path is not None else None,
-            str(task.staging_dir) if task.staging_dir is not None else None,
-            task.quality_label,
-            task.selected_format_id,
-            task.requested_mode,
-            task.total_bytes,
-            task.downloaded_bytes,
-            task.etag,
-            task.last_modified,
-            task.sha256,
-            task.error_message,
-            task.created_at,
-            task.updated_at,
-        )
-        with self._lock:
-            self._conn.execute(_SQL_UPSERT_TASK, params)
-            self._conn.commit()
-
-    def update_progress(
-        self,
-        task_id: str,
-        downloaded_bytes: int,
-        *,
-        total_bytes: int | None = None,
-        status: TaskStatus = TaskStatus.DOWNLOADING,
-    ) -> None:
-        """Update byte progress and status for an active task."""
-        with self._lock:
-            self._conn.execute(
-                _SQL_UPDATE_PROGRESS,
-                (downloaded_bytes, total_bytes, status.value, utc_now_iso(), task_id),
-            )
-            self._conn.commit()
-
-    def update_status(
-        self,
-        task_id: str,
-        status: TaskStatus,
-        *,
-        error_message: str | None = None,
-        sha256: str | None = None,
-        target_path: Path | None = None,
-    ) -> None:
-        """Update task lifecycle status and optional completion metadata."""
-        target_str = str(target_path) if target_path is not None else None
-        with self._lock:
-            self._conn.execute(
-                _SQL_UPDATE_STATUS,
-                (status.value, error_message, sha256, target_str, utc_now_iso(), task_id),
-            )
-            self._conn.commit()
-
     def get_task(self, task_id: str) -> DownloadTask | None:
         """Fetch a single task by its identifier."""
         with self._lock:
-            row = self._conn.execute(_SQL_GET_TASK, (task_id,)).fetchone()
+            row: _Row | None = self._waiting.get(task_id)
+            if row is None:
+                row = self._conn.execute(_SQL_GET_TASK, (task_id,)).fetchone()
         return self._row_to_task(row) if row is not None else None
 
     def list_tasks(
@@ -426,32 +606,17 @@ class TaskDatabase:
         status_val = status.value if status is not None else None
         cat_val = category.value if category is not None else None
         safe_limit = max(1, min(limit, 5000))
-        with self._lock:
-            rows = self._conn.execute(
-                _SQL_LIST_TASKS,
-                (status_val, status_val, cat_val, cat_val, safe_limit),
-            ).fetchall()
-        return [self._row_to_task(row) for row in rows]
+        rows = self._select(
+            _SQL_LIST_TASKS,
+            (status_val, status_val, cat_val, cat_val, safe_limit),
+            lambda row: status_val in {None, row["status"]} and cat_val in {None, row["category"]},
+        )
+        rows.sort(key=lambda row: str(row["created_at"]), reverse=True)
+        return [self._row_to_task(row) for row in rows[:safe_limit]]
 
     def get_active_task_ids(self) -> set[str]:
         """Return IDs of tasks whose staging directories must be preserved."""
-        with self._lock:
-            rows = self._conn.execute(_SQL_ACTIVE_TASK_IDS, _ACTIVE_STATUSES).fetchall()
-        return {str(row["task_id"]) for row in rows}
-
-    def reconcile_interrupted_tasks(self) -> int:
-        """Mark tasks left in an active state by a crash/close as failed (resumable).
-
-        Must run at startup before any new download begins; otherwise such rows stay
-        "active" forever and their staging folders are never reclaimed.
-        """
-        with self._lock:
-            cursor = self._conn.execute(
-                _SQL_RECONCILE_INTERRUPTED,
-                (tr("core.db.interrupted"), utc_now_iso(), *_ACTIVE_STATUSES),
-            )
-            self._conn.commit()
-            return cursor.rowcount
+        return {str(row["task_id"]) for row in self._active_rows()}
 
     def get_preserved_staging_ids(self, *, max_age_days: int = 7) -> set[str]:
         """Return task IDs whose staging data must survive orphan cleanup.
@@ -460,8 +625,12 @@ class TaskDatabase:
         "Скачать заново" can resume them, after which their partial data is reclaimed.
         """
         cutoff = (datetime.now(UTC) - timedelta(days=max(0, max_age_days))).isoformat()
-        with self._lock:
-            rows = self._conn.execute(_SQL_RECENT_RESUMABLE_IDS, (cutoff,)).fetchall()
+        unfinished = {TaskStatus.FAILED.value, TaskStatus.CANCELLED.value}
+        rows = self._select(
+            _SQL_RECENT_RESUMABLE_TASKS,
+            (cutoff,),
+            lambda row: row["status"] in unfinished and row["updated_at"] >= cutoff,
+        )
         return self.get_active_task_ids() | {str(row["task_id"]) for row in rows}
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
@@ -469,38 +638,3 @@ class TaskDatabase:
         with self._lock:
             row = self._conn.execute(_SQL_GET_SETTING, (key,)).fetchone()
         return str(row["value"]) if row is not None else default
-
-    def set_setting(self, key: str, value: str) -> None:
-        """Persist a UI/core setting value."""
-        with self._lock:
-            self._conn.execute(_SQL_SET_SETTING, (key, value))
-            self._conn.commit()
-
-    def set_settings(self, values: dict[str, str]) -> None:
-        """Persist several setting values atomically: all of them or none."""
-        with self._lock:
-            try:
-                self._conn.executemany(_SQL_SET_SETTING, list(values.items()))
-            except sqlite3.Error:
-                self._conn.rollback()
-                raise
-            self._conn.commit()
-
-    def delete_setting(self, key: str) -> None:
-        """Remove a stored setting; does nothing if it is not there."""
-        with self._lock:
-            self._conn.execute(_SQL_DELETE_SETTING, (key,))
-            self._conn.commit()
-
-    def delete_task(self, task_id: str) -> None:
-        """Delete a single task record by ID."""
-        with self._lock:
-            self._conn.execute(_SQL_DELETE_TASK, (task_id,))
-            self._conn.commit()
-
-    def clear_finished(self) -> int:
-        """Delete every record that is not an active download from history."""
-        with self._lock:
-            cursor = self._conn.execute(_SQL_CLEAR_FINISHED, _ACTIVE_STATUSES)
-            self._conn.commit()
-            return cursor.rowcount

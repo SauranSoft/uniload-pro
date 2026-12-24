@@ -6,6 +6,7 @@ import dataclasses
 import logging
 import os
 import shutil
+import sqlite3
 
 # subprocess only restarts this program after the interface language changes
 import subprocess  # nosec B404
@@ -44,6 +45,7 @@ from uniload_core.app_update import (
 )
 from uniload_core.config import APP_FULL_VERSION, APP_NAME, QUALITY_BEST
 from uniload_core.database import DatabaseRecovery
+from uniload_core.error_text import describe_error
 from uniload_core.i18n import (
     active_language,
     detect_windows_language,
@@ -714,9 +716,9 @@ class UniLoadV13Window(QMainWindow):
         self._update_command_buttons()
         if self._active_task_id:
             status = TaskStatus.PAUSED if now_paused else TaskStatus.DOWNLOADING
-            self.manager.db.update_status(self._active_task_id, status)
+            self.manager.set_paused(self._active_task_id, now_paused)
             msg = tr("main.paused_snapshot") if now_paused else tr("main.resuming_snapshot")
-            task = self.manager.db.get_task(self._active_task_id)
+            task = self.manager.get_task(self._active_task_id)
             snapshot = ProgressSnapshot(
                 task_id=self._active_task_id,
                 status=status,
@@ -777,7 +779,7 @@ class UniLoadV13Window(QMainWindow):
         self._active_task_id = snapshot_obj.task_id
         task = self.downloads_table.get_task(snapshot_obj.task_id)
         if task is None:
-            task = self.manager.db.get_task(snapshot_obj.task_id)
+            task = self.manager.get_task(snapshot_obj.task_id)
             if task is not None:
                 self.refresh_history(select_task_id=task.task_id)
 
@@ -892,7 +894,11 @@ class UniLoadV13Window(QMainWindow):
             return
         language_changed = new_settings.language != self.manager.settings.language
         theme_changed = new_settings.theme != self.manager.settings.theme
-        self.manager.apply_settings(new_settings)
+        try:
+            self.manager.apply_settings(new_settings)
+        except sqlite3.Error as exc:
+            self._report_unchanged(tr("settings.not_saved_title"), exc)
+            return
         app = QApplication.instance()
         if theme_changed and isinstance(app, QApplication):
             apply_app_theme(app, new_settings.theme)
@@ -922,15 +928,16 @@ class UniLoadV13Window(QMainWindow):
             self.close()
 
     def report_history_recovery(self) -> None:
-        """Tell the user that the history file was damaged and what replaced it."""
+        """Tell the user that the history file was damaged or lost and what replaced it."""
         database = self.manager.db
         if database.recovery is None:
             return
-        key = (
-            "main.recovery.from_backup"
-            if database.recovery is DatabaseRecovery.FROM_BACKUP
-            else "main.recovery.empty"
-        )
+        if database.recovery is DatabaseRecovery.STARTED_EMPTY:
+            key = "main.recovery.empty"
+        elif database.damaged_copy is None:
+            key = "main.recovery.lost"
+        else:
+            key = "main.recovery.from_backup"
         messages.warning(
             self, tr("main.recovery.title"), tr(key, path=database.damaged_copy or "")
         )
@@ -1031,7 +1038,7 @@ class UniLoadV13Window(QMainWindow):
 
     def open_task_file(self, task_id: str) -> None:
         """Open a completed downloaded file with its default Windows application."""
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         if task is None or task.target_path is None:
             return
         if not task.target_path.is_file():
@@ -1060,7 +1067,7 @@ class UniLoadV13Window(QMainWindow):
 
     def reveal_task_folder(self, task_id: str) -> None:
         """Open the folder containing the downloaded file in Windows Explorer."""
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         if task is None or task.target_path is None:
             return
         folder = task.target_path.parent
@@ -1071,7 +1078,7 @@ class UniLoadV13Window(QMainWindow):
         """Restart a finished or failed task from the history table."""
         if self.is_downloading:
             return
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         if task is not None:
             self._continue_task(task)
 
@@ -1123,7 +1130,7 @@ class UniLoadV13Window(QMainWindow):
 
     def copy_task_sha256(self, task_id: str) -> None:
         """Copy the verified SHA-256 hash of a completed file to the clipboard."""
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         clipboard = QApplication.clipboard()
         if task is None or not task.sha256 or clipboard is None:
             return
@@ -1132,7 +1139,7 @@ class UniLoadV13Window(QMainWindow):
 
     def copy_task_url(self, task_id: str) -> None:
         """Copy the source URL of a task to the clipboard."""
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         clipboard = QApplication.clipboard()
         if task is None or clipboard is None:
             return
@@ -1143,7 +1150,7 @@ class UniLoadV13Window(QMainWindow):
         """Remove a non-active task entry from SQLite history (keeps files on disk)."""
         if self.is_downloading and task_id == self._active_task_id:
             return
-        task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
+        task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
         name = (task.filename or task.url) if task is not None else task_id
         saved = self.manager.saved_bytes(task_id)
         if not messages.confirm_destructive(
@@ -1157,7 +1164,11 @@ class UniLoadV13Window(QMainWindow):
             icon=messages.Icon.Question,
         ):
             return
-        self.manager.delete_task(task_id)
+        try:
+            self.manager.delete_task(task_id)
+        except sqlite3.Error as exc:
+            self._report_unchanged(tr("main.history_failed_title"), exc)
+            return
         self.refresh_history()
         self._show_status_message(tr("main.deleted_saved" if saved else "main.deleted"))
 
@@ -1177,9 +1188,18 @@ class UniLoadV13Window(QMainWindow):
             icon=messages.Icon.Question,
         ):
             return
-        removed = self.manager.clear_finished()
+        try:
+            removed = self.manager.clear_finished()
+        except sqlite3.Error as exc:
+            self._report_unchanged(tr("main.history_failed_title"), exc)
+            return
         self.refresh_history()
         self._show_status_message(tr("main.cleared", count=removed))
+
+    def _report_unchanged(self, title: str, exc: sqlite3.Error) -> None:
+        """Tell why the history or the settings could not be changed."""
+        logger.error("The history file was not changed: %s", exc)
+        messages.critical(self, title, describe_error(exc))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure active background workers stop safely before closing the window."""
@@ -1295,9 +1315,23 @@ def resolve_interface_language(manager: DownloadManager) -> str:
     from_installer = installer_language()
     source = "the installer" if from_installer else "Windows"
     detected = set_language(from_installer or detect_windows_language())
-    manager.apply_settings(dataclasses.replace(manager.settings, language=detected))
+    try:
+        manager.apply_settings(dataclasses.replace(manager.settings, language=detected))
+    except sqlite3.Error as exc:  # The next start chooses it again
+        logger.warning("The interface language was not stored: %s", exc)
     logger.info("First launch: interface language set to %s from %s.", detected, source)
     return detected
+
+
+def _open_manager(app: QApplication) -> DownloadManager | None:
+    """Open the history and settings; if that fails, tell why the program does not start."""
+    try:
+        return DownloadManager()
+    except (sqlite3.Error, OSError) as exc:
+        logger.exception("The program cannot start.")
+        install_qt_translator(app, active_language())
+        messages.critical(None, APP_NAME, tr("main.start_failed", reason=describe_error(exc)))
+        return None
 
 
 def _relaunch_application() -> None:
@@ -1331,7 +1365,10 @@ def run_v13_ui() -> int:
     _install_crash_handlers()
     restart = False
     try:
-        with DownloadManager() as manager:
+        opened = _open_manager(app)
+        if opened is None:
+            return 1
+        with opened as manager:
             language = resolve_interface_language(manager)
             apply_app_theme(app, manager.settings.theme)
             follow_windows_theme(app)

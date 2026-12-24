@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from curl_cffi.requests.exceptions import RequestException
+from yt_dlp.downloader.common import FileDownloader
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import ExtractorError
@@ -34,6 +35,7 @@ from uniload_core.models import (
     EngineKind,
     MediaCategory,
     ProbeResult,
+    ProgressSnapshot,
     TaskStatus,
 )
 from uniload_core.security import SSRFBlockedError, sanitize_log_text, validate_url
@@ -312,6 +314,28 @@ def test_folder_shown_before_a_download_is_the_one_used(
     info: dict[str, Any], folder: str
 ) -> None:
     assert _media_site_key(info, "example.com") == folder
+
+
+@pytest.mark.parametrize("size", [10**19, -1])
+def test_an_impossible_size_of_a_video_is_not_believed(
+    download_media: Callable[[str], DownloadTask], monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    shown: list[ProgressSnapshot] = []
+    monkeypatch.setattr(
+        ProgressThrottler, "emit", lambda _self, seen, **_options: shown.append(seen)
+    )
+    report = FileDownloader._hook_progress
+
+    def lie(self: object, status: dict[str, Any], info: object) -> None:
+        report(self, {**status, "total_bytes": size}, info)
+
+    monkeypatch.setattr(FileDownloader, "_hook_progress", lie)
+    task = download_media("/video/one")
+    assert task.status == TaskStatus.COMPLETED
+    assert task.target_path is not None
+    assert task.total_bytes == task.target_path.stat().st_size
+    assert shown
+    assert all(seen.total_bytes in {None, task.total_bytes} for seen in shown)
 
 
 def test_playlist_without_a_single_video_fails_with_reasons(
