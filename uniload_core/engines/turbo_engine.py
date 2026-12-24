@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import functools
 import logging
 import os
-import re
-import shutil
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Final
 
-import aiofiles
 from curl_cffi.requests import AsyncSession
 
 from uniload_core.config import (
@@ -32,9 +29,19 @@ from uniload_core.engines.base import (
     EngineError,
     ProgressCallback,
     ProgressThrottler,
+    RemoteFileChangedError,
 )
 from uniload_core.engines.cancellation import run_detached, until_cancelled
+from uniload_core.engines.staging import PartFile, PartWriter, StagingFolder
 from uniload_core.error_text import describe_error
+from uniload_core.file_marks import (
+    FileMarks,
+    Likeness,
+    mime_type,
+    parse_content_range,
+    parse_http_date,
+    parse_server_checksum,
+)
 from uniload_core.i18n import tr
 from uniload_core.models import (
     DownloadTask,
@@ -47,7 +54,6 @@ from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
 from uniload_core.security import (
     SecurityError,
     compute_file_sha256,
-    ensure_path_within_base,
     is_content_encoded,
     prepare_request_target,
     sanitize_log_text,
@@ -59,31 +65,51 @@ from uniload_core.security import (
 from uniload_core.storage import (
     AppPaths,
     InsufficientDiskSpaceError,
+    MoveStoppedError,
     cleanup_staging_dir,
     create_staging_dir,
     ensure_disk_space,
+    ensure_folder_writable,
+    is_disk_full,
+    is_same_volume,
     prepare_target_directory,
     promote_staging_file,
     resolve_unique_target_path,
+    retry_while_busy,
+    staging_dir_for,
 )
 
 logger = logging.getLogger(__name__)
 
 _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
-_CONTENT_RANGE_RE: Final[re.Pattern[str]] = re.compile(
-    r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$",
-    re.IGNORECASE,
-)
-_MANIFEST_FILENAME: Final[str] = "manifest.json"
-# Records how many segments the part files in staging were cut into
-_LAYOUT_FILENAME: Final[str] = "layout.json"
-_ASSEMBLY_BUFFER_BYTES: Final[int] = 1024 * 1024
 # Unknown-size streams re-check free disk space after every this many bytes
 _DISK_RECHECK_BYTES: Final[int] = 64 * 1024 * 1024
-
-
 # A connection that brought less than this before it broke counts as a failed attempt
 _MIN_PROGRESS_BYTES: Final[int] = 64 * 1024
+# Replies in a row about another version of the file before it is believed: behind one address
+# there can be several servers, and the next connection may reach the right one again
+_MAX_STRANGE_REPLIES: Final[int] = 3
+
+
+class _RangeRejectedError(EngineError):
+    """The server sent the whole file, or a wrong piece, instead of the requested one."""
+
+
+class _PermanentHTTPError(EngineError):
+    """Internal signal for non-retryable HTTP client errors (400/401/403/404/410/451)."""
+
+
+class _BadDataError(EngineError):
+    """The downloaded data itself is wrong, so it must not be kept for another attempt."""
+
+
+class _RateLimitedError(EngineError):
+    """Internal exception carrying HTTP status and Retry-After seconds."""
+
+    def __init__(self, status_code: int, retry_after: float) -> None:
+        super().__init__(f"Rate limited with HTTP {status_code}")
+        self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class _RetryBudget:
@@ -107,25 +133,54 @@ class _RetryBudget:
         return self.failures < self._limit
 
 
-def _size_of(path: Path) -> int:
-    return path.stat().st_size if path.is_file() else 0
+class _Patience:
+    """Decides after a failed attempt whether to try again and how long to wait first."""
 
+    def __init__(self, config: CoreConfig, size: int, *, max_refusals: int | None = None) -> None:
+        self._config = config
+        self._budget = _RetryBudget(config.max_retries, size)
+        self._size = size
+        # How often in a row the server may refuse to continue the file before that is final.
+        # The break before the first refusal has already used up one attempt.
+        self._max_refusals = max_refusals or max(1, config.max_retries - 1)
+        self._refusals = 0
+        self._strange_replies = 0
 
-class _RangeRejectedError(EngineError):
-    """Internal signal that the server ignored Range and requires single-stream fallback."""
+    def delay_after(self, exc: Exception, size: int) -> float:
+        """Return the pause before the next attempt, or raise the error that ends them."""
+        if isinstance(exc, (_PermanentHTTPError, _BadDataError, InsufficientDiskSpaceError)):
+            raise exc
+        if is_disk_full(exc):
+            raise InsufficientDiskSpaceError(tr("core.disk.full")) from exc
+        if size != self._size:
+            self._refusals = self._strange_replies = 0
+            self._size = size
 
+        if isinstance(exc, RemoteFileChangedError):
+            self._strange_replies += 1
+            if exc.other_size or self._strange_replies >= _MAX_STRANGE_REPLIES:
+                raise exc
+            return min(1.0, self._config.base_retry_delay_sec)
 
-class _PermanentHTTPError(EngineError):
-    """Internal signal for non-retryable HTTP client errors (400/401/403/404/410/451)."""
+        attempts_left = self._budget.register_failure(size)
+        if isinstance(exc, _RangeRejectedError):
+            self._refusals += 1
+            if self._refusals >= self._max_refusals:
+                raise exc
+        if not attempts_left:
+            if isinstance(exc, _RateLimitedError):
+                reason = tr("core.turbo.requests_limited", status=exc.status_code)
+            else:
+                reason = tr("core.turbo.download_error", error=describe_error(exc))
+            raise EngineError(reason) from exc
 
-
-class _RateLimitedError(EngineError):
-    """Internal exception carrying HTTP status and Retry-After seconds."""
-
-    def __init__(self, status_code: int, retry_after: float) -> None:
-        super().__init__(f"Rate limited with HTTP {status_code}")
-        self.status_code = status_code
-        self.retry_after = retry_after
+        logger.warning("Attempt %d failed: %s", self._budget.failures, exc)
+        if isinstance(exc, _RateLimitedError):
+            return exc.retry_after
+        return min(
+            self._config.base_retry_delay_sec * (2 ** (self._budget.failures - 1)),
+            self._config.max_retry_delay_sec,
+        )
 
 
 @dataclass(slots=True)
@@ -185,43 +240,21 @@ def _build_session_headers(context: RequestContext) -> dict[str, str]:
     return headers
 
 
-def _is_encoded(resp: Any) -> bool:
-    """True if the server compressed the reply although "identity" was asked for."""
-    return is_content_encoded(resp.headers.get("content-encoding"))
-
-
 def _parse_retry_after(raw_value: str | None, default_delay: float, max_delay: float) -> float:
     """Parse Retry-After (delta-seconds or HTTP-date, RFC 9110) within bounded limits."""
     if not raw_value:
         return min(default_delay, max_delay)
-    text = raw_value.strip()
     try:
-        parsed = float(text)
+        parsed = float(raw_value.strip())
     except ValueError:
-        try:
-            when = parsedate_to_datetime(text)
-        except (TypeError, ValueError, IndexError):
+        when = parse_http_date(raw_value)
+        if when is None:
             return min(default_delay, max_delay)
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        parsed = (when - datetime.now(UTC)).total_seconds()
+        parsed = when - time.time()
     return max(1.0, min(parsed, max_delay))
 
 
-def _parse_http_date_ts(raw_value: str | None) -> float | None:
-    """Parse an HTTP-date header (e.g. Last-Modified) into a POSIX timestamp."""
-    if not raw_value:
-        return None
-    try:
-        when = parsedate_to_datetime(raw_value.strip())
-    except (TypeError, ValueError, IndexError):
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    return when.timestamp()
-
-
-def _build_existing_file_verifier(probe: ProbeResult) -> Any:
+def _build_existing_file_verifier(probe: ProbeResult) -> Callable[[Path], bool]:
     """Return a callback deciding if an existing same-size file is really this download.
 
     Same name + same size alone is not proof (e.g. a new build of setup.exe). Use the
@@ -236,7 +269,7 @@ def _build_existing_file_verifier(probe: ProbeResult) -> Any:
                     probe.server_checksum_value,
                     probe.server_checksum_algo,
                 )
-            remote_ts = _parse_http_date_ts(probe.last_modified)
+            remote_ts = parse_http_date(probe.last_modified)
             if remote_ts is not None:
                 return existing.stat().st_mtime >= remote_ts - 1.0
         except (OSError, SecurityError):
@@ -244,26 +277,6 @@ def _build_existing_file_verifier(probe: ProbeResult) -> Any:
         return False
 
     return _verify
-
-
-def _assemble_parts_sync(
-    part_paths: list[Path],
-    output_file: Path,
-    controller: DownloadController,
-) -> int:
-    """Concatenate verified segment files into output_file inside a worker thread."""
-    total_written = 0
-    with output_file.open("wb") as out_fh:
-        for part_path in part_paths:
-            if controller.is_cancelled:
-                raise EngineCancelledError(tr("core.turbo.assembly_cancelled"))
-            with part_path.open("rb") as in_fh:
-                while chunk := in_fh.read(_ASSEMBLY_BUFFER_BYTES):
-                    if controller.is_cancelled:
-                        raise EngineCancelledError(tr("core.turbo.assembly_cancelled"))
-                    out_fh.write(chunk)
-                    total_written += len(chunk)
-    return total_written
 
 
 def _verify_and_hash_sync(
@@ -276,7 +289,7 @@ def _verify_and_hash_sync(
     """Verify final file size and optional server digest, then return local SHA-256."""
     actual_size = staged_file.stat().st_size
     if expected_size is not None and expected_size > 0 and actual_size != expected_size:
-        raise EngineError(
+        raise _BadDataError(
             tr("core.turbo.size_mismatch", actual=actual_size, expected=expected_size)
         )
     if (
@@ -284,14 +297,128 @@ def _verify_and_hash_sync(
         and server_digest
         and not verify_file_checksum(staged_file, server_digest, server_algo)
     ):
-        raise EngineError(
+        raise _BadDataError(
             tr("core.turbo.checksum_mismatch", algo=server_algo.upper())
         )
     return compute_file_sha256(staged_file)
 
 
+@dataclass(frozen=True, slots=True)
+class _Segment:
+    """A piece of the file with its own connection."""
+
+    index: int
+    start: int
+    end: int  # The last byte, inclusive
+    part: PartFile
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start + 1
+
+
+@dataclass(slots=True)
+class _Job:
+    """What the steps of one download share."""
+
+    task: DownloadTask
+    url: str
+    marks: FileMarks
+    staging: StagingFolder
+    controller: DownloadController
+    throttler: ProgressThrottler
+    item_index: int = 1
+    item_count: int = 1
+    supports_ranges: bool = False
+    in_one_piece: bool = False
+    checksum: tuple[str | None, str | None] = (None, None)
+
+    def emit(
+        self, status: TaskStatus, message: str, *, force: bool = True, **details: Any
+    ) -> None:
+        """Send a progress message about this download."""
+        self.throttler.emit(
+            ProgressSnapshot(
+                task_id=self.task.task_id,
+                status=status,
+                message=message,
+                item_index=self.item_index,
+                item_count=self.item_count,
+                **details,
+            ),
+            force=force,
+        )
+
+    def report(self, downloaded: int, threads: int) -> None:
+        """Show the progress; the throttler keeps it from coming too often."""
+        self.task.downloaded_bytes = downloaded
+        percent, speed_bps, eta_sec = self.throttler.compute_metrics(downloaded, self.marks.size)
+        self.emit(
+            TaskStatus.DOWNLOADING,
+            f"[{self.item_index}/{self.item_count}] {_short_name(self.task, 28)}",
+            force=False,
+            percent=percent,
+            downloaded_bytes=downloaded,
+            total_bytes=self.marks.size,
+            speed_bps=speed_bps,
+            eta_seconds=eta_sec,
+            active_threads=threads,
+        )
+
+
+def _short_name(task: DownloadTask, limit: int) -> str:
+    name = task.filename
+    return name if len(name) <= limit else f"{name[: limit - 3]}..."
+
+
+def _expect_piece(job: _Job, first: int, status: int, headers: Mapping[str, Any]) -> None:
+    """Make sure that a reply continues the file whose beginning is saved, exactly from here."""
+    seen = FileMarks.of_reply(status, headers)
+    likeness = job.marks.compare(seen)
+    if likeness is Likeness.PAGE:
+        raise EngineError(tr("core.turbo.page_instead"))
+    # The marks of a compressed reply are those of the compressed data
+    is_encoded = is_content_encoded(headers.get("content-encoding"))
+    if likeness is Likeness.CHANGED and not is_encoded:
+        raise RemoteFileChangedError(
+            tr("core.turbo.file_changed"),
+            other_size=seen.size is not None and seen.size != job.marks.size,
+        )
+    content_range = parse_content_range(headers.get("content-range"))
+    is_right_piece = content_range is not None and content_range.first == first
+    if status != 206 or is_encoded or not is_right_piece:
+        raise _RangeRejectedError(tr("core.turbo.range_ignored"))
+
+
+def _accept_whole_file(job: _Job, status: int, headers: Mapping[str, Any]) -> None:
+    """Look at a reply that starts from the beginning of the file.
+
+    Nothing saved is mixed with it, so a new version is welcome: from now on its marks are
+    the ones that count.
+    """
+    if status != 200:
+        raise EngineError(tr("core.turbo.unexpected_status", status=status))
+    seen = FileMarks.of_reply(status, headers)
+    likeness = job.marks.compare(seen)
+    if likeness is Likeness.PAGE:
+        raise EngineError(tr("core.turbo.page_instead"))
+    if is_content_encoded(headers.get("content-encoding")):
+        # curl hands over the unpacked file, whose size nobody has told
+        job.supports_ranges = False
+    elif likeness is Likeness.SAME:
+        return
+    else:
+        logger.info("The file differs from the one seen when the link was checked.")
+    job.marks = seen
+    job.checksum = parse_server_checksum(headers)
+    job.task.total_bytes = seen.size
+    job.task.etag = seen.etag
+    job.task.last_modified = seen.modified
+    job.staging.save_marks(seen, can_resume=job.supports_ranges)
+
+
 class TurboEngine:
-    """Multi-connection HTTP/HTTPS downloader with strict 206 verification and staging."""
+    """Multi-connection HTTP/HTTPS downloader that keeps every byte it can trust."""
 
     def __init__(
         self,
@@ -310,8 +437,14 @@ class TurboEngine:
         progress_callback: ProgressCallback | None = None,
         item_index: int = 1,
         item_count: int = 1,
+        in_one_piece: bool = False,
     ) -> DownloadTask:
-        """Download a direct file into staging, verify integrity, and promote atomically."""
+        """Download a direct file into staging, verify integrity, and promote atomically.
+
+        Raises RemoteFileChangedError if the file was replaced on the server meanwhile; the
+        next call, with a new check of the link, starts over. in_one_piece never puts a file
+        together from several replies, which helps if the server keeps mixing two versions.
+        """
         throttler = ProgressThrottler(
             progress_callback,
             controller,
@@ -337,6 +470,7 @@ class TurboEngine:
         task.last_modified = probe.last_modified
 
         if already_complete:
+            cleanup_staging_dir(self._paths, staging_dir_for(self._paths, task.task_id))
             task.status = TaskStatus.SKIPPED
             task.downloaded_bytes = probe.total_bytes or target_path.stat().st_size
             throttler.emit(
@@ -354,203 +488,210 @@ class TurboEngine:
             )
             return task
 
-        use_multipart = (
-            not probe.requires_single_thread
-            and probe.supports_ranges
-            and probe.total_bytes is not None
-            and probe.total_bytes >= self._config.min_split_size_bytes
-            and self._config.threads > 1
+        job = _Job(
+            task=task,
+            url=probe.final_url,
+            marks=FileMarks(
+                size=probe.total_bytes,
+                etag=probe.etag,
+                modified=probe.last_modified,
+                mime=mime_type(probe.content_type),
+            ),
+            staging=StagingFolder(create_staging_dir(self._paths, task.task_id)),
+            controller=controller,
+            throttler=throttler,
+            item_index=item_index,
+            item_count=item_count,
+            supports_ranges=probe.supports_ranges and not in_one_piece,
+            in_one_piece=in_one_piece,
+            checksum=(probe.server_checksum_algo, probe.server_checksum_value),
         )
-        space_multiplier = (
-            self._config.disk_space_safety_multiplier if use_multipart else 1
-        )
-        ensure_disk_space(
-            self._paths.staging_dir,
-            expected_bytes=probe.total_bytes,
-            multiplier=space_multiplier,
-            min_free_mb=self._config.min_disk_space_mb,
-        )
-        ensure_disk_space(
-            target_dir,
-            expected_bytes=probe.total_bytes,
-            multiplier=1,
-            min_free_mb=self._config.min_disk_space_mb,
+        return await self._supervise(
+            job, self._download(job, target_path, single=probe.requires_single_thread)
         )
 
-        staging_dir = create_staging_dir(self._paths, task.task_id)
-        task.staging_dir = staging_dir
-        self._sync_staging_manifest(staging_dir, probe)
+    async def _download(self, job: _Job, target_path: Path, *, single: bool) -> DownloadTask:
+        """The steps of a download, one after another."""
+        task = job.task
+        self._review_saved_data(job)
+        segments = self._plan_segments(job, single=single)
+        self._check_disk_space(job, segments, target_path.parent)
 
-        should_cleanup_staging = False
-        verifying = False
+        size = job.marks.size
+        threads = min(self._config.threads, max(1, len(segments)))
+        size_label = f" ({size / (1024 * 1024):.1f} MB)" if size else ""
+        mode_label = (
+            tr("core.turbo.mode_multi", threads=threads)
+            if threads > 1
+            else tr("core.turbo.mode_single")
+        )
+        task.status = TaskStatus.DOWNLOADING
+        job.emit(
+            TaskStatus.DOWNLOADING,
+            f"[{job.item_index}/{job.item_count}] "
+            f"{_short_name(task, 32)}{size_label} - {mode_label}",
+            total_bytes=size,
+            active_threads=threads,
+        )
+
+        await until_cancelled(self._fetch(job, segments), job.controller)
+        if job.controller.is_cancelled:
+            raise EngineCancelledError(tr("core.cancelled_by_user"))
+
+        payload = job.staging.payload
+        task.status = TaskStatus.ASSEMBLING
+        job.emit(
+            TaskStatus.ASSEMBLING,
+            tr("core.turbo.verifying", name=_short_name(task, 32)),
+            percent=100,
+            downloaded_bytes=payload.size,
+            total_bytes=job.marks.size or payload.size,
+        )
+        await asyncio.to_thread(payload.flush)
+        algo, checksum = job.checksum
+        check = functools.partial(
+            _verify_and_hash_sync,
+            payload.path,
+            expected_size=job.marks.size,
+            server_algo=algo,
+            server_digest=checksum,
+        )
+        digest = await asyncio.to_thread(retry_while_busy, check)
+        if job.controller.is_cancelled:
+            raise EngineCancelledError(tr("core.cancelled_by_user"))
         try:
-            task.status = TaskStatus.DOWNLOADING
-            display_name = (
-                target_path.name
-                if len(target_path.name) <= 32
-                else f"{target_path.name[:29]}..."
-            )
-            size_label = (
-                f" ({probe.total_bytes / (1024 * 1024):.1f} MB)"
-                if probe.total_bytes
-                else ""
-            )
-            mode_label = (
-                tr("core.turbo.mode_multi", threads=self._config.threads)
-                if use_multipart
-                else tr("core.turbo.mode_single")
-            )
-            throttler.emit(
-                ProgressSnapshot(
-                    task_id=task.task_id,
-                    status=TaskStatus.DOWNLOADING,
-                    message=(
-                        f"[{item_index}/{item_count}] "
-                        f"{display_name}{size_label} - {mode_label}"
-                    ),
-                    percent=0,
-                    total_bytes=probe.total_bytes,
-                    active_threads=self._config.threads if use_multipart else 1,
-                    item_index=item_index,
-                    item_count=item_count,
-                ),
-                force=True,
-            )
+            await asyncio.to_thread(job.staging.mark_ready, digest)
+        except OSError as exc:
+            logger.warning("Could not note that the file is complete: %s", exc)
+        return await self._deliver(job, target_path, digest)
 
-            staged_final = ensure_path_within_base(staging_dir, staging_dir / "payload.bin")
-            proxies: Any = (
-                {"http": task.context.proxy, "https": task.context.proxy}
-                if task.context.proxy
-                else None
-            )
+    def _staging_of(self, task_id: str) -> StagingFolder:
+        return StagingFolder(staging_dir_for(self._paths, task_id))
 
-            async def _fetch() -> None:
-                async with AsyncSession(
-                    impersonate=task.context.impersonate or self._config.impersonate_profile,
-                    proxies=proxies,
-                ) as session:
-                    apply_scoped_cookies(session, probe.final_url, task.context.cookies)
-                    if use_multipart and probe.total_bytes is not None:
-                        try:
-                            await self._download_multipart(
-                                session=session,
-                                task=task,
-                                probe=probe,
-                                staging_dir=staging_dir,
-                                staged_final=staged_final,
-                                controller=controller,
-                                throttler=throttler,
-                                item_index=item_index,
-                                item_count=item_count,
-                            )
-                        except _RangeRejectedError:
-                            logger.info(
-                                "Server rejected Range for %s; falling back to single stream.",
-                                sanitize_url_for_log(probe.final_url),
-                            )
-                            self._clear_part_files(staging_dir)
-                            await self._download_single_stream(
-                                session=session,
-                                task=task,
-                                probe=probe,
-                                staged_final=staged_final,
-                                controller=controller,
-                                throttler=throttler,
-                                item_index=item_index,
-                                item_count=item_count,
-                            )
-                    else:
-                        await self._download_single_stream(
-                            session=session,
-                            task=task,
-                            probe=probe,
-                            staged_final=staged_final,
-                            controller=controller,
-                            throttler=throttler,
-                            item_index=item_index,
-                            item_count=item_count,
-                        )
+    def has_saved_data(self, task_id: str) -> bool:
+        """True if a direct file was already downloaded for this task, whole or in part."""
+        staging = self._staging_of(task_id)
+        return staging.load_marks() is not None and staging.saved_bytes() > 0
 
-            await until_cancelled(_fetch(), controller)
+    def has_finished_file(self, task_id: str) -> bool:
+        """True if the file of a task is complete and only has to be moved to its folder."""
+        return self._staging_of(task_id).ready_digest() is not None
 
-            if controller.is_cancelled:
-                raise EngineCancelledError(tr("core.cancelled_by_user"))
+    async def move_finished(
+        self,
+        task: DownloadTask,
+        controller: DownloadController,
+        *,
+        folder: Path | None = None,
+        progress_callback: ProgressCallback | None = None,
+    ) -> DownloadTask:
+        """Put a finished file into its folder, or into another one, without the network."""
+        job = _Job(
+            task=task,
+            url=task.final_url or task.url,
+            marks=FileMarks(modified=task.last_modified),
+            staging=self._staging_of(task.task_id),
+            controller=controller,
+            throttler=ProgressThrottler(progress_callback, controller),
+        )
 
+        async def move() -> DownloadTask:
+            digest = job.staging.ready_digest()
+            if digest is None:
+                raise EngineError(tr("storage.error.part_missing", name=task.filename))
+            if folder is None:
+                target_dir = prepare_target_directory(self._paths, task.category, task.site_key)
+            else:
+                target_dir = folder
+                ensure_folder_writable(folder)
+            size = job.staging.payload.size
+            if not is_same_volume(job.staging.path, target_dir):
+                ensure_disk_space(target_dir, size)
             task.status = TaskStatus.ASSEMBLING
-            verifying = True
-            throttler.emit(
-                ProgressSnapshot(
-                    task_id=task.task_id,
-                    status=TaskStatus.ASSEMBLING,
-                    message=tr("core.turbo.verifying", name=display_name),
-                    percent=100,
-                    downloaded_bytes=staged_final.stat().st_size,
-                    total_bytes=probe.total_bytes or staged_final.stat().st_size,
-                    item_index=item_index,
-                    item_count=item_count,
-                ),
-                force=True,
+            job.emit(
+                TaskStatus.ASSEMBLING,
+                tr("core.turbo.moving", name=_short_name(task, 32)),
+                percent=100,
+                downloaded_bytes=size,
+                total_bytes=size,
+            )
+            target_path, _ = resolve_unique_target_path(target_dir, task.filename)
+            return await self._deliver(job, target_path, digest)
+
+        return await self._supervise(job, move(), keep_after_cancel=True)
+
+    async def _deliver(self, job: _Job, target_path: Path, digest: str) -> DownloadTask:
+        """Move the checked file to its folder and describe the result in the task."""
+        task = job.task
+        loop = asyncio.get_running_loop()
+
+        def tell_about_waiting() -> None:
+            text = tr("core.turbo.file_busy", name=_short_name(task, 32))
+            loop.call_soon_threadsafe(
+                functools.partial(
+                    job.emit, TaskStatus.ASSEMBLING, text, percent=100, notice=text
+                )
             )
 
-            digest_sha256 = await asyncio.to_thread(
-                _verify_and_hash_sync,
-                staged_final,
-                expected_size=probe.total_bytes,
-                server_algo=probe.server_checksum_algo,
-                server_digest=probe.server_checksum_value,
-            )
+        final_location = await asyncio.to_thread(
+            promote_staging_file,
+            job.staging.payload.path,
+            target_path,
+            job.url,
+            referrer_url=task.context.referer,
+            on_wait=tell_about_waiting,
+            should_stop=lambda: job.controller.is_cancelled,
+        )
+        remote_mtime = parse_http_date(job.marks.modified)
+        if remote_mtime is not None:
+            # Mirror server Last-Modified so a later re-download can recognise the file
+            try:
+                os.utime(final_location, (time.time(), remote_mtime))
+            except OSError as exc:
+                logger.debug("Could not set file mtime for %s: %s", final_location.name, exc)
 
-            final_location = await asyncio.to_thread(
-                promote_staging_file,
-                staged_final,
-                target_path,
-                probe.final_url,
-                referrer_url=task.context.referer,
-            )
-            remote_mtime = _parse_http_date_ts(probe.last_modified)
-            if remote_mtime is not None:
-                # Mirror server Last-Modified so a later re-download can recognise the file
-                try:
-                    os.utime(final_location, (time.time(), remote_mtime))
-                except OSError as exc:
-                    logger.debug("Could not set file mtime for %s: %s", final_location.name, exc)
+        task.filename = final_location.name
+        task.target_path = final_location
+        task.sha256 = digest
+        task.downloaded_bytes = final_location.stat().st_size
+        task.total_bytes = task.downloaded_bytes
+        task.status = TaskStatus.COMPLETED
+        task.error_message = None
+        job.emit(
+            TaskStatus.COMPLETED,
+            tr("core.downloaded", name=final_location.name),
+            percent=100,
+            downloaded_bytes=task.downloaded_bytes,
+            total_bytes=task.total_bytes,
+        )
+        return task
 
-            task.target_path = final_location
-            task.sha256 = digest_sha256
-            task.downloaded_bytes = final_location.stat().st_size
-            task.total_bytes = probe.total_bytes or task.downloaded_bytes
-            task.status = TaskStatus.COMPLETED
-            task.error_message = None
-            should_cleanup_staging = True
+    async def _supervise(
+        self, job: _Job, work: Awaitable[DownloadTask], *, keep_after_cancel: bool = False
+    ) -> DownloadTask:
+        """Await the work and leave the task and the temporary folder in order after it.
 
-            throttler.emit(
-                ProgressSnapshot(
-                    task_id=task.task_id,
-                    status=TaskStatus.COMPLETED,
-                    message=tr("core.downloaded", name=final_location.name),
-                    percent=100,
-                    downloaded_bytes=task.downloaded_bytes,
-                    total_bytes=task.total_bytes,
-                    item_index=item_index,
-                    item_count=item_count,
-                ),
-                force=True,
-            )
-            return task
-
-        except EngineCancelledError:
+        What is downloaded stays for another attempt after any failure, unless the data itself
+        is wrong.
+        """
+        task = job.task
+        task.staging_dir = job.staging.path
+        keep = True
+        try:
+            result = await work
+            keep = False
+            return result
+        except RemoteFileChangedError:
+            raise
+        except (EngineCancelledError, MoveStoppedError) as exc:
             task.status = TaskStatus.CANCELLED
             task.error_message = tr("core.operation_cancelled")
-            should_cleanup_staging = controller.wipe_on_cancel
-            raise
+            keep = keep_after_cancel or not job.controller.wipe_on_cancel
+            raise EngineCancelledError(str(exc)) from exc
         except (EngineError, SecurityError, OSError) as exc:
             task.status = TaskStatus.FAILED
             task.error_message = sanitize_log_text(describe_error(exc))
-            # Keep partial data after transient (network) failures so a retry can resume;
-            # discard it when the data itself is bad or the resource is gone/forbidden.
-            should_cleanup_staging = verifying or isinstance(
-                exc, (_PermanentHTTPError, SecurityError)
-            )
+            keep = not isinstance(exc, _BadDataError)
             logger.error(
                 "TurboEngine failed for %s: %s",
                 sanitize_url_for_log(task.url),
@@ -558,9 +699,89 @@ class TurboEngine:
             )
             raise EngineError(describe_error(exc)) from exc
         finally:
-            if should_cleanup_staging:
-                cleanup_staging_dir(self._paths, staging_dir)
+            if not keep:
+                cleanup_staging_dir(self._paths, job.staging.path)
                 task.staging_dir = None
+
+    # --- Before the download ------------------------------------------------------------
+
+    def _review_saved_data(self, job: _Job) -> None:
+        """Keep what an earlier attempt left if it belongs to the same file."""
+        staging = job.staging
+        saved = staging.load_marks()
+        if saved is not None:
+            likeness = saved.compare(job.marks)
+            if likeness is Likeness.PAGE and (saved.mime or saved.size):
+                raise EngineError(tr("core.turbo.page_instead"))
+            if not staging.saved_bytes():
+                pass
+            elif saved.size is None or job.in_one_piece:
+                staging.clear()  # Nobody can continue a file of unknown size
+            elif likeness is not Likeness.SAME:
+                logger.info("The file on the server has changed; starting from zero.")
+                staging.clear()
+                text = tr("core.turbo.file_changed")
+                job.emit(TaskStatus.DOWNLOADING, text, notice=text)
+            elif job.marks.size is None:
+                logger.info("The server no longer tells the size; starting from zero.")
+                staging.clear()
+            elif staging.could_resume():
+                # One reply without support for parts does not mean that it is gone
+                job.supports_ranges = True
+        staging.save_marks(job.marks, can_resume=job.supports_ranges)
+
+    def _plan_segments(self, job: _Job, *, single: bool) -> list[_Segment]:
+        """Cut the missing data into segments; an empty list means one stream."""
+        staging, total = job.staging, job.marks.size
+        count = 1
+        if total is not None and job.supports_ranges:
+            most = max(1, total // self._config.min_split_size_bytes)
+            saved_count = staging.saved_layout(min(LEGACY_SEGMENT_THREADS, most))
+            if saved_count is not None:
+                # Finished pieces are worth more than the thread count chosen now
+                count = saved_count
+                if not staging.payload.has_record:
+                    staging.payload.delete()  # Unfinished work of a version before 15.2.1
+            elif not single:
+                count = min(self._config.threads, most)
+
+        ready = staging.payload.restore(total)
+        if total is None or ready == total or not 1 < count <= total:
+            staging.drop_parts()
+            return []
+
+        staging.use_layout(count)
+        chunk = total // count
+        # The payload always ends where a segment does, except after a single stream
+        joined = min(ready // chunk, count - 1) * chunk
+        if joined < ready:
+            staging.payload.cut(joined)
+        segments: list[_Segment] = []
+        for index in range(count):
+            start = index * chunk
+            end = total - 1 if index == count - 1 else start + chunk - 1
+            part = staging.part(index)
+            if end < joined:
+                part.delete()
+                continue
+            part.restore(end - start + 1)
+            segments.append(_Segment(index, start, end, part))
+        return segments
+
+    def _check_disk_space(self, job: _Job, segments: list[_Segment], target_dir: Path) -> None:
+        """Make sure that the rest of the file fits, counting what is already downloaded."""
+        total, floor_mb = job.marks.size, self._config.min_disk_space_mb
+        missing: int | None = None
+        if total is not None:
+            # While parts are being joined, one of them is on the disk twice
+            missing = max(0, total - job.staging.saved_bytes())
+            missing += max((segment.length for segment in segments), default=0)
+        if missing != 0:
+            ensure_disk_space(job.staging.path, missing, min_free_mb=floor_mb)
+        if not is_same_volume(job.staging.path, target_dir):
+            ensure_disk_space(target_dir, total, min_free_mb=floor_mb)
+
+    # --- Requests -----------------------------------------------------------------------
 
     async def _prepare_request(
         self,
@@ -591,309 +812,22 @@ class TurboEngine:
             allow_private_ips=self._config.allow_private_ips,
         )
 
-    def _sync_staging_manifest(self, staging_dir: Path, probe: ProbeResult) -> None:
-        """Check ETag/Last-Modified against cached manifest; wipe parts if server file changed."""
-        manifest_path = ensure_path_within_base(staging_dir, staging_dir / _MANIFEST_FILENAME)
-        current_meta = {
-            "final_url": probe.final_url,
-            "total_bytes": probe.total_bytes,
-            "etag": probe.etag,
-            "last_modified": probe.last_modified,
-        }
-        if manifest_path.is_file():
-            try:
-                cached = json.loads(manifest_path.read_text(encoding="utf-8"))
-                same_size = cached.get("total_bytes") == probe.total_bytes
-                same_etag = (
-                    probe.etag is None
-                    or cached.get("etag") is None
-                    or cached.get("etag") == probe.etag
-                )
-                same_modified = (
-                    probe.last_modified is None
-                    or cached.get("last_modified") is None
-                    or cached.get("last_modified") == probe.last_modified
-                )
-                if not (same_size and same_etag and same_modified):
-                    logger.info("Remote file metadata changed; resetting cached staging parts.")
-                    self._clear_part_files(staging_dir)
-            except (OSError, ValueError):
-                self._clear_part_files(staging_dir)
-
-        manifest_path.write_text(json.dumps(current_meta, indent=2), encoding="utf-8")
-
-    def _sync_segment_layout(
-        self,
-        staging_dir: Path,
-        segment_count: int,
-        total_bytes: int,
-    ) -> None:
-        """Drop part files cut for a different segment count before resuming.
-
-        Part N covers a byte range that depends on the segment count, so parts written
-        with another thread setting would be stitched at wrong offsets.
-        """
-        layout_path = ensure_path_within_base(staging_dir, staging_dir / _LAYOUT_FILENAME)
-        stored_count: int | None = None
-        if layout_path.is_file():
-            try:
-                raw = json.loads(layout_path.read_text(encoding="utf-8")).get("segments")
-                stored_count = raw if isinstance(raw, int) else None
-            except (OSError, ValueError, AttributeError):
-                stored_count = None
-        elif any(staging_dir.glob("part_*.dat")):
-            # Parts left by a release before 14.0, which always used 8 threads
-            stored_count = min(
-                LEGACY_SEGMENT_THREADS,
-                max(1, total_bytes // self._config.min_split_size_bytes),
-            )
-
-        if stored_count != segment_count:
-            if stored_count is not None or layout_path.is_file():
-                logger.info(
-                    "Segment layout changed (%s -> %d); restarting parts from zero.",
-                    stored_count,
-                    segment_count,
-                )
-            self._clear_part_files(staging_dir)
-            layout_path.write_text(json.dumps({"segments": segment_count}), encoding="utf-8")
-
-    def _clear_part_files(self, staging_dir: Path) -> None:
-        """Remove temporary part files and partial payload inside staging_dir."""
-        for entry in staging_dir.iterdir():
-            if entry.name == _MANIFEST_FILENAME:
-                continue
-            try:
-                verified = ensure_path_within_base(staging_dir, entry)
-                if verified.is_file():
-                    verified.unlink()
-                elif verified.is_dir():
-                    shutil.rmtree(verified)
-            except (OSError, ValueError) as exc:
-                logger.debug("Staging part cleanup warning for %s: %s", entry.name, exc)
-
-    async def _download_multipart(
-        self,
-        *,
-        session: AsyncSession,
-        task: DownloadTask,
-        probe: ProbeResult,
-        staging_dir: Path,
-        staged_final: Path,
-        controller: DownloadController,
-        throttler: ProgressThrottler,
-        item_index: int,
-        item_count: int,
-    ) -> None:
-        """Download a file in staggered parallel segments with strict 206 checks and assembly."""
-        total_bytes = probe.total_bytes
-        if total_bytes is None or total_bytes <= 0:
-            raise _RangeRejectedError("Missing total file size for multipart download.")
-
-        thread_count = min(
-            self._config.threads,
-            max(1, total_bytes // self._config.min_split_size_bytes),
-        )
-        if thread_count <= 1:
-            await self._download_single_stream(
-                session=session,
-                task=task,
-                probe=probe,
-                staged_final=staged_final,
-                controller=controller,
-                throttler=throttler,
-                item_index=item_index,
-                item_count=item_count,
-            )
-            return
-
-        self._sync_segment_layout(staging_dir, thread_count, total_bytes)
-        chunk_size = total_bytes // thread_count
-        segments: list[tuple[int, int, int, Path]] = []
-        segment_bytes: list[int] = [0] * thread_count
-
-        for idx in range(thread_count):
-            start = idx * chunk_size
-            end = (start + chunk_size - 1) if idx < (thread_count - 1) else (total_bytes - 1)
-            part_path = ensure_path_within_base(staging_dir, staging_dir / f"part_{idx:02d}.dat")
-            expected_len = end - start + 1
-            if part_path.is_file():
-                existing_size = part_path.stat().st_size
-                if existing_size > expected_len:
-                    part_path.unlink()
-                    existing_size = 0
-                segment_bytes[idx] = existing_size
-            segments.append((idx, start, end, part_path))
-        throttler.start_from(sum(segment_bytes))
-
-        limiter = _AdaptiveLimiter.create(thread_count)
-        progress_lock = asyncio.Lock()
-        display_name = (
-            task.filename if len(task.filename) <= 28 else f"{task.filename[:25]}..."
-        )
-
-        async def _report_progress() -> None:
-            async with progress_lock:
-                downloaded = sum(segment_bytes)
-                task.downloaded_bytes = downloaded
-                percent, speed_bps, eta_sec = throttler.compute_metrics(downloaded, total_bytes)
-                throttler.emit(
-                    ProgressSnapshot(
-                        task_id=task.task_id,
-                        status=TaskStatus.DOWNLOADING,
-                        message=f"[{item_index}/{item_count}] {display_name}",
-                        percent=percent,
-                        downloaded_bytes=downloaded,
-                        total_bytes=total_bytes,
-                        speed_bps=speed_bps,
-                        eta_seconds=eta_sec,
-                        active_threads=limiter.current_limit,
-                        item_index=item_index,
-                        item_count=item_count,
-                    )
-                )
-
-        async def _worker(idx: int, start: int, end: int, part_path: Path) -> None:
-            # Stagger connection start to avoid triggering anti-DDoS burst detectors
-            stagger_sec = idx * self._config.segment_stagger_delay_sec
-            if stagger_sec > 0:
-                await asyncio.sleep(stagger_sec)
-            await controller.wait_if_paused_async()
-
-            expected_len = end - start + 1
-            base_headers = _build_session_headers(task.context)
-
-            budget = _RetryBudget(self._config.max_retries, _size_of(part_path))
-            while True:
-                await controller.wait_if_paused_async()
-                current_size = _size_of(part_path)
-                if current_size == expected_len:
-                    segment_bytes[idx] = expected_len
-                    return
-                if current_size > expected_len:
-                    part_path.unlink()
-                    current_size = 0
-                    segment_bytes[idx] = 0
-
-                dynamic_start = start + current_size
-                req_headers = dict(base_headers)
-                req_headers["Range"] = f"bytes={dynamic_start}-{end}"
-
-                await limiter.acquire()
-                try:
-                    await self._stream_segment_attempt(
-                        session=session,
-                        url=probe.final_url,
-                        context=task.context,
-                        headers=req_headers,
-                        part_path=part_path,
-                        expected_start=dynamic_start,
-                        expected_end=end,
-                        segment_index=idx,
-                        segment_bytes=segment_bytes,
-                        controller=controller,
-                        on_chunk=_report_progress,
-                    )
-                    final_size = _size_of(part_path)
-                    segment_bytes[idx] = final_size
-                    if final_size == expected_len:
-                        return
-                    raise EngineError(
-                        tr(
-                            "core.turbo.segment_incomplete",
-                            index=idx,
-                            size=final_size,
-                            expected=expected_len,
-                        )
-                    )
-                except (EngineCancelledError, _RangeRejectedError, _PermanentHTTPError):
-                    raise
-                except _RateLimitedError as exc:
-                    await limiter.reduce_concurrency()
-                    if not budget.register_failure(_size_of(part_path)):
-                        raise EngineError(
-                            tr("core.turbo.rate_limited", status=exc.status_code)
-                        ) from exc
-                    await asyncio.sleep(exc.retry_after)
-                except (EngineError, SecurityError, OSError) as exc:
-                    if not budget.register_failure(_size_of(part_path)):
-                        raise EngineError(
-                            tr("core.turbo.segment_failed", index=idx, error=describe_error(exc))
-                        ) from exc
-                    delay = min(
-                        self._config.base_retry_delay_sec * (2 ** (budget.failures - 1)),
-                        self._config.max_retry_delay_sec,
-                    )
-                    logger.warning("Segment %d retry %d: %s", idx, budget.failures, exc)
-                    await asyncio.sleep(delay)
-                finally:
-                    await limiter.release()
-
-        try:
-            async with asyncio.TaskGroup() as group:
-                for idx, start, end, part_path in segments:
-                    group.create_task(_worker(idx, start, end, part_path))
-        except ExceptionGroup as eg:
-            cancelled = eg.subgroup(EngineCancelledError)
-            if cancelled is not None:
-                raise cancelled.exceptions[0] from None
-            rejected = eg.subgroup(_RangeRejectedError)
-            if rejected is not None:
-                raise rejected.exceptions[0] from None
-            permanent = eg.subgroup(_PermanentHTTPError)
-            if permanent is not None:
-                raise permanent.exceptions[0] from None
-            first_exc = eg.exceptions[0]
-            raise EngineError(str(first_exc)) from first_exc
-
-        if controller.is_cancelled:
-            raise EngineCancelledError(tr("core.cancelled_by_user"))
-
-        task.status = TaskStatus.ASSEMBLING
-        throttler.emit(
-            ProgressSnapshot(
-                task_id=task.task_id,
-                status=TaskStatus.ASSEMBLING,
-                message=tr("core.turbo.assembling", name=display_name),
-                percent=100,
-                downloaded_bytes=total_bytes,
-                total_bytes=total_bytes,
-                item_index=item_index,
-                item_count=item_count,
-            ),
-            force=True,
-        )
-
-        ordered_parts = [seg[3] for seg in segments]
-        await asyncio.to_thread(_assemble_parts_sync, ordered_parts, staged_final, controller)
-
-    async def _stream_segment_attempt(
-        self,
-        *,
-        session: AsyncSession,
-        url: str,
-        context: RequestContext,
-        headers: dict[str, str],
-        part_path: Path,
-        expected_start: int,
-        expected_end: int,
-        segment_index: int,
-        segment_bytes: list[int],
-        controller: DownloadController,
-        on_chunk: Any,
-    ) -> None:
-        """Execute one verified 206 Partial Content request for a single segment."""
-        current_url = url
-        expected_remaining = expected_end - expected_start + 1
-        hop_headers = dict(headers)
-
+    @asynccontextmanager
+    async def _request(
+        self, session: AsyncSession, job: _Job, byte_range: str | None
+    ) -> AsyncIterator[tuple[int, Any]]:
+        """Ask for the file, follow redirects safely, and hand over the reply with the data."""
+        context, url = job.task.context, job.url
+        headers = _build_session_headers(context)
+        if byte_range is not None:
+            headers["Range"] = f"bytes={byte_range}"
         for _ in range(self._config.max_redirects + 1):
-            await controller.wait_if_paused_async()
-            current_url = await self._prepare_request(session, current_url, context)
+            await job.controller.wait_if_paused_async()
+            url = await self._prepare_request(session, url, context)
             async with session.stream(
                 "GET",
-                current_url,
-                headers=hop_headers,
+                url,
+                headers=headers,
                 allow_redirects=False,
                 timeout=(self._config.connect_timeout_sec, self._config.sock_read_timeout_sec),
                 verify=True,
@@ -903,226 +837,198 @@ class TurboEngine:
                     location = resp.headers.get("location")
                     if not location:
                         raise EngineError(tr("core.turbo.bad_redirect"))
-                    next_url = await self._follow_redirect(current_url, location)
-                    hop_headers = strip_credentials_on_redirect(
-                        hop_headers, current_url, next_url
-                    )
-                    current_url = next_url
+                    next_url = await self._follow_redirect(url, location)
+                    headers = strip_credentials_on_redirect(headers, url, next_url)
+                    url = next_url
                     continue
-
-                if status in RATE_LIMIT_HTTP_CODES:
-                    retry_after = _parse_retry_after(
-                        resp.headers.get("retry-after"),
-                        self._config.base_retry_delay_sec * 2,
-                        self._config.max_retry_delay_sec,
-                    )
-                    raise _RateLimitedError(status, retry_after)
-
-                if status in PERMANENT_HTTP_ERROR_CODES:
-                    raise _PermanentHTTPError(tr("core.turbo.http_error", status=status))
-
-                if status == 200:
-                    raise _RangeRejectedError(tr("core.turbo.range_ignored"))
-
-                if _is_encoded(resp):
-                    raise _RangeRejectedError(tr("core.turbo.range_ignored"))
-
-                if status != 206:
-                    raise EngineError(tr("core.turbo.segment_status", status=status))
-
-                content_range = resp.headers.get("content-range", "")
-                match = _CONTENT_RANGE_RE.match(content_range.strip())
-                if not match or int(match.group(1)) != expected_start:
-                    raise _RangeRejectedError(tr("core.turbo.content_range_mismatch"))
-
-                written_now = 0
-                async with aiofiles.open(part_path, "ab") as fh:
-                    async for chunk in resp.aiter_content():
-                        await controller.wait_if_paused_async()
-                        if not chunk:
-                            continue
-                        if written_now + len(chunk) > expected_remaining:
-                            raise _RangeRejectedError(tr("core.turbo.range_overflow"))
-                        await fh.write(chunk)
-                        written_now += len(chunk)
-                        segment_bytes[segment_index] = part_path.stat().st_size
-                        await on_chunk()
+                self._raise_for_status(status, resp.headers)
+                yield status, resp
                 return
+        raise EngineError(tr("core.too_many_redirects"))
 
-        raise EngineError(tr("core.turbo.segment_redirects"))
+    def _raise_for_status(self, status: int, headers: Mapping[str, Any]) -> None:
+        """Turn everything but a reply with data into an error."""
+        if status in RATE_LIMIT_HTTP_CODES:
+            retry_after = _parse_retry_after(
+                headers.get("retry-after"),
+                self._config.base_retry_delay_sec * 2,
+                self._config.max_retry_delay_sec,
+            )
+            raise _RateLimitedError(status, retry_after)
+        if status in PERMANENT_HTTP_ERROR_CODES:
+            raise _PermanentHTTPError(tr("core.turbo.http_error", status=status))
+        if status not in {200, 206, 416}:
+            raise EngineError(tr("core.turbo.unexpected_status", status=status))
 
-    async def _download_single_stream(
-        self,
-        *,
-        session: AsyncSession,
-        task: DownloadTask,
-        probe: ProbeResult,
-        staged_final: Path,
-        controller: DownloadController,
-        throttler: ProgressThrottler,
-        item_index: int,
-        item_count: int,
+    async def _fetch(self, job: _Job, segments: list[_Segment]) -> None:
+        """Bring all missing data to the payload."""
+        proxy = job.task.context.proxy
+        proxies: Any = {"http": proxy, "https": proxy} if proxy else None
+        async with AsyncSession(
+            impersonate=job.task.context.impersonate or self._config.impersonate_profile,
+            proxies=proxies,
+        ) as session:
+            apply_scoped_cookies(session, job.url, job.task.context.cookies)
+            if segments:
+                try:
+                    await self._download_segments(session, job, segments)
+                    return
+                except _RangeRejectedError:
+                    logger.info(
+                        "Server rejected Range for %s; falling back to single stream.",
+                        sanitize_url_for_log(job.url),
+                    )
+                    job.staging.drop_parts()
+            await self._download_single_stream(session, job)
+
+    # --- Many connections ---------------------------------------------------------------
+
+    async def _download_segments(
+        self, session: AsyncSession, job: _Job, segments: list[_Segment]
     ) -> None:
-        """Download a file in a single stream with safe resume (never appends 200 onto partial)."""
-        base_headers = _build_session_headers(task.context)
-        display_name = (
-            task.filename if len(task.filename) <= 28 else f"{task.filename[:25]}..."
+        """Download the segments in staggered parallel connections and join them."""
+        sizes = {segment.index: segment.part.size for segment in segments}
+        joined = job.staging.payload.size
+        limiter = _AdaptiveLimiter.create(min(self._config.threads, len(segments)))
+        job.throttler.start_from(joined + sum(sizes.values()))
+        # With nothing to lose, a server that cannot send parts is not asked for long
+        max_refusals = None if joined or any(sizes.values()) else 2
+
+        def report(segment: _Segment, size: int) -> None:
+            sizes[segment.index] = size
+            job.report(joined + sum(sizes.values()), limiter.current_limit)
+
+        async def fetch(segment: _Segment, position: int) -> None:
+            # Stagger connection start to avoid triggering anti-DDoS burst detectors
+            await asyncio.sleep(position * self._config.segment_stagger_delay_sec)
+            patience = _Patience(self._config, segment.part.size, max_refusals=max_refusals)
+            while segment.part.size < segment.length:
+                await job.controller.wait_if_paused_async()
+                await limiter.acquire()
+                try:
+                    await self._fetch_segment_rest(session, job, segment, report)
+                except EngineCancelledError:
+                    raise
+                except (EngineError, SecurityError, OSError) as exc:
+                    if isinstance(exc, (_RateLimitedError, _RangeRejectedError)):
+                        await limiter.reduce_concurrency()
+                    await asyncio.sleep(patience.delay_after(exc, segment.part.size))
+                finally:
+                    await limiter.release()
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for position, segment in enumerate(segments):
+                    group.create_task(fetch(segment, position))
+        except ExceptionGroup as failures:
+            for kind in (
+                EngineCancelledError,
+                RemoteFileChangedError,
+                InsufficientDiskSpaceError,
+                _PermanentHTTPError,
+                _RangeRejectedError,
+            ):
+                if (matching := failures.subgroup(kind)) is not None:
+                    raise matching.exceptions[0] from None
+            raise failures.exceptions[0] from None
+
+        if job.controller.is_cancelled:
+            raise EngineCancelledError(tr("core.cancelled_by_user"))
+        job.task.status = TaskStatus.ASSEMBLING
+        job.emit(
+            TaskStatus.ASSEMBLING,
+            tr("core.turbo.assembling", name=_short_name(job.task, 28)),
+            percent=100,
+            downloaded_bytes=job.marks.size or 0,
+            total_bytes=job.marks.size,
         )
-        total_bytes = probe.total_bytes
-        budget = _RetryBudget(self._config.max_retries, _size_of(staged_final))
-        throttler.start_from(_size_of(staged_final))
 
-        while True:
-            await controller.wait_if_paused_async()
-            existing_size = _size_of(staged_final)
-            if total_bytes and existing_size == total_bytes:
-                return
-            if total_bytes and existing_size > total_bytes:
-                staged_final.unlink()
-                existing_size = 0
+        def stop_if_cancelled() -> None:
+            if job.controller.is_cancelled:
+                raise EngineCancelledError(tr("core.turbo.assembly_cancelled"))
 
-            req_headers = dict(base_headers)
-            attempting_resume = existing_size > 0 and probe.supports_ranges
-            if attempting_resume:
-                req_headers["Range"] = f"bytes={existing_size}-"
+        parts = [segment.part for segment in segments]
+        try:
+            await asyncio.to_thread(job.staging.join, parts, stop_if_cancelled)
+        except OSError as exc:
+            if is_disk_full(exc):
+                raise InsufficientDiskSpaceError(tr("core.disk.full")) from exc
+            raise
 
+    async def _fetch_segment_rest(
+        self,
+        session: AsyncSession,
+        job: _Job,
+        segment: _Segment,
+        report: Callable[[_Segment, int], None],
+    ) -> None:
+        """Ask for the missing end of a segment and append whatever comes."""
+        saved = segment.part.size
+        first, missing = segment.start + saved, segment.length - saved
+        async with self._request(session, job, f"{first}-{segment.end}") as (status, resp):
+            _expect_piece(job, first, status, resp.headers)
+            async with PartWriter(segment.part, job.controller, append=True) as writer:
+                async for chunk in resp.aiter_content():
+                    await job.controller.wait_if_paused_async()
+                    if len(chunk) > missing:
+                        raise _RangeRejectedError(tr("core.turbo.range_overflow"))
+                    await writer.write(chunk)
+                    missing -= len(chunk)
+                    report(segment, writer.size)
+        if missing:
+            raise EngineError(tr("net.dropped"))
+
+    # --- One connection -----------------------------------------------------------------
+
+    async def _download_single_stream(self, session: AsyncSession, job: _Job) -> None:
+        """Download in one stream; after a break go on from there if the server can."""
+        payload = job.staging.payload
+        patience = _Patience(self._config, payload.size)
+        job.throttler.start_from(payload.size)
+        while job.marks.size is None or payload.size < job.marks.size:
+            saved = payload.size
+            resuming = saved > 0 and job.supports_ranges
+            await job.controller.wait_if_paused_async()
             try:
-                current_url = probe.final_url
-                hop_headers = req_headers
-                for _ in range(self._config.max_redirects + 1):
-                    await controller.wait_if_paused_async()
-                    current_url = await self._prepare_request(
-                        session, current_url, task.context
-                    )
-                    async with session.stream(
-                        "GET",
-                        current_url,
-                        headers=hop_headers,
-                        allow_redirects=False,
-                        timeout=(
-                            self._config.connect_timeout_sec,
-                            self._config.sock_read_timeout_sec,
-                        ),
-                        verify=True,
-                    ) as resp:
-                        status = int(resp.status_code)
-                        if status in _REDIRECT_STATUSES:
-                            location = resp.headers.get("location")
-                            if not location:
-                                raise EngineError(tr("core.turbo.bad_redirect"))
-                            next_url = await self._follow_redirect(current_url, location)
-                            hop_headers = strip_credentials_on_redirect(
-                                hop_headers, current_url, next_url
-                            )
-                            current_url = next_url
-                            continue
-
-                        if status in RATE_LIMIT_HTTP_CODES:
-                            retry_after = _parse_retry_after(
-                                resp.headers.get("retry-after"),
-                                self._config.base_retry_delay_sec * 2,
-                                self._config.max_retry_delay_sec,
-                            )
-                            raise _RateLimitedError(status, retry_after)
-
-                        if status in PERMANENT_HTTP_ERROR_CODES:
-                            raise _PermanentHTTPError(tr("core.turbo.http_error", status=status))
-
-                        if status not in {200, 206}:
-                            raise EngineError(tr("core.turbo.unexpected_status", status=status))
-
-                        if _is_encoded(resp):
-                            # The announced size and checksum are those of the compressed
-                            # data, while curl hands over the unpacked file
-                            probe.total_bytes = total_bytes = None
-                            probe.supports_ranges = False
-                            probe.server_checksum_algo = probe.server_checksum_value = None
-                            if status == 206:
-                                staged_final.unlink(missing_ok=True)
-                                raise EngineError(tr("core.turbo.resume_bad_range"))
-
-                        if attempting_resume and status == 206:
-                            # Appending is only safe if the server resumed exactly where the
-                            # partial file ends; otherwise discard it and restart cleanly.
-                            content_range = resp.headers.get("content-range", "")
-                            range_match = _CONTENT_RANGE_RE.match(content_range.strip())
-                            if not range_match or int(range_match.group(1)) != existing_size:
-                                staged_final.unlink(missing_ok=True)
-                                raise EngineError(tr("core.turbo.resume_bad_range"))
-                            write_mode = "ab"
-                            downloaded = existing_size
-                        else:
-                            # Server returned 200 OK; truncate to avoid appending full file to part
-                            write_mode = "wb"
-                            downloaded = 0
-
-                        next_disk_check = downloaded + _DISK_RECHECK_BYTES
-                        async with aiofiles.open(staged_final, write_mode) as fh:
-                            async for chunk in resp.aiter_content():
-                                await controller.wait_if_paused_async()
-                                if not chunk:
-                                    continue
-                                if total_bytes and downloaded + len(chunk) > total_bytes:
-                                    raise _PermanentHTTPError(
-                                        tr("core.turbo.oversized", total=total_bytes)
-                                    )
-                                await fh.write(chunk)
-                                downloaded += len(chunk)
-                                if downloaded >= next_disk_check:
-                                    # Size unknown or growing: never fill the disk to zero
-                                    next_disk_check = downloaded + _DISK_RECHECK_BYTES
-                                    await asyncio.to_thread(
-                                        ensure_disk_space,
-                                        staged_final.parent,
-                                        min_free_mb=self._config.min_disk_space_mb,
-                                    )
-                                task.downloaded_bytes = downloaded
-                                percent, speed_bps, eta_sec = throttler.compute_metrics(
-                                    downloaded,
-                                    total_bytes,
-                                )
-                                throttler.emit(
-                                    ProgressSnapshot(
-                                        task_id=task.task_id,
-                                        status=TaskStatus.DOWNLOADING,
-                                        message=f"[{item_index}/{item_count}] {display_name}",
-                                        percent=percent,
-                                        downloaded_bytes=downloaded,
-                                        total_bytes=total_bytes,
-                                        speed_bps=speed_bps,
-                                        eta_seconds=eta_sec,
-                                        active_threads=1,
-                                        item_index=item_index,
-                                        item_count=item_count,
-                                    )
-                                )
-                        if total_bytes and downloaded < total_bytes:
-                            # Connection closed early: retry, resuming from the partial file
-                            raise EngineError(
-                                tr(
-                                    "core.turbo.connection_dropped",
-                                    downloaded=downloaded,
-                                    total=total_bytes,
-                                )
-                            )
-                        return
-                raise EngineError(tr("core.too_many_redirects"))
-            except (EngineCancelledError, _PermanentHTTPError, InsufficientDiskSpaceError):
+                async with self._request(
+                    session, job, f"{saved}-" if resuming else None
+                ) as (status, resp):
+                    if resuming:
+                        _expect_piece(job, saved, status, resp.headers)
+                    else:
+                        _accept_whole_file(job, status, resp.headers)
+                    await self._save_stream(job, resp, append=resuming)
+                return
+            except EngineCancelledError:
                 raise
-            except _RateLimitedError as exc:
-                if not budget.register_failure(_size_of(staged_final)):
-                    raise EngineError(
-                        tr("core.turbo.requests_limited", status=exc.status_code)
-                    ) from exc
-                await asyncio.sleep(exc.retry_after)
             except (EngineError, SecurityError, OSError) as exc:
-                if not budget.register_failure(_size_of(staged_final)):
-                    raise EngineError(
-                        tr("core.turbo.download_error", error=describe_error(exc))
-                    ) from exc
-                delay = min(
-                    self._config.base_retry_delay_sec * (2 ** (budget.failures - 1)),
-                    self._config.max_retry_delay_sec,
-                )
-                logger.warning("Single-stream retry %d: %s", budget.failures, exc)
+                try:
+                    delay = patience.delay_after(exc, payload.size)
+                except _RangeRejectedError:
+                    logger.info("The server does not continue files; starting from zero.")
+                    job.supports_ranges = False
+                    patience, delay = _Patience(self._config, 0), 0.0
                 await asyncio.sleep(delay)
+
+    async def _save_stream(self, job: _Job, resp: Any, *, append: bool) -> None:
+        """Write the body of a reply to the payload."""
+        total = job.marks.size
+        async with PartWriter(job.staging.payload, job.controller, append=append) as writer:
+            next_disk_check = writer.size + _DISK_RECHECK_BYTES
+            async for chunk in resp.aiter_content():
+                await job.controller.wait_if_paused_async()
+                if total is not None and writer.size + len(chunk) > total:
+                    raise _BadDataError(tr("core.turbo.oversized", total=total))
+                await writer.write(chunk)
+                if total is None and writer.size >= next_disk_check:
+                    # Size unknown: never fill the disk to zero
+                    next_disk_check = writer.size + _DISK_RECHECK_BYTES
+                    await asyncio.to_thread(
+                        ensure_disk_space,
+                        job.staging.path,
+                        min_free_mb=self._config.min_disk_space_mb,
+                    )
+                job.report(writer.size, 1)
+        if total is not None and writer.size < total:
+            # Connection closed early: retry, resuming from the partial file
+            raise EngineError(tr("net.dropped"))

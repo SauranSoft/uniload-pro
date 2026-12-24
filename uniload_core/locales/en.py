@@ -19,7 +19,11 @@ MESSAGES: Final[dict[str, str]] = {
         "again."
     ),
     "storage.error.move_failed": (
-        "Could not move the finished file to the download folder: {error}"
+        "The file is downloaded and safe, but it was not moved to the folder {folder}: {error}. "
+        "Choose Move again or Save to another folder."
+    ),
+    "storage.error.read_only": (
+        "Files cannot be written to this folder: {path}. Choose another folder in Settings."
     ),
     "security.url.empty": "The link is empty.",
     "security.url.too_long": "The link is longer than {limit} characters.",
@@ -67,7 +71,6 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.unsupported": "no video that can be downloaded was found on this page",
     "media.error.no_format": "the site did not offer the video in the chosen quality",
     "media.error.unavailable": "the video is unavailable",
-    "core.media.disk_full": "The disk is full.",
     "core.media.playlist_failed": "Playlist videos not downloaded: {count}",
     "core.media.playlist_failed_more": "and {count} more",
     "core.media.playlist_interrupted": (
@@ -279,6 +282,7 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Operation cancelled by the user.",
     "core.internal_error": "Internal error: {error_type}: {error}",
     "core.progress.error": "Error: {reason}",
+    "core.disk.full": "The disk is full.",
     "core.disk.insufficient": (
         "Not enough disk space: {free_mb} MB available, {required_mb} MB required."
     ),
@@ -318,27 +322,25 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.mode_multi": "Turbo, {threads} threads",
     "core.turbo.mode_single": "Safe single-thread mode",
     "core.turbo.verifying": "Verifying integrity: {name}",
-    "core.turbo.segment_incomplete": "Segment {index} is incomplete ({size}/{expected} bytes).",
-    "core.turbo.rate_limited": "The server limited the speed (HTTP {status}).",
-    "core.turbo.segment_failed": "Segment {index} failed: {error}",
     "core.turbo.assembling": "Merging parts: {name}",
     "core.turbo.bad_redirect": "Invalid redirect without a Location header.",
     "core.turbo.http_error": "The server returned HTTP error {status}.",
-    "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
-    "core.turbo.segment_status": "Unexpected HTTP status for a segment: {status}.",
-    "core.turbo.content_range_mismatch": "The Content-Range header does not match the request.",
-    "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
-    "core.turbo.segment_redirects": "Too many redirects while downloading a segment.",
-    "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
-    "core.turbo.resume_bad_range": (
-        "The server returned a wrong range while resuming; the file will be downloaded "
-        "again."
+    "core.turbo.page_instead": (
+        "The server sent a web page instead of the file. The network may be asking you to sign "
+        "in: open this site in a browser, then try again."
     ),
+    "core.turbo.file_changed": (
+        "The file on the server has changed, so the download started over."
+    ),
+    "core.turbo.moving": "Moving to the folder: {name}",
+    "core.turbo.file_busy": "Another program is using {name}, trying to move it again.",
+    "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
+    "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
+    "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
     "core.turbo.oversized": (
         "The server sent more data than it announced ({total} bytes); the download was "
         "stopped."
     ),
-    "core.turbo.connection_dropped": "The connection dropped ({downloaded}/{total} bytes).",
     "core.turbo.requests_limited": "The server limited requests (HTTP {status}).",
     "core.turbo.download_error": "File download error: {error}",
     "core.component.downloading": "Downloading {name} {version} ({arch})...",

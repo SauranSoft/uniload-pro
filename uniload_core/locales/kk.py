@@ -17,7 +17,14 @@ MESSAGES: Final[dict[str, str]] = {
     "storage.error.part_missing": (
         "{name} уақытша файлы жүктеу аяқталмай тұрып жоғалды. Файлды қайта жүктеңіз."
     ),
-    "storage.error.move_failed": "Дайын файлды сақтау қалтасына көшіру мүмкін болмады: {error}",
+    "storage.error.move_failed": (
+        "Файл жүктелді, ол сақтаулы, бірақ {folder} қалтасына көшпеді: {error}. «Көшіруді "
+        "қайталау» немесе «Басқа қалтаға сақтау» пәрменін таңдаңыз."
+    ),
+    "storage.error.read_only": (
+        "Бұл қалтаға файл жазуға болмайды: {path}. «Баптаулар» терезесінде басқа қалтаны "
+        "таңдаңыз."
+    ),
     "security.url.empty": "Сілтеме бос.",
     "security.url.too_long": "Сілтеме {limit} таңбадан ұзын.",
     "security.url.control_chars": "Сілтемеде рұқсат етілмеген басқару таңбалары бар.",
@@ -66,7 +73,6 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.unsupported": "бұл бетте жүктеуге болатын бейне табылмады",
     "media.error.no_format": "сайт бейнені таңдалған сапада бермеді",
     "media.error.unavailable": "бейне қолжетімсіз",
-    "core.media.disk_full": "Дискіде орын таусылды.",
     "core.media.playlist_failed": "Ойнату тізімінен жүктелмеген бейне: {count}",
     "core.media.playlist_failed_more": "және тағы {count}",
     "core.media.playlist_interrupted": (
@@ -286,6 +292,7 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Әрекеттен пайдаланушы бас тартты.",
     "core.internal_error": "Ішкі қате: {error_type}: {error}",
     "core.progress.error": "Қате: {reason}",
+    "core.disk.full": "Дискіде орын таусылды.",
     "core.disk.insufficient": (
         "Дискіде орын жеткіліксіз: {free_mb} МБ бос, {required_mb} МБ қажет."
     ),
@@ -325,25 +332,22 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.mode_multi": "Турбо, ағын саны: {threads}",
     "core.turbo.mode_single": "Қауіпсіз бір ағынды режим",
     "core.turbo.verifying": "Тұтастығы тексерілуде: {name}",
-    "core.turbo.segment_incomplete": "{index}-сегмент толық емес ({size}/{expected} байт).",
-    "core.turbo.rate_limited": "Сервер жылдамдықты шектеді (HTTP {status}).",
-    "core.turbo.segment_failed": "{index}-сегмент сәтсіз аяқталды: {error}",
     "core.turbo.assembling": "Бөліктер біріктірілуде: {name}",
     "core.turbo.bad_redirect": "Location тақырыбы жоқ қате бағыттау.",
     "core.turbo.http_error": "Сервер HTTP {status} қатесін қайтарды.",
-    "core.turbo.range_ignored": "Сервер Range тақырыбын елемеді (200 OK қайтарды).",
-    "core.turbo.segment_status": "Сегменттің күтпеген HTTP күйі: {status}.",
-    "core.turbo.content_range_mismatch": "Content-Range тақырыбы сұрауға сәйкес келмейді.",
-    "core.turbo.range_overflow": "Сервер сұралған ауқымнан көп байт жіберді.",
-    "core.turbo.segment_redirects": "Сегментті жүктеу кезінде бағыттау шегінен асып кетті.",
-    "core.turbo.unexpected_status": "HTTP жауабының күтпеген коды: {status}.",
-    "core.turbo.resume_bad_range": (
-        "Жүктеуді жалғастыру кезінде сервер қате ауқым қайтарды; файл қайтадан жүктеледі."
+    "core.turbo.page_instead": (
+        "Сервер файлдың орнына веб-бет жіберді. Желі тіркеліп кіруді сұрап тұрған болуы мүмкін: "
+        "сайтты браузерде ашыңыз, содан кейін жүктеуді қайталаңыз."
     ),
+    "core.turbo.file_changed": "Сервердегі файл өзгерді, жүктеу басынан басталды.",
+    "core.turbo.moving": "Қалтаға көшірілуде: {name}",
+    "core.turbo.file_busy": "{name} файлын басқа бағдарлама ашып тұр, көшіру қайталанады.",
+    "core.turbo.range_ignored": "Сервер Range тақырыбын елемеді (200 OK қайтарды).",
+    "core.turbo.range_overflow": "Сервер сұралған ауқымнан көп байт жіберді.",
+    "core.turbo.unexpected_status": "HTTP жауабының күтпеген коды: {status}.",
     "core.turbo.oversized": (
         "Сервер мәлімдегенінен көп дерек жіберді ({total} байт); жүктеу тоқтатылды."
     ),
-    "core.turbo.connection_dropped": "Байланыс үзілді ({downloaded}/{total} байт).",
     "core.turbo.requests_limited": "Сервер сұрауларды шектеді (HTTP {status}).",
     "core.turbo.download_error": "Файлды жүктеу қатесі: {error}",
     "core.component.downloading": "{name} {version} ({arch}) жүктелуде...",

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import json
 import logging
 import os
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -43,6 +45,17 @@ _FOLDERID_MUSIC: Final[str] = "{4BD8D571-6D19-48D3-BE97-422220080E43}"
 _FOLDERID_VIDEOS: Final[str] = "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"
 
 _WINERROR_NOT_SAME_DEVICE: Final[int] = 17
+# Access denied, sharing violation, lock violation: usually an antivirus reads a new file
+_BUSY_WINERRORS: Final[frozenset[int]] = frozenset({5, 32, 33})
+_BUSY_RETRY_SEC: Final[float] = 15.0
+_BUSY_CLEANUP_SEC: Final[float] = 3.0
+_BUSY_POLL_SEC: Final[float] = 0.5
+_COPY_BUFFER_BYTES: Final[int] = 1024 * 1024
+# A file on its way to a folder on another disk, and the note about it in the staging folder
+_COPY_PREFIX: Final[str] = ".uniload_tmp_"
+_COPY_NOTE: Final[str] = "copy.json"
+# Left free on the disk on top of what a download of known size needs
+_SPACE_RESERVE_BYTES: Final[int] = 64 * 1024 * 1024
 _MAX_COLLISION_ATTEMPTS: Final[int] = 10_000
 _LOG_HANDLER_MARKER: Final[str] = "_uniload_rotating_handler"
 # Stay under classic MAX_PATH (260) so files work without the LongPathsEnabled policy
@@ -58,6 +71,57 @@ class StorageError(OSError):
 
 class InsufficientDiskSpaceError(StorageError):
     """Raised when the target volume lacks free space for safe download and assembly."""
+
+
+class MoveStoppedError(StorageError):
+    """Raised when Cancel is pressed while a finished file is on its way to its folder."""
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    """True if a file could not be written because the disk is full."""
+    return isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT}
+
+
+def _is_busy(exc: OSError) -> bool:
+    """True if another program may have the file open."""
+    winerror = getattr(exc, "winerror", None)
+    if winerror is None:  # open() of Python on Windows tells only "access denied"
+        return sys.platform == "win32" and exc.errno == errno.EACCES
+    return winerror in _BUSY_WINERRORS
+
+
+def retry_while_busy[T](
+    action: Callable[[], T],
+    *,
+    seconds: float = _BUSY_RETRY_SEC,
+    on_wait: Callable[[], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> T:
+    """Repeat a file operation for a while if another program keeps the file open."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return action()
+        except OSError as exc:
+            if not _is_busy(exc) or time.monotonic() >= deadline:
+                raise
+            logger.info("File is in use, trying again: %s", exc)
+        if should_stop is not None and should_stop():
+            raise MoveStoppedError(tr("core.cancelled_by_user"))
+        if on_wait is not None:
+            on_wait()
+            on_wait = None
+        time.sleep(_BUSY_POLL_SEC)
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Replace a small file so that a power failure leaves the old or the new text whole."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    retry_while_busy(lambda: os.replace(temporary, path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +295,27 @@ def ensure_category_root_dir(paths: AppPaths, category: MediaCategory) -> Path:
     return root_dir
 
 
+def write_test_file(folder: Path) -> None:
+    """Raise OSError if files cannot be created in a folder."""
+    path = folder / f".uniload_write_test_{uuid.uuid4().hex}"
+    # O_TEMPORARY: Windows deletes the file itself as soon as it is closed
+    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_TEMPORARY", 0)
+    os.close(os.open(path, flags, 0o600))
+    with suppress(OSError):
+        path.unlink()
+
+
+def ensure_folder_writable(folder: Path) -> None:
+    """Find out before a download, not after it, that the folder does not accept files."""
+    try:
+        write_test_file(folder)
+    except OSError as exc:
+        if is_disk_full(exc):
+            raise InsufficientDiskSpaceError(tr("core.disk.full")) from exc
+        logger.warning("No write access to %s: %s", folder, exc)
+        raise StorageError(tr("storage.error.read_only", path=folder)) from exc
+
+
 def prepare_target_directory(
     paths: AppPaths,
     category: MediaCategory,
@@ -241,7 +326,11 @@ def prepare_target_directory(
 
     safe_site = sanitize_folder_name(site_key, fallback="General")
     target_dir = ensure_path_within_base(root_dir, root_dir / safe_site)
-    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StorageError(tr("storage.error.read_only", path=root_dir)) from exc
+    ensure_folder_writable(target_dir)
     return target_dir
 
 
@@ -303,15 +392,19 @@ def ensure_disk_space(
     multiplier: int = 1,
     min_free_mb: int = MIN_DISK_SPACE_MB,
 ) -> None:
-    """Verify the filesystem hosting directory has enough free space."""
+    """Verify the filesystem hosting directory has enough free space.
+
+    min_free_mb applies when the size is unknown; otherwise the size and a small reserve do.
+    """
     probe_dir = directory
     while not probe_dir.exists() and probe_dir.parent != probe_dir:
         probe_dir = probe_dir.parent
 
     usage = shutil.disk_usage(probe_dir)
-    min_floor_bytes = max(0, min_free_mb) * 1024 * 1024
-    task_bytes = max(0, expected_bytes or 0) * max(1, multiplier)
-    required_bytes = max(min_floor_bytes, task_bytes + (64 * 1024 * 1024))
+    if expected_bytes is None:
+        required_bytes = max(max(0, min_free_mb) * 1024 * 1024, _SPACE_RESERVE_BYTES)
+    else:
+        required_bytes = max(0, expected_bytes) * max(1, multiplier) + _SPACE_RESERVE_BYTES
 
     if usage.free < required_bytes:
         free_mb = usage.free / (1024 * 1024)
@@ -321,10 +414,23 @@ def ensure_disk_space(
         )
 
 
+def is_same_volume(first: Path, second: Path) -> bool:
+    """True if a file can be moved between two folders without copying it."""
+    try:
+        return first.stat().st_dev == second.stat().st_dev
+    except OSError:
+        return False
+
+
+def staging_dir_for(paths: AppPaths, task_id: str) -> Path:
+    """Return the staging directory of a task, whether it exists or not."""
+    safe_task_id = sanitize_folder_name(task_id, fallback=uuid.uuid4().hex)
+    return ensure_path_within_base(paths.staging_dir, paths.staging_dir / safe_task_id)
+
+
 def create_staging_dir(paths: AppPaths, task_id: str) -> Path:
     """Create an isolated staging directory for a single task inside staging_dir."""
-    safe_task_id = sanitize_folder_name(task_id, fallback=uuid.uuid4().hex)
-    task_staging = ensure_path_within_base(paths.staging_dir, paths.staging_dir / safe_task_id)
+    task_staging = staging_dir_for(paths, task_id)
     task_staging.mkdir(parents=True, exist_ok=True)
     return task_staging
 
@@ -340,20 +446,58 @@ def cleanup_staging_dir(paths: AppPaths, staging_dir: Path | None) -> None:
         return
 
     if verified.exists():
+        _remove_unfinished_copy(verified)
         try:
-            shutil.rmtree(verified)
+            retry_while_busy(lambda: shutil.rmtree(verified), seconds=_BUSY_CLEANUP_SEC)
         except OSError as exc:
             logger.warning("Failed to remove staging directory %s: %s", verified.name, exc)
 
 
+def _remove_unfinished_copy(staging_dir: Path) -> None:
+    """Delete the half-written copy that a failed move left in the folder of the user."""
+    note = staging_dir / _COPY_NOTE
+    try:
+        copy = Path(json.loads(note.read_text(encoding="utf-8"))["path"])
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Unreadable note about an unfinished copy: %s", exc)
+        note.unlink(missing_ok=True)
+        return
+    try:
+        if not copy.parent.is_dir():
+            return  # The disk is not connected; the note stays for the next time
+        # The name proves that the program itself made the file
+        if copy.name.startswith(_COPY_PREFIX) and copy.is_file():
+            copy.unlink()
+            logger.info("Removed an unfinished copy from %s.", copy.parent)
+        note.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not remove an unfinished copy: %s", exc)
+
+
+def remove_unfinished_copies(paths: AppPaths, active_task_ids: set[str]) -> None:
+    """Delete the half-written copies that a crash left in the folders of the user.
+
+    Meant for a background thread: a disconnected network folder takes long to answer.
+    """
+    for note in list(paths.staging_dir.glob(f"*/{_COPY_NOTE}")):
+        _remove_unfinished_copy(note.parent)
+        if note.parent.name not in active_task_ids:
+            cleanup_staging_dir(paths, note.parent)
+
+
 def cleanup_orphaned_staging(paths: AppPaths, active_task_ids: set[str]) -> int:
-    """Remove leftover staging folders not linked to any active or paused task."""
+    """Remove leftover staging folders not linked to any active or paused task.
+
+    Folders with a note about an unfinished copy are left to remove_unfinished_copies.
+    """
     removed_count = 0
     if not paths.staging_dir.exists():
         return 0
 
     for entry in paths.staging_dir.iterdir():
-        if entry.name in active_task_ids:
+        if entry.name in active_task_ids or (entry / _COPY_NOTE).exists():
             continue
         try:
             verified = ensure_path_within_base(paths.staging_dir, entry)
@@ -377,42 +521,67 @@ def promote_staging_file(
     source_url: str,
     *,
     referrer_url: str | None = None,
+    on_wait: Callable[[], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> Path:
     """Move a completed file from staging to target with Zone.Identifier ADS.
 
     Never overwrites: if a file appeared at target_path meanwhile (another program or a
-    parallel task), the next free " (N)" name is used and returned instead.
+    parallel task), the next free " (N)" name is used and returned instead. A file kept open
+    by another program is tried again for a while (on_wait tells that). The staged file stays
+    in its place if the move fails.
     """
     if not staged_file.is_file():
         raise StorageError(tr("storage.error.part_missing", name=staged_file.name))
 
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    write_zone_identifier(staged_file, source_url, referrer_url=referrer_url)
-
-    try:
-        return _rename_no_clobber(staged_file, target_path)
-    except OSError as exc:
-        is_cross_device = (
-            exc.errno == errno.EXDEV
-            or getattr(exc, "winerror", None) == _WINERROR_NOT_SAME_DEVICE
+    def move(source: Path) -> Path:
+        return retry_while_busy(
+            lambda: _rename_no_clobber(source, target_path),
+            on_wait=on_wait,
+            should_stop=should_stop,
         )
-        if not is_cross_device:
-            raise StorageError(tr("storage.error.move_failed", error=exc)) from exc
 
-    # Cross-volume safe move: copy to sibling temp file, attach MotW ADS, then rename
-    sibling_tmp = target_path.parent / f".uniload_tmp_{uuid.uuid4().hex}"
     try:
-        with staged_file.open("rb") as src, sibling_tmp.open("wb") as dst:
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
-        write_zone_identifier(sibling_tmp, source_url, referrer_url=referrer_url)
-        final_path = _rename_no_clobber(sibling_tmp, target_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        write_zone_identifier(staged_file, source_url, referrer_url=referrer_url)
+        try:
+            return move(staged_file)
+        except OSError as exc:
+            is_cross_device = (
+                exc.errno == errno.EXDEV
+                or getattr(exc, "winerror", None) == _WINERROR_NOT_SAME_DEVICE
+            )
+            if not is_cross_device:
+                raise
+
+        # Cross-volume safe move: copy to sibling temp file, attach MotW ADS, then rename
+        staging_dir = staged_file.parent
+        _remove_unfinished_copy(staging_dir)
+        sibling_tmp = target_path.parent / f"{_COPY_PREFIX}{uuid.uuid4().hex}"
+        try:
+            write_atomically(staging_dir / _COPY_NOTE, json.dumps({"path": str(sibling_tmp)}))
+        except OSError as exc:
+            # The system disk may be full, all the more reason to move the file away from it
+            logger.warning("Could not note where the file is copied to: %s", exc)
+        try:
+            _copy_file(staged_file, sibling_tmp, should_stop)
+            write_zone_identifier(sibling_tmp, source_url, referrer_url=referrer_url)
+            final_path = move(sibling_tmp)
+        except BaseException:
+            with suppress(OSError):
+                sibling_tmp.unlink(missing_ok=True)
+            raise
+        finally:
+            _remove_unfinished_copy(staging_dir)
+    except StorageError:
+        raise
     except OSError as exc:
-        if sibling_tmp.exists():
-            try:
-                sibling_tmp.unlink()
-            except OSError as cleanup_exc:
-                logger.debug("Temporary sibling cleanup warning: %s", cleanup_exc)
-        raise StorageError(tr("storage.error.move_failed", error=exc)) from exc
+        logger.warning("Finished file could not be moved: %s", exc)
+        full = tr("core.disk.full").rstrip(".")
+        reason = full if is_disk_full(exc) else exc.strerror or str(exc)
+        raise StorageError(
+            tr("storage.error.move_failed", folder=target_path.parent, error=reason)
+        ) from exc
 
     try:
         staged_file.unlink()
@@ -420,6 +589,17 @@ def promote_staging_file(
         logger.warning("Could not delete staged copy %s after move: %s", staged_file.name, exc)
 
     return final_path
+
+
+def _copy_file(source: Path, target: Path, should_stop: Callable[[], bool] | None) -> None:
+    """Copy to another disk and wait until the bytes are really there."""
+    with source.open("rb") as src, target.open("wb") as dst:
+        while chunk := src.read(_COPY_BUFFER_BYTES):
+            if should_stop is not None and should_stop():
+                raise MoveStoppedError(tr("core.cancelled_by_user"))
+            dst.write(chunk)
+        dst.flush()
+        os.fsync(dst.fileno())
 
 
 def _rename_no_clobber(source: Path, target_path: Path) -> Path:

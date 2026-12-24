@@ -44,7 +44,6 @@ PROGRESS_THROTTLE_SEC: Final[float] = 0.20  # Max ~5 UI updates/sec for NVDA smo
 
 # Storage, logging, and safety limits
 MIN_DISK_SPACE_MB: Final[int] = 500
-DISK_SPACE_SAFETY_MULTIPLIER: Final[int] = 2  # Double size for multi-part assembly
 LOG_MAX_BYTES: Final[int] = 5 * 1024 * 1024  # 5 MiB per rotated log file
 LOG_BACKUP_COUNT: Final[int] = 3
 MAX_IMPORT_FILE_BYTES: Final[int] = 5 * 1024 * 1024
@@ -216,7 +215,6 @@ class CoreConfig:
     max_redirects: int = MAX_REDIRECTS
     progress_throttle_sec: float = PROGRESS_THROTTLE_SEC
     min_disk_space_mb: int = MIN_DISK_SPACE_MB
-    disk_space_safety_multiplier: int = DISK_SPACE_SAFETY_MULTIPLIER
     impersonate_profile: str = DEFAULT_IMPERSONATE
     # For the automated tests, which serve files from 127.0.0.1. Nothing in the program turns
     # it on: no setting, no command-line option, no environment variable.

@@ -22,6 +22,15 @@ class EngineCancelledError(EngineError):
     """Raised internally when a user cancels an active download."""
 
 
+class RemoteFileChangedError(EngineError):
+    """The server now has another file at this address, so the link has to be checked again."""
+
+    def __init__(self, message: str, *, other_size: bool) -> None:
+        super().__init__(message)
+        # A different size is proof; other marks can also differ between servers of one site
+        self.other_size = other_size
+
+
 class DownloadController:
     """Thread-safe pause and cancellation coordinator shared between UI and engines."""
 

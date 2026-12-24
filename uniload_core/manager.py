@@ -29,6 +29,7 @@ from uniload_core.engines import (
     EngineError,
     MediaEngine,
     ProgressCallback,
+    RemoteFileChangedError,
     TurboEngine,
 )
 from uniload_core.engines.cancellation import (
@@ -66,6 +67,9 @@ logger = logging.getLogger(__name__)
 
 # Partial data of failed/cancelled tasks is kept this long so "Скачать заново" can resume
 RESUMABLE_STAGING_MAX_AGE_DAYS: Final[int] = 7
+# After the file was replaced on the server this many times during one download, the next try
+# takes it in one piece, which cannot be mixed from two versions
+_MAX_FILE_CHANGES: Final[int] = 2
 
 
 def load_urls_from_text_file(file_path: Path) -> list[str]:
@@ -100,6 +104,22 @@ def _decode_text(data: bytes) -> str:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1251", errors="replace")
+
+
+def _take_over_row(task: DownloadTask, row: DownloadTask) -> None:
+    """Continue a row of the history: what it shows stays until the link is checked again."""
+    task.task_id = row.task_id
+    task.created_at = row.created_at
+    task.final_url = row.final_url
+    task.engine = row.engine
+    task.category = row.category
+    task.filename = row.filename
+    task.site_key = row.site_key
+    task.target_path = row.target_path
+    task.total_bytes = row.total_bytes
+    task.last_modified = row.last_modified
+    if row.status not in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+        task.downloaded_bytes = row.downloaded_bytes
 
 
 class DownloadManager:
@@ -287,8 +307,7 @@ class DownloadManager:
         )
         existing = self._db.get_task(task_id) if task_id else None
         if existing is not None:
-            task.task_id = existing.task_id
-            task.created_at = existing.created_at
+            _take_over_row(task, existing)
         self._db.upsert_task(task)
 
         def _emit(snapshot: ProgressSnapshot) -> None:
@@ -310,25 +329,11 @@ class DownloadManager:
                         item_count=item_count,
                     )
                 )
-                probe = await until_cancelled(
-                    self._inspector.inspect(
-                        raw_url,
-                        context=ctx,
-                        requested_mode=requested_mode,
-                        fetch_media_formats=False,
-                    ),
-                    active_controller,
-                )
+                probe = await self._check_link(task, active_controller)
 
-            task.final_url = probe.final_url
-            task.engine = probe.engine
-            task.category = probe.category
-            task.filename = probe.filename
-            task.site_key = probe.site_key
-            task.total_bytes = probe.total_bytes
-            task.etag = probe.etag
-            task.last_modified = probe.last_modified
-            self._db.upsert_task(task)
+            if probe.engine == EngineKind.MEDIA and self._turbo.has_saved_data(task.task_id):
+                raise EngineError(tr("core.turbo.page_instead"))
+            self._apply_probe(task, probe)
 
             if probe.engine == EngineKind.MEDIA:
                 abandoned = False
@@ -356,7 +361,7 @@ class DownloadManager:
                 finally:
                     abandoned = True
             else:
-                task = await self._turbo.download(
+                task = await self._download_direct(
                     task,
                     probe,
                     active_controller,
@@ -392,6 +397,66 @@ class DownloadManager:
                 item_index,
                 item_count,
             )
+
+    async def _check_link(
+        self, task: DownloadTask, controller: DownloadController
+    ) -> ProbeResult:
+        """Ask the server what the link leads to; Cancel does not wait for the answer."""
+        return await until_cancelled(
+            self._inspector.inspect(
+                task.url,
+                context=task.context,
+                requested_mode=task.requested_mode,
+                fetch_media_formats=False,
+            ),
+            controller,
+        )
+
+    def _apply_probe(self, task: DownloadTask, probe: ProbeResult) -> None:
+        """Write to the row what the server said about the link."""
+        task.final_url = probe.final_url
+        task.engine = probe.engine
+        task.category = probe.category
+        task.filename = probe.filename
+        task.site_key = probe.site_key
+        task.total_bytes = probe.total_bytes
+        task.etag = probe.etag
+        task.last_modified = probe.last_modified
+        self._db.upsert_task(task)
+
+    async def _download_direct(
+        self,
+        task: DownloadTask,
+        probe: ProbeResult,
+        controller: DownloadController,
+        *,
+        progress_callback: ProgressCallback | None,
+        item_index: int,
+        item_count: int,
+    ) -> DownloadTask:
+        """Download a direct file; if it is replaced on the server meanwhile, start over."""
+        changes = 0
+        while True:
+            is_last = changes == _MAX_FILE_CHANGES
+            try:
+                return await self._turbo.download(
+                    task,
+                    probe,
+                    controller,
+                    progress_callback=progress_callback,
+                    item_index=item_index,
+                    item_count=item_count,
+                    in_one_piece=is_last,
+                )
+            except RemoteFileChangedError:
+                if is_last:
+                    raise
+            changes += 1
+            logger.info("The file changed on the server; checking the link again.")
+            probe = await self._check_link(task, controller)
+            if probe.engine != EngineKind.TURBO:
+                raise EngineError(tr("core.turbo.page_instead"))
+            self._apply_probe(task, probe)
 
     def _fail_task(
         self,

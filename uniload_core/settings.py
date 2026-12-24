@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -18,6 +17,7 @@ from uniload_core.config import DEFAULT_THREADS, MAX_THREADS, MIN_THREADS
 from uniload_core.database import TaskDatabase
 from uniload_core.i18n import normalize_language, tr
 from uniload_core.models import MediaCategory
+from uniload_core.storage import write_test_file
 
 logger = logging.getLogger(__name__)
 
@@ -196,8 +196,7 @@ def validate_download_folder(raw_path: Path, *, data_dir: Path) -> Path:
         raise SettingsError(tr("settings.folder.error.not_dir", path=resolved))
 
     try:
-        with tempfile.NamedTemporaryFile(dir=resolved, prefix=".uniload_write_test_"):
-            pass
+        write_test_file(resolved)
     except OSError as exc:
         raise SettingsError(tr("settings.folder.error.read_only", path=resolved)) from exc
     return resolved

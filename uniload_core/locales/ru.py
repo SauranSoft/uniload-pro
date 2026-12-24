@@ -17,7 +17,13 @@ MESSAGES: Final[dict[str, str]] = {
     "storage.error.part_missing": (
         "Временный файл {name} пропал до конца загрузки. Скачайте файл ещё раз."
     ),
-    "storage.error.move_failed": "Не удалось перенести готовый файл в папку сохранения: {error}",
+    "storage.error.move_failed": (
+        "Файл скачан и сохранён, но не перенесён в папку {folder}: {error}. Выберите «Повторить "
+        "перенос» или «Сохранить в другую папку»."
+    ),
+    "storage.error.read_only": (
+        "В папку нельзя записывать файлы: {path}. Выберите другую папку в окне «Настройки»."
+    ),
     "security.url.empty": "Ссылка пустая.",
     "security.url.too_long": "Ссылка длиннее {limit} знаков.",
     "security.url.control_chars": "В ссылке есть недопустимые управляющие знаки.",
@@ -60,7 +66,6 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.unsupported": "на этой странице не найдено видео, которое можно скачать",
     "media.error.no_format": "сайт не отдал видео в выбранном качестве",
     "media.error.unavailable": "видео недоступно",
-    "core.media.disk_full": "На диске закончилось место.",
     "core.media.playlist_failed": "Не скачано видео из плейлиста: {count}",
     "core.media.playlist_failed_more": "и ещё {count}",
     "core.media.playlist_interrupted": (
@@ -272,6 +277,7 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Операция отменена пользователем.",
     "core.internal_error": "Внутренняя ошибка: {error_type}: {error}",
     "core.progress.error": "Ошибка: {reason}",
+    "core.disk.full": "На диске закончилось место.",
     "core.disk.insufficient": (
         "Недостаточно места на диске: доступно {free_mb} МБ, требуется {required_mb} МБ."
     ),
@@ -311,25 +317,22 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.mode_multi": "Турбо, потоков: {threads}",
     "core.turbo.mode_single": "Безопасный однопоточный режим",
     "core.turbo.verifying": "Проверка целостности: {name}",
-    "core.turbo.segment_incomplete": "Сегмент {index} неполный ({size}/{expected} байт).",
-    "core.turbo.rate_limited": "Сервер ограничил скорость (HTTP {status}).",
-    "core.turbo.segment_failed": "Сбой сегмента {index}: {error}",
     "core.turbo.assembling": "Склейка фрагментов: {name}",
     "core.turbo.bad_redirect": "Некорректное перенаправление без заголовка Location.",
     "core.turbo.http_error": "Сервер вернул ошибку HTTP {status}.",
-    "core.turbo.range_ignored": "Сервер проигнорировал Range (вернул 200 OK).",
-    "core.turbo.segment_status": "Неожиданный HTTP-статус сегмента: {status}.",
-    "core.turbo.content_range_mismatch": "Заголовок Content-Range не соответствует запросу.",
-    "core.turbo.range_overflow": "Сервер прислал больше байт, чем запрошенный диапазон.",
-    "core.turbo.segment_redirects": "Превышен лимит перенаправлений при скачивании сегмента.",
-    "core.turbo.unexpected_status": "Неожиданный код ответа HTTP {status}.",
-    "core.turbo.resume_bad_range": (
-        "Сервер вернул неверный диапазон при докачке; файл будет загружен заново."
+    "core.turbo.page_instead": (
+        "Сервер прислал веб-страницу вместо файла. Возможно, сеть просит войти: откройте этот "
+        "сайт в браузере, затем повторите загрузку."
     ),
+    "core.turbo.file_changed": "Файл на сервере изменился, загрузка начата заново.",
+    "core.turbo.moving": "Перенос в папку: {name}",
+    "core.turbo.file_busy": "Файл {name} занят другой программой, перенос повторяется.",
+    "core.turbo.range_ignored": "Сервер проигнорировал Range (вернул 200 OK).",
+    "core.turbo.range_overflow": "Сервер прислал больше байт, чем запрошенный диапазон.",
+    "core.turbo.unexpected_status": "Неожиданный код ответа HTTP {status}.",
     "core.turbo.oversized": (
         "Сервер прислал больше данных, чем заявил ({total} байт); загрузка остановлена."
     ),
-    "core.turbo.connection_dropped": "Соединение оборвалось ({downloaded}/{total} байт).",
     "core.turbo.requests_limited": "Сервер ограничил запросы (HTTP {status}).",
     "core.turbo.download_error": "Ошибка загрузки файла: {error}",
     "core.component.downloading": "Загрузка {name} {version} ({arch})...",

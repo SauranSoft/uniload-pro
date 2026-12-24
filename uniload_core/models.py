@@ -99,17 +99,6 @@ class ProbeResult:
     requires_single_thread: bool = False
 
 
-@dataclass(slots=True)
-class SegmentState:
-    """Persistent state of a single byte-range segment in staging storage."""
-
-    index: int
-    start_byte: int
-    end_byte: int
-    downloaded_bytes: int = 0
-    completed: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class ProgressSnapshot:
     """Throttled progress update emitted to UI adapters and logs."""
@@ -125,6 +114,8 @@ class ProgressSnapshot:
     active_threads: int = 1
     item_index: int = 1
     item_count: int = 1
+    # An event the user has to hear about even though the download goes on
+    notice: str | None = None
 
 
 @dataclass(slots=True)

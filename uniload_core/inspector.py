@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import logging
 import mimetypes
-import re
 import urllib.parse
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,6 +21,7 @@ from uniload_core.config import (
 from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import apply_context_cookies, build_ytdlp_http_headers
 from uniload_core.error_text import describe_error
+from uniload_core.file_marks import FileMarks, parse_server_checksum
 from uniload_core.i18n import tr
 from uniload_core.models import (
     EngineKind,
@@ -38,7 +35,6 @@ from uniload_core.security import (
     SecurityError,
     extract_filename_from_disposition,
     host_matches_any,
-    is_content_encoded,
     prepare_request_target,
     sanitize_filename,
     sanitize_folder_name,
@@ -54,19 +50,6 @@ from uniload_core.ytdlp_guard import open_youtube_dl
 logger = logging.getLogger(__name__)
 
 _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
-_CONTENT_RANGE_RE: Final[re.Pattern[str]] = re.compile(
-    r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$",
-    re.IGNORECASE,
-)
-_REPR_DIGEST_RE: Final[re.Pattern[str]] = re.compile(
-    r"(sha-?256|sha-?512|md5)\s*=\s*:([A-Za-z0-9+/=]+):",
-    re.IGNORECASE,
-)
-_LEGACY_DIGEST_RE: Final[re.Pattern[str]] = re.compile(
-    r"(sha-?256|sha-?512|md5)\s*=\s*([A-Za-z0-9+/=]+)",
-    re.IGNORECASE,
-)
-_HEX_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-fA-F]+$")
 # Built-in table only: the Windows registry may name odd extensions for common types
 _MIME_TYPES: Final = mimetypes.MimeTypes()
 _MIME_EXTENSIONS: Final[dict[str, str]] = {
@@ -107,74 +90,6 @@ _AUDIO_FIRST_HOSTS: Final[frozenset[str]] = frozenset(
 
 class InspectionError(RuntimeError):
     """Raised when a URL cannot be inspected safely."""
-
-
-def _decode_digest_to_hex(raw_value: str, expected_hex_len: int) -> str | None:
-    """Convert either raw hex or base64 digest into normalized lowercase hex."""
-    cleaned = raw_value.strip().strip('"').strip(":")
-    if not cleaned:
-        return None
-    if len(cleaned) == expected_hex_len and _HEX_RE.match(cleaned):
-        return cleaned.lower()
-    try:
-        decoded = base64.b64decode(cleaned, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    hex_val = decoded.hex().lower()
-    return hex_val if len(hex_val) == expected_hex_len else None
-
-
-def parse_server_checksum(headers: Mapping[str, str]) -> tuple[str | None, str | None]:
-    """Extract integrity checksum (algorithm, lowercase_hex) from standard HTTP headers."""
-    lowered = {k.lower(): v for k, v in headers.items()}
-
-    # 1. RFC 9530 Repr-Digest (e.g. sha-256=:base64:)
-    repr_digest = lowered.get("repr-digest")
-    if repr_digest:
-        for algo_raw, b64_val in _REPR_DIGEST_RE.findall(repr_digest):
-            algo = algo_raw.lower().replace("-", "")
-            exp_len = {"sha256": 64, "sha512": 128, "md5": 32}.get(algo, 0)
-            hex_val = _decode_digest_to_hex(b64_val, exp_len)
-            if hex_val:
-                return algo, hex_val
-
-    # 2. Cloud storage explicit SHA-256 headers
-    for header_name in ("x-amz-checksum-sha256", "x-checksum-sha256"):
-        val = lowered.get(header_name)
-        if val:
-            hex_val = _decode_digest_to_hex(val, 64)
-            if hex_val:
-                return "sha256", hex_val
-
-    # 3. Legacy RFC 3230 Digest header
-    legacy_digest = lowered.get("digest")
-    if legacy_digest:
-        for algo_raw, b64_val in _LEGACY_DIGEST_RE.findall(legacy_digest):
-            algo = algo_raw.lower().replace("-", "")
-            exp_len = {"sha256": 64, "sha512": 128, "md5": 32}.get(algo, 0)
-            hex_val = _decode_digest_to_hex(b64_val, exp_len)
-            if hex_val:
-                return algo, hex_val
-
-    # 4. Legacy RFC 1864 Content-MD5 (non-security transport check)
-    content_md5 = lowered.get("content-md5")
-    if content_md5:
-        hex_val = _decode_digest_to_hex(content_md5, 32)
-        if hex_val:
-            return "md5", hex_val
-
-    return None, None
-
-
-def parse_positive_int(raw_value: str | None) -> int | None:
-    """Parse a strictly positive integer from a header value."""
-    if not raw_value:
-        return None
-    try:
-        parsed = int(raw_value.strip())
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
 
 
 def _media_site_key(info: dict[str, Any], fallback: str) -> str:
@@ -428,32 +343,11 @@ class LinkInspector:
         lowered = {k.lower(): v for k, v in resp_headers.items()}
         content_type = lowered.get("content-type")
         content_disposition = lowered.get("content-disposition")
-        etag = lowered.get("etag")
-        last_modified = lowered.get("last-modified")
+        marks = FileMarks.of_reply(status_code, lowered)
+        total_bytes = marks.size
+        # Status 200 to a Range probe proves server ignored Range; keep single-threaded
+        supports_ranges = status_code == 206 and total_bytes is not None
         checksum_algo, checksum_value = parse_server_checksum(lowered)
-
-        supports_ranges = False
-        total_bytes: int | None = None
-
-        if status_code == 206:
-            content_range = lowered.get("content-range", "")
-            range_match = _CONTENT_RANGE_RE.match(content_range.strip())
-            if range_match and range_match.group(3) != "*":
-                total_bytes = parse_positive_int(range_match.group(3))
-                supports_ranges = total_bytes is not None
-            else:
-                total_bytes = None
-                supports_ranges = False
-        else:
-            # Status 200 to a Range probe proves server ignored Range; keep single-threaded
-            total_bytes = parse_positive_int(lowered.get("content-length"))
-            supports_ranges = False
-
-        if is_content_encoded(lowered.get("content-encoding")):
-            # Compressed anyway: size, ranges and checksums describe the packed bytes
-            total_bytes = None
-            supports_ranges = False
-            checksum_algo = checksum_value = None
 
         filename = _derive_filename(final_url, content_disposition, content_type)
         category = classify_media_category(filename, content_type=content_type)
@@ -487,8 +381,8 @@ class LinkInspector:
             content_type=content_type,
             total_bytes=total_bytes,
             supports_ranges=supports_ranges,
-            etag=etag,
-            last_modified=last_modified,
+            etag=marks.etag,
+            last_modified=marks.modified,
             server_checksum_algo=checksum_algo,
             server_checksum_value=checksum_value,
             requires_single_thread=requires_single,

@@ -13,6 +13,7 @@ from curl_cffi.curl import CurlError
 
 from uniload_core.i18n import tr
 from uniload_core.security import sanitize_log_text
+from uniload_core.storage import is_disk_full
 
 _PROXY_RE: Final = re.compile(r"CONNECT tunnel|proxy CONNECT|from proxy", re.IGNORECASE)
 _CURL_CODES: Final[dict[int, str]] = {
@@ -71,7 +72,9 @@ _YTDLP_PREFIX_RE: Final = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]\s]+\]\s*(?:[\w-]
 
 
 def describe_error(exc: BaseException) -> str:
-    """Return the message of an exception; network failures of curl are translated."""
+    """Return the message of an exception; frequent technical ones are translated."""
+    if is_disk_full(exc):
+        return tr("core.disk.full")
     if not isinstance(exc, CurlError):
         return str(exc)
     text = str(exc)

@@ -377,7 +377,7 @@ class MediaEngine:
             _stop_if_cancelled()
             chain = list(_error_chain(exc))
             if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
-                stop_reason = tr("core.media.disk_full")
+                stop_reason = tr("core.disk.full")
                 raise PlaylistStoppedError(stop_reason) from exc
             reason = blocked_reason or describe_media_error(str(exc))
             blocked_reason = None
