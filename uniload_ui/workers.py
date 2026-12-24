@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QThread, QTimer, Signal, SignalInstance
@@ -88,6 +89,7 @@ class DownloadRequest:
     probe: ProbeResult | None = None
     context: RequestContext | None = None
     task_id: str | None = None  # Existing history row to retry/restart in place
+    folder: Path | None = None  # Move the finished file of that row to this folder
 
 
 # Every started worker is kept here until its thread has really ended. A window drops its own
@@ -222,6 +224,7 @@ class SingleDownloadWorker(BackgroundWorker):
                     progress_callback=self._on_snapshot,
                     probe=self._request.probe,
                     task_id=self._request.task_id,
+                    folder=self._request.folder,
                 )
             )
             self.task_finished.emit(task)

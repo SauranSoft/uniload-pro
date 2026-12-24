@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from logging.handlers import RotatingFileHandler
@@ -54,6 +54,10 @@ _COPY_BUFFER_BYTES: Final[int] = 1024 * 1024
 # A file on its way to a folder on another disk, and the note about it in the staging folder
 _COPY_PREFIX: Final[str] = ".uniload_tmp_"
 _COPY_NOTE: Final[str] = "copy.json"
+# How long the program hopes that the disk with an unfinished copy is connected again
+_COPY_NOTE_MAX_AGE_SEC: Final[float] = 30 * 24 * 3600.0
+# Copies being written right now; the cleanup must not take them for unfinished ones
+_copies_in_progress: set[Path] = set()
 # Left free on the disk on top of what a download of known size needs
 _SPACE_RESERVE_BYTES: Final[int] = 64 * 1024 * 1024
 _MAX_COLLISION_ATTEMPTS: Final[int] = 10_000
@@ -71,10 +75,6 @@ class StorageError(OSError):
 
 class InsufficientDiskSpaceError(StorageError):
     """Raised when the target volume lacks free space for safe download and assembly."""
-
-
-class MoveStoppedError(StorageError):
-    """Raised when Cancel is pressed while a finished file is on its way to its folder."""
 
 
 def is_disk_full(exc: BaseException) -> bool:
@@ -95,9 +95,12 @@ def retry_while_busy[T](
     *,
     seconds: float = _BUSY_RETRY_SEC,
     on_wait: Callable[[], None] | None = None,
-    should_stop: Callable[[], bool] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> T:
-    """Repeat a file operation for a while if another program keeps the file open."""
+    """Repeat a file operation for a while if another program keeps the file open.
+
+    `check` is called before every new try and ends the waiting by raising an error.
+    """
     deadline = time.monotonic() + seconds
     while True:
         try:
@@ -106,8 +109,8 @@ def retry_while_busy[T](
             if not _is_busy(exc) or time.monotonic() >= deadline:
                 raise
             logger.info("File is in use, trying again: %s", exc)
-        if should_stop is not None and should_stop():
-            raise MoveStoppedError(tr("core.cancelled_by_user"))
+        if check is not None:
+            check()
         if on_wait is not None:
             on_wait()
             on_wait = None
@@ -448,9 +451,21 @@ def cleanup_staging_dir(paths: AppPaths, staging_dir: Path | None) -> None:
     if verified.exists():
         _remove_unfinished_copy(verified)
         try:
-            retry_while_busy(lambda: shutil.rmtree(verified), seconds=_BUSY_CLEANUP_SEC)
+            retry_while_busy(lambda: _empty_staging_dir(verified), seconds=_BUSY_CLEANUP_SEC)
         except OSError as exc:
             logger.warning("Failed to remove staging directory %s: %s", verified.name, exc)
+
+
+def _empty_staging_dir(folder: Path) -> None:
+    """Delete a folder; if it still has a note about an unfinished copy, only the note stays."""
+    if not (folder / _COPY_NOTE).exists():
+        shutil.rmtree(folder)
+        return
+    for entry in folder.iterdir():
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        elif entry.name != _COPY_NOTE:
+            entry.unlink()
 
 
 def _remove_unfinished_copy(staging_dir: Path) -> None:
@@ -464,8 +479,11 @@ def _remove_unfinished_copy(staging_dir: Path) -> None:
         logger.warning("Unreadable note about an unfinished copy: %s", exc)
         note.unlink(missing_ok=True)
         return
+    if copy in _copies_in_progress:
+        return
     try:
-        if not copy.parent.is_dir():
+        is_recent = time.time() - note.stat().st_mtime < _COPY_NOTE_MAX_AGE_SEC
+        if is_recent and not copy.parent.is_dir():
             return  # The disk is not connected; the note stays for the next time
         # The name proves that the program itself made the file
         if copy.name.startswith(_COPY_PREFIX) and copy.is_file():
@@ -476,15 +494,23 @@ def _remove_unfinished_copy(staging_dir: Path) -> None:
         logger.warning("Could not remove an unfinished copy: %s", exc)
 
 
-def remove_unfinished_copies(paths: AppPaths, active_task_ids: set[str]) -> None:
+def folders_with_unfinished_copies(paths: AppPaths) -> list[Path]:
+    """Return the staging folders of moves that a crash or a lost disk has interrupted."""
+    return [note.parent for note in paths.staging_dir.glob(f"*/{_COPY_NOTE}")]
+
+
+def remove_unfinished_copies(
+    paths: AppPaths, folders: Iterable[Path], active_task_ids: set[str]
+) -> None:
     """Delete the half-written copies that a crash left in the folders of the user.
 
     Meant for a background thread: a disconnected network folder takes long to answer.
     """
-    for note in list(paths.staging_dir.glob(f"*/{_COPY_NOTE}")):
-        _remove_unfinished_copy(note.parent)
-        if note.parent.name not in active_task_ids:
-            cleanup_staging_dir(paths, note.parent)
+    for folder in folders:
+        if folder.name in active_task_ids:
+            _remove_unfinished_copy(folder)
+        else:
+            cleanup_staging_dir(paths, folder)
 
 
 def cleanup_orphaned_staging(paths: AppPaths, active_task_ids: set[str]) -> int:
@@ -522,14 +548,14 @@ def promote_staging_file(
     *,
     referrer_url: str | None = None,
     on_wait: Callable[[], None] | None = None,
-    should_stop: Callable[[], bool] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> Path:
     """Move a completed file from staging to target with Zone.Identifier ADS.
 
     Never overwrites: if a file appeared at target_path meanwhile (another program or a
     parallel task), the next free " (N)" name is used and returned instead. A file kept open
-    by another program is tried again for a while (on_wait tells that). The staged file stays
-    in its place if the move fails.
+    by another program is tried again for a while (on_wait tells that). `check` is called often
+    and stops the move by raising an error. The staged file stays in its place if it fails.
     """
     if not staged_file.is_file():
         raise StorageError(tr("storage.error.part_missing", name=staged_file.name))
@@ -538,7 +564,7 @@ def promote_staging_file(
         return retry_while_busy(
             lambda: _rename_no_clobber(source, target_path),
             on_wait=on_wait,
-            should_stop=should_stop,
+            check=check,
         )
 
     try:
@@ -558,13 +584,14 @@ def promote_staging_file(
         staging_dir = staged_file.parent
         _remove_unfinished_copy(staging_dir)
         sibling_tmp = target_path.parent / f"{_COPY_PREFIX}{uuid.uuid4().hex}"
+        _copies_in_progress.add(sibling_tmp)
         try:
             write_atomically(staging_dir / _COPY_NOTE, json.dumps({"path": str(sibling_tmp)}))
         except OSError as exc:
             # The system disk may be full, all the more reason to move the file away from it
             logger.warning("Could not note where the file is copied to: %s", exc)
         try:
-            _copy_file(staged_file, sibling_tmp, should_stop)
+            _copy_file(staged_file, sibling_tmp, check)
             write_zone_identifier(sibling_tmp, source_url, referrer_url=referrer_url)
             final_path = move(sibling_tmp)
         except BaseException:
@@ -572,6 +599,7 @@ def promote_staging_file(
                 sibling_tmp.unlink(missing_ok=True)
             raise
         finally:
+            _copies_in_progress.discard(sibling_tmp)
             _remove_unfinished_copy(staging_dir)
     except StorageError:
         raise
@@ -591,12 +619,12 @@ def promote_staging_file(
     return final_path
 
 
-def _copy_file(source: Path, target: Path, should_stop: Callable[[], bool] | None) -> None:
+def _copy_file(source: Path, target: Path, check: Callable[[], None] | None) -> None:
     """Copy to another disk and wait until the bytes are really there."""
     with source.open("rb") as src, target.open("wb") as dst:
         while chunk := src.read(_COPY_BUFFER_BYTES):
-            if should_stop is not None and should_stop():
-                raise MoveStoppedError(tr("core.cancelled_by_user"))
+            if check is not None:
+                check()
             dst.write(chunk)
         dst.flush()
         os.fsync(dst.fileno())

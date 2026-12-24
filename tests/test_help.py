@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from uniload_core import i18n
 from uniload_core.config import MAX_THREADS, THREADS_WARNING_THRESHOLD
 from uniload_core.manager import DownloadManager
+from uniload_core.models import DownloadTask
 from uniload_ui import help_window
 from uniload_ui.help_window import (
     HELP_DIR,
@@ -20,6 +21,7 @@ from uniload_ui.help_window import (
     TOPIC_ABOUT,
     TOPIC_ADD,
     TOPIC_COMPONENTS,
+    TOPIC_RESUME,
     TOPIC_START,
     HelpError,
     HelpWindow,
@@ -62,7 +64,8 @@ def test_every_language_has_the_same_topics_in_order(language: str) -> None:
 
 def test_windows_open_existing_topics() -> None:
     ids = set(_ids("ru"))
-    for topic in (TOPIC_START, TOPIC_ADD, TOPIC_COMPONENTS, TOPIC_ABOUT, *SETTINGS_TOPICS):
+    windows = (TOPIC_START, TOPIC_ADD, TOPIC_RESUME, TOPIC_COMPONENTS, TOPIC_ABOUT)
+    for topic in (*windows, *SETTINGS_TOPICS):
         assert topic in ids
 
 
@@ -156,6 +159,7 @@ def test_f1_in_every_window(
     from uniload_ui.about_dialog import AboutDialog  # noqa: PLC0415
     from uniload_ui.add_dialog import AddDownloadDialog  # noqa: PLC0415
     from uniload_ui.components_dialog import ComponentsDialog  # noqa: PLC0415
+    from uniload_ui.new_link_dialog import NewLinkDialog  # noqa: PLC0415
     from uniload_ui.settings_dialog import SettingsDialog  # noqa: PLC0415
     from uniload_ui.v13_app import UniLoadV13Window  # noqa: PLC0415
 
@@ -176,6 +180,7 @@ def test_f1_in_every_window(
         dialogs: list[QWidget] = [
             settings,
             AddDownloadDialog(manager, parent=window),
+            NewLinkDialog(DownloadTask(url="https://example.com/a.zip"), 1024),
             ComponentsDialog(manager),
             AboutDialog(),
         ]
@@ -194,6 +199,7 @@ def test_f1_in_every_window(
         ("UniLoadV13Window", TOPIC_START),
         ("SettingsDialog", "settings-language"),
         ("AddDownloadDialog", TOPIC_ADD),
+        ("NewLinkDialog", TOPIC_RESUME),
         ("ComponentsDialog", TOPIC_COMPONENTS),
         ("AboutDialog", TOPIC_ABOUT),
         ("SettingsDialog", "settings-folders"),

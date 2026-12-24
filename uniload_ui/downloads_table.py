@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Final
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from uniload_core.engines import format_eta, format_speed
 from uniload_core.i18n import tr
-from uniload_core.models import DownloadTask, ProgressSnapshot, TaskStatus
+from uniload_core.models import DownloadTask, ProgressSnapshot, SavedData, TaskStatus
 from uniload_ui.explorer_tree import TreeFilterKey, task_matches_filter
 from uniload_ui.icons import category_icon, icon, status_icon
 from uniload_ui.theme import (
@@ -67,6 +68,12 @@ ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
         TaskStatus.ASSEMBLING,
     }
 )
+
+
+def retry_label(saved: SavedData) -> str:
+    """Name the command that goes on with an unfinished download."""
+    finished = saved is SavedData.FINISHED
+    return tr("table.menu.move_again" if finished else "table.menu.retry")
 
 
 def _compute_task_percent(task: DownloadTask) -> int:
@@ -140,6 +147,8 @@ class DownloadsTable(QTableWidget):
     reveal_folder_requested = Signal(str)
     pause_toggle_requested = Signal(str)
     retry_requested = Signal(str)
+    save_elsewhere_requested = Signal(str)
+    new_link_requested = Signal(str)
     copy_sha256_requested = Signal(str)
     copy_url_requested = Signal(str)
     delete_requested = Signal(str)
@@ -155,6 +164,8 @@ class DownloadsTable(QTableWidget):
         self._mono_font = create_mono_font(9)
         # Set by the window: a second download cannot start while one is running
         self.busy = False
+        # Set by the window: what an unfinished download has left
+        self.saved_data: Callable[[str], SavedData] = lambda _task_id: SavedData.NONE
 
         self.setHorizontalHeaderLabels([tr(key) for key in _HEADER_KEYS])
         theme_notifier().changed.connect(self._on_theme_changed)
@@ -465,10 +476,23 @@ class DownloadsTable(QTableWidget):
             if act_pause is not None:
                 act_pause.triggered.connect(lambda: self.pause_toggle_requested.emit(task_id))
 
-        act_retry = menu.addAction(icon("restart"), tr("table.menu.retry"))
+        can_start = not is_active and not self.busy
+        saved = SavedData.NONE if is_active else self.saved_data(task_id)
+        act_retry = menu.addAction(icon("restart"), retry_label(saved))
         if act_retry is not None:
-            act_retry.setEnabled(not is_active and not self.busy)
+            act_retry.setEnabled(can_start)
             act_retry.triggered.connect(lambda: self.retry_requested.emit(task_id))
+
+        if saved is SavedData.FINISHED:
+            act_save = menu.addAction(icon("folder"), tr("table.menu.save_elsewhere"))
+            if act_save is not None:
+                act_save.setEnabled(can_start)
+                act_save.triggered.connect(lambda: self.save_elsewhere_requested.emit(task_id))
+        if saved is SavedData.PART:
+            act_link = menu.addAction(icon("link"), tr("table.menu.new_link"))
+            if act_link is not None:
+                act_link.setEnabled(can_start)
+                act_link.triggered.connect(lambda: self.new_link_requested.emit(task_id))
 
         menu.addSeparator()
 

@@ -57,8 +57,10 @@ from uniload_core.models import (
     DownloadTask,
     MediaCategory,
     ProgressSnapshot,
+    SavedData,
     TaskStatus,
 )
+from uniload_core.settings import SettingsError, validate_download_folder
 from uniload_core.storage import get_category_root_dir, get_local_data_dir
 from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
@@ -66,10 +68,11 @@ from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.details_panel import DetailsPanel
-from uniload_ui.downloads_table import ACTIVE_STATUSES, DownloadsTable
+from uniload_ui.downloads_table import ACTIVE_STATUSES, DownloadsTable, retry_label
 from uniload_ui.explorer_tree import ExplorerTree, TreeFilterKey, open_folder_in_explorer
 from uniload_ui.help_window import TOPIC_START, open_help
 from uniload_ui.icons import icon, on_accent_icon
+from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import (
     active_palette,
@@ -134,6 +137,8 @@ class UniLoadV13Window(QMainWindow):
         self._pending_close = False
         # Bytes the running download has already received (for the discard question)
         self._active_downloaded = 0
+        # A finished file on its way to its folder; Cancel does not delete it
+        self._only_moving = False
         # Set when the user changes the interface language and agrees to restart now
         self.restart_requested = False
 
@@ -182,6 +187,13 @@ class UniLoadV13Window(QMainWindow):
         )
         self.action_retry = download_menu.addAction(
             tr("table.menu.retry"), lambda: self._with_selected(self.retry_task_by_id)
+        )
+        self.action_save_elsewhere = download_menu.addAction(
+            tr("table.menu.save_elsewhere"),
+            lambda: self._with_selected(self.save_task_elsewhere),
+        )
+        self.action_new_link = download_menu.addAction(
+            tr("table.menu.new_link"), lambda: self._with_selected(self.continue_with_new_link)
         )
         self.action_reveal = download_menu.addAction(
             tr("menu.download.reveal"), self._reveal_selected_folder
@@ -302,6 +314,7 @@ class UniLoadV13Window(QMainWindow):
 
         self.explorer_tree = ExplorerTree(self.manager.paths)
         self.downloads_table = DownloadsTable()
+        self.downloads_table.saved_data = self.manager.saved_data
 
         table_wrapper = QWidget()
         table_layout = QVBoxLayout(table_wrapper)
@@ -388,6 +401,8 @@ class UniLoadV13Window(QMainWindow):
         self.downloads_table.reveal_folder_requested.connect(self.reveal_task_folder)
         self.downloads_table.pause_toggle_requested.connect(self._on_table_pause_requested)
         self.downloads_table.retry_requested.connect(self.retry_task_by_id)
+        self.downloads_table.save_elsewhere_requested.connect(self.save_task_elsewhere)
+        self.downloads_table.new_link_requested.connect(self.continue_with_new_link)
         self.downloads_table.copy_sha256_requested.connect(self.copy_task_sha256)
         self.downloads_table.copy_url_requested.connect(self.copy_task_url)
         self.downloads_table.delete_requested.connect(self.delete_task_by_id)
@@ -525,7 +540,15 @@ class UniLoadV13Window(QMainWindow):
         self.action_open.setEnabled(
             task is not None and task.target_path is not None and task.target_path.is_file()
         )
+        saved = (
+            self.manager.saved_data(task.task_id)
+            if task is not None and idle_task
+            else SavedData.NONE
+        )
+        self.action_retry.setText(retry_label(saved))
         self.action_retry.setEnabled(idle_task and not running)
+        self.action_save_elsewhere.setEnabled(saved is SavedData.FINISHED and not running)
+        self.action_new_link.setEnabled(saved is SavedData.PART and not running)
         self.action_delete.setEnabled(idle_task)
         self.action_reveal.setEnabled(task is not None and task.target_path is not None)
         self.action_copy_sha.setEnabled(task is not None and bool(task.sha256))
@@ -617,6 +640,10 @@ class UniLoadV13Window(QMainWindow):
         self._pending_restart = False
         self._active_task_id = None
         self._active_downloaded = 0
+        self._only_moving = (
+            request.task_id is not None
+            and self.manager.saved_data(request.task_id) is SavedData.FINISHED
+        )
 
         worker = SingleDownloadWorker(self.manager, request)
         worker.progress_updated.connect(self._on_worker_progress)
@@ -629,7 +656,7 @@ class UniLoadV13Window(QMainWindow):
         self._update_command_buttons()
         self.btn_pause.setFocus()
         play_ui_sound("start")
-        self._show_status_message(tr("main.starting"))
+        self._show_status_message(tr("main.moving" if self._only_moving else "main.starting"))
 
     def import_urls_file(self) -> None:
         """Import a text file of links and run BatchDownloadWorker."""
@@ -664,6 +691,7 @@ class UniLoadV13Window(QMainWindow):
         self._pending_restart = False
         self._active_task_id = None
         self._active_downloaded = 0
+        self._only_moving = False
 
         worker = BatchDownloadWorker(self.manager, urls)
         worker.progress_updated.connect(self._on_worker_progress)
@@ -703,7 +731,7 @@ class UniLoadV13Window(QMainWindow):
 
     def _confirm_discard(self, *, restart: bool) -> bool:
         """Ask before throwing away a large downloaded part; small ones go without asking."""
-        if self._active_downloaded < CONFIRM_DISCARD_BYTES:
+        if self._only_moving or self._active_downloaded < CONFIRM_DISCARD_BYTES:
             return True
         prefix = "main.restart_confirm" if restart else "main.cancel_confirm"
         return messages.confirm_destructive(
@@ -755,6 +783,8 @@ class UniLoadV13Window(QMainWindow):
 
         self.downloads_table.apply_live_snapshot(snapshot_obj, task)
         self.details_panel.apply_live_snapshot(snapshot_obj, task)
+        if snapshot_obj.notice:
+            self._show_status_message(snapshot_obj.notice)
 
     def _on_single_finished(self, task_obj: object) -> None:
         self._active_worker = None
@@ -1042,16 +1072,54 @@ class UniLoadV13Window(QMainWindow):
         if self.is_downloading:
             return
         task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
-        if task is None:
-            return
-        req = DownloadRequest(
-            url=task.url,
-            requested_mode=task.requested_mode,
-            quality_label=task.quality_label or QUALITY_BEST,
-            selected_format_id=task.selected_format_id,
-            task_id=task.task_id,  # Reuse the row and resume its partial data if present
+        if task is not None:
+            self._continue_task(task)
+
+    def _continue_task(
+        self, task: DownloadTask, *, link: str | None = None, folder: Path | None = None
+    ) -> None:
+        """Start a download that uses the row of a task and what it has already downloaded."""
+        self.start_single_download(
+            DownloadRequest(
+                url=link or task.url,
+                requested_mode=task.requested_mode,
+                quality_label=task.quality_label or QUALITY_BEST,
+                selected_format_id=task.selected_format_id,
+                task_id=task.task_id,
+                folder=folder,
+            )
         )
-        self.start_single_download(req)
+
+    def continue_with_new_link(self, task_id: str) -> None:
+        """Ask for another link to a partly downloaded file and go on with it."""
+        task = self.downloads_table.get_task(task_id)
+        if self.is_downloading or task is None:
+            return
+        dialog = NewLinkDialog(task, self.manager.saved_bytes(task_id), parent=self)
+        if dialog.exec() == NewLinkDialog.DialogCode.Accepted:
+            self._continue_task(task, link=dialog.link)
+
+    def save_task_elsewhere(self, task_id: str) -> None:
+        """Ask for a folder and move there a file that did not get into its own."""
+        task = self.downloads_table.get_task(task_id)
+        if self.is_downloading or task is None:
+            return
+        start = get_category_root_dir(self.manager.paths, task.category)
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            tr("main.save_elsewhere_title", name=task.filename),
+            str(start if start.is_dir() else Path.home()),
+        )
+        if not chosen:
+            return
+        try:
+            folder = validate_download_folder(
+                Path(chosen), data_dir=self.manager.paths.data_dir
+            )
+        except SettingsError as exc:
+            messages.warning(self, tr("settings.folder.invalid_title"), str(exc))
+            return
+        self._continue_task(task, folder=folder)
 
     def copy_task_sha256(self, task_id: str) -> None:
         """Copy the verified SHA-256 hash of a completed file to the clipboard."""
@@ -1077,33 +1145,39 @@ class UniLoadV13Window(QMainWindow):
             return
         task = self.downloads_table.get_task(task_id) or self.manager.db.get_task(task_id)
         name = (task.filename or task.url) if task is not None else task_id
+        saved = self.manager.saved_bytes(task_id)
         if not messages.confirm_destructive(
             self,
             tr("main.delete_title"),
-            tr("main.delete_text", name=name),
+            tr("main.delete_text_saved", name=name, size=format_bytes(saved))
+            if saved
+            else tr("main.delete_text", name=name),
             confirm_label=tr("table.menu.delete"),
             keep_label=tr("settings.cancel"),
             icon=messages.Icon.Question,
         ):
             return
-        self.manager.db.delete_task(task_id)
+        self.manager.delete_task(task_id)
         self.refresh_history()
-        self._show_status_message(tr("main.deleted"))
+        self._show_status_message(tr("main.deleted_saved" if saved else "main.deleted"))
 
     def clear_finished_history(self) -> None:
         """Clear all completed, skipped, cancelled, and failed rows from SQLite."""
         if self.is_downloading:
             return
+        saved = self.manager.saved_bytes()
         if not messages.confirm_destructive(
             self,
             tr("main.clear_title"),
-            tr("main.clear_text"),
+            tr("main.clear_text_saved", size=format_bytes(saved))
+            if saved
+            else tr("main.clear_text"),
             confirm_label=tr("main.clear_title"),
             keep_label=tr("settings.cancel"),
             icon=messages.Icon.Question,
         ):
             return
-        removed = self.manager.db.clear_finished()
+        removed = self.manager.clear_finished()
         self.refresh_history()
         self._show_status_message(tr("main.cleared", count=removed))
 

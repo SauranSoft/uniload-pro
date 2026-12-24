@@ -48,6 +48,7 @@ from uniload_core.models import (
     ProbeResult,
     ProgressSnapshot,
     RequestContext,
+    SavedData,
     TaskStatus,
 )
 from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
@@ -65,7 +66,6 @@ from uniload_core.security import (
 from uniload_core.storage import (
     AppPaths,
     InsufficientDiskSpaceError,
-    MoveStoppedError,
     cleanup_staging_dir,
     create_staging_dir,
     ensure_disk_space,
@@ -86,6 +86,8 @@ _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 _DISK_RECHECK_BYTES: Final[int] = 64 * 1024 * 1024
 # A connection that brought less than this before it broke counts as a failed attempt
 _MIN_PROGRESS_BYTES: Final[int] = 64 * 1024
+# How much of the saved data is compared with what a new link gives, at two places
+_SAMPLE_BYTES: Final[int] = 64 * 1024
 # Replies in a row about another version of the file before it is believed: behind one address
 # there can be several servers, and the next connection may reach the right one again
 _MAX_STRANGE_REPLIES: Final[int] = 3
@@ -371,6 +373,16 @@ def _short_name(task: DownloadTask, limit: int) -> str:
     return name if len(name) <= limit else f"{name[: limit - 3]}..."
 
 
+def _marks_of(probe: ProbeResult) -> FileMarks:
+    """Return the marks of the file that was seen when the link was checked."""
+    return FileMarks(
+        size=probe.total_bytes,
+        etag=probe.etag,
+        modified=probe.last_modified,
+        mime=mime_type(probe.content_type),
+    )
+
+
 def _expect_piece(job: _Job, first: int, status: int, headers: Mapping[str, Any]) -> None:
     """Make sure that a reply continues the file whose beginning is saved, exactly from here."""
     seen = FileMarks.of_reply(status, headers)
@@ -491,12 +503,7 @@ class TurboEngine:
         job = _Job(
             task=task,
             url=probe.final_url,
-            marks=FileMarks(
-                size=probe.total_bytes,
-                etag=probe.etag,
-                modified=probe.last_modified,
-                mime=mime_type(probe.content_type),
-            ),
+            marks=_marks_of(probe),
             staging=StagingFolder(create_staging_dir(self._paths, task.task_id)),
             controller=controller,
             throttler=throttler,
@@ -565,17 +572,103 @@ class TurboEngine:
             logger.warning("Could not note that the file is complete: %s", exc)
         return await self._deliver(job, target_path, digest)
 
+    # --- What earlier attempts have left ------------------------------------------------
+
     def _staging_of(self, task_id: str) -> StagingFolder:
         return StagingFolder(staging_dir_for(self._paths, task_id))
 
-    def has_saved_data(self, task_id: str) -> bool:
-        """True if a direct file was already downloaded for this task, whole or in part."""
+    def saved_data(self, task_id: str) -> SavedData:
+        """Tell what is already downloaded for a task."""
         staging = self._staging_of(task_id)
-        return staging.load_marks() is not None and staging.saved_bytes() > 0
+        if staging.ready_digest() is not None:
+            return SavedData.FINISHED
+        marks = staging.load_marks()
+        if marks is None or marks.size is None or not staging.could_resume():
+            return SavedData.NONE
+        return SavedData.PART if staging.saved_bytes() else SavedData.NONE
 
-    def has_finished_file(self, task_id: str) -> bool:
-        """True if the file of a task is complete and only has to be moved to its folder."""
-        return self._staging_of(task_id).ready_digest() is not None
+    def saved_bytes(self, task_id: str) -> int:
+        """Return how many bytes of the file of a task are on the disk."""
+        return self._staging_of(task_id).saved_bytes()
+
+    async def check_new_link(
+        self, task: DownloadTask, probe: ProbeResult, controller: DownloadController
+    ) -> None:
+        """Make sure that another link leads to the file whose part is already downloaded.
+
+        Raises EngineError if it does not. Another server may describe the same file by other
+        marks, so pieces of the saved data are compared with what it has in their place.
+        """
+        staging, seen = self._staging_of(task.task_id), _marks_of(probe)
+        saved = staging.load_marks()
+        if saved is None or saved.size is None or not staging.saved_bytes():
+            return  # There is nothing to continue
+        if seen.size is None or not probe.supports_ranges:
+            raise EngineError(tr("core.turbo.link_cannot_resume"))
+        if seen.size != saved.size:
+            raise EngineError(tr("core.turbo.other_file"))
+        job = _Job(
+            task=task,
+            url=probe.final_url,
+            marks=seen,
+            staging=staging,
+            controller=controller,
+            throttler=ProgressThrottler(None, controller),
+        )
+        try:
+            is_same = await until_cancelled(self._has_same_data(job), controller)
+        except RemoteFileChangedError as exc:
+            raise EngineError(tr("core.turbo.other_file")) from exc
+        except _RangeRejectedError as exc:
+            raise EngineError(tr("core.turbo.link_cannot_resume")) from exc
+        if not is_same:
+            raise EngineError(tr("core.turbo.other_file"))
+        staging.save_marks(seen, can_resume=True)
+
+    async def _has_same_data(self, job: _Job) -> bool:
+        """Ask the server for the pieces that are saved and compare the bytes."""
+        async with self._open_session(job) as session:
+            for first, saved in await asyncio.to_thread(self._samples, job):
+                byte_range = f"{first}-{first + len(saved) - 1}"
+                received = bytearray()
+                async with self._request(session, job, byte_range) as (status, resp):
+                    _expect_piece(job, first, status, resp.headers)
+                    async for chunk in resp.aiter_content():
+                        received += chunk
+                        if len(received) > len(saved):
+                            break
+                if len(received) < len(saved):
+                    raise EngineError(tr("net.dropped"))
+                if received != saved:
+                    return False
+        return True
+
+    def _samples(self, job: _Job) -> list[tuple[int, bytes]]:
+        """Read the beginning and the end of the saved data, with their places in the file."""
+        pieces = [(0, job.staging.payload)]
+        total = job.marks.size or 0
+        count = job.staging.saved_layout(self._segments_before_14(total))
+        if count is not None:
+            pieces += [(total // count * i, job.staging.part(i)) for i in range(count)]
+        filled = [(start, part) for start, part in pieces if part.confirmed_size]
+        if not filled:
+            return []
+        start, part = filled[0]
+        samples = {start: part.read(0, min(_SAMPLE_BYTES, part.confirmed_size))}
+        start, part = max(filled, key=lambda piece: piece[1].confirmed_size)
+        length = min(_SAMPLE_BYTES, part.confirmed_size)
+        first = part.confirmed_size - length
+        samples[start + first] = part.read(first, length)
+        return list(samples.items())
+
+    def _segments_before_14(self, total: int) -> int:
+        """Return into how many segments versions before 14.0 cut a file of this size."""
+        return min(LEGACY_SEGMENT_THREADS, self._most_segments(total))
+
+    def _most_segments(self, total: int) -> int:
+        return max(1, total // self._config.min_split_size_bytes)
+
+    # --- The end of a download ----------------------------------------------------------
 
     async def move_finished(
         self,
@@ -640,7 +733,7 @@ class TurboEngine:
             job.url,
             referrer_url=task.context.referer,
             on_wait=tell_about_waiting,
-            should_stop=lambda: job.controller.is_cancelled,
+            check=job.controller.wait_if_paused_sync,
         )
         remote_mtime = parse_http_date(job.marks.modified)
         if remote_mtime is not None:
@@ -683,11 +776,11 @@ class TurboEngine:
             return result
         except RemoteFileChangedError:
             raise
-        except (EngineCancelledError, MoveStoppedError) as exc:
+        except EngineCancelledError:
             task.status = TaskStatus.CANCELLED
             task.error_message = tr("core.operation_cancelled")
             keep = keep_after_cancel or not job.controller.wipe_on_cancel
-            raise EngineCancelledError(str(exc)) from exc
+            raise
         except (EngineError, SecurityError, OSError) as exc:
             task.status = TaskStatus.FAILED
             task.error_message = sanitize_log_text(describe_error(exc))
@@ -735,15 +828,14 @@ class TurboEngine:
         staging, total = job.staging, job.marks.size
         count = 1
         if total is not None and job.supports_ranges:
-            most = max(1, total // self._config.min_split_size_bytes)
-            saved_count = staging.saved_layout(min(LEGACY_SEGMENT_THREADS, most))
+            saved_count = staging.saved_layout(self._segments_before_14(total))
             if saved_count is not None:
                 # Finished pieces are worth more than the thread count chosen now
                 count = saved_count
                 if not staging.payload.has_record:
                     staging.payload.delete()  # Unfinished work of a version before 15.2.1
             elif not single:
-                count = min(self._config.threads, most)
+                count = min(self._config.threads, self._most_segments(total))
 
         ready = staging.payload.restore(total)
         if total is None or ready == total or not 1 < count <= total:
@@ -860,15 +952,21 @@ class TurboEngine:
         if status not in {200, 206, 416}:
             raise EngineError(tr("core.turbo.unexpected_status", status=status))
 
-    async def _fetch(self, job: _Job, segments: list[_Segment]) -> None:
-        """Bring all missing data to the payload."""
-        proxy = job.task.context.proxy
-        proxies: Any = {"http": proxy, "https": proxy} if proxy else None
+    @asynccontextmanager
+    async def _open_session(self, job: _Job) -> AsyncIterator[AsyncSession]:
+        """Open a session that looks like a browser, with the cookies and proxy of the task."""
+        context = job.task.context
+        proxies: Any = {"http": context.proxy, "https": context.proxy} if context.proxy else None
         async with AsyncSession(
-            impersonate=job.task.context.impersonate or self._config.impersonate_profile,
+            impersonate=context.impersonate or self._config.impersonate_profile,
             proxies=proxies,
         ) as session:
-            apply_scoped_cookies(session, job.url, job.task.context.cookies)
+            apply_scoped_cookies(session, job.url, context.cookies)
+            yield session
+
+    async def _fetch(self, job: _Job, segments: list[_Segment]) -> None:
+        """Bring all missing data to the payload."""
+        async with self._open_session(job) as session:
             if segments:
                 try:
                     await self._download_segments(session, job, segments)

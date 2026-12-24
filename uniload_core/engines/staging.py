@@ -63,17 +63,28 @@ class PartFile:
             return 0
 
     @property
+    def confirmed_size(self) -> int:
+        """Bytes that are safely on the disk."""
+        size = self.size
+        return min(size, self._confirmed_length(size))
+
+    @property
     def has_record(self) -> bool:
         """False for data left by a version before 15.2.1."""
         return self._record.exists()
+
+    def read(self, first: int, length: int) -> bytes:
+        """Return some bytes from the middle of the data."""
+        with self.path.open("rb") as handle:
+            handle.seek(first)
+            return handle.read(length)
 
     def restore(self, limit: int | None = None) -> int:
         """Cut off everything that was never confirmed and return the length that is left.
 
         Called once when a download starts or goes on after a restart of the program.
         """
-        size = self.size
-        length = min(size, self._confirmed_length(size))
+        size, length = self.size, self.confirmed_size
         if limit is not None and length > limit:
             length = 0  # Not a piece of this file
         if length < size:
@@ -188,7 +199,8 @@ class PartWriter:
         else:
             with suppress(OSError):
                 await self._file.close()
-        if self.size != self._confirmed_size and not self._controller.wipe_on_cancel:
+        # A chunk that was being written when the task was stopped is in the file, not in size
+        if self._part.size != self._confirmed_size and not self._controller.wipe_on_cancel:
             await self._confirm(wait=True)
 
 

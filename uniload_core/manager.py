@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import dataclasses
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Self
@@ -38,7 +39,7 @@ from uniload_core.engines.cancellation import (
     until_cancelled,
 )
 from uniload_core.error_text import describe_error
-from uniload_core.i18n import tr
+from uniload_core.i18n import set_language, tr
 from uniload_core.inspector import InspectionError, LinkInspector
 from uniload_core.models import (
     BatchSummary,
@@ -48,6 +49,7 @@ from uniload_core.models import (
     ProbeResult,
     ProgressSnapshot,
     RequestContext,
+    SavedData,
     TaskStatus,
 )
 from uniload_core.security import SecurityError, sanitize_log_text, sanitize_url_for_log
@@ -56,9 +58,13 @@ from uniload_core.storage import (
     AppPaths,
     apply_folder_overrides,
     cleanup_orphaned_staging,
+    cleanup_staging_dir,
     close_logging,
+    folders_with_unfinished_copies,
     initialize_app_paths,
+    remove_unfinished_copies,
     setup_logging,
+    staging_dir_for,
 )
 from uniload_core.transfer import TransferMonitor
 from uniload_core.ytdlp_guard import configure_js_runtime
@@ -109,6 +115,7 @@ def _decode_text(data: bytes) -> str:
 def _take_over_row(task: DownloadTask, row: DownloadTask) -> None:
     """Continue a row of the history: what it shows stays until the link is checked again."""
     task.task_id = row.task_id
+    task.url = row.url
     task.created_at = row.created_at
     task.final_url = row.final_url
     task.engine = row.engine
@@ -142,16 +149,40 @@ class DownloadManager:
             AppSettings(threads=config.threads),
         )
         self._apply_runtime(self._settings)
+        if self._settings.language is not None:
+            set_language(self._settings.language)  # For what is written to the history below
 
+        self._sort_out_unfinished_work()
+
+    def _sort_out_unfinished_work(self) -> None:
+        """Keep what can be continued after the last run and delete the rest."""
+        finished = {
+            folder.name
+            for folder in self._staging_folders()
+            if self.saved_data(folder.name) is SavedData.FINISHED
+            and self._db.get_task(folder.name) is not None
+        }
         # Rows left "active" by a crash or forced close can never finish: mark them failed
         # (resumable) so their staging data is not pinned forever, then reclaim the rest.
+        not_moved = finished & self._db.get_active_task_ids()
         interrupted = self._db.reconcile_interrupted_tasks()
         if interrupted:
             logger.info("Marked %d interrupted task(s) as failed/resumable.", interrupted)
-        cleanup_orphaned_staging(
-            self._paths,
-            self._db.get_preserved_staging_ids(max_age_days=RESUMABLE_STAGING_MAX_AGE_DAYS),
+        for task_id in not_moved:
+            self._db.update_status(
+                task_id, TaskStatus.FAILED, error_message=tr("core.db.move_interrupted")
+            )
+        keep = finished | self._db.get_preserved_staging_ids(
+            max_age_days=RESUMABLE_STAGING_MAX_AGE_DAYS
         )
+        cleanup_orphaned_staging(self._paths, keep)
+        if folders := folders_with_unfinished_copies(self._paths):
+            self._in_background(lambda: remove_unfinished_copies(self._paths, folders, keep))
+
+    @staticmethod
+    def _in_background(work: Callable[[], None]) -> None:
+        """Clean up without making anybody wait; the next start does what was not finished."""
+        threading.Thread(target=work, name="uniload-cleanup", daemon=True).start()
 
     def _build_services(self, config: CoreConfig) -> None:
         """(Re)create inspector, engines, and component manager for a configuration."""
@@ -289,16 +320,21 @@ class DownloadManager:
         item_index: int = 1,
         item_count: int = 1,
         task_id: str | None = None,
+        folder: Path | None = None,
     ) -> DownloadTask:
         """Inspect, route, persist, and download a single URL using the appropriate engine.
 
         Pass task_id of an existing history row to retry/restart it in place: the row is
-        reused (no duplicates) and its staging folder, if still present, is resumed.
+        reused (no duplicates) and its staging folder, if still present, is resumed. If the
+        URL differs from that of the row, it must lead to the file that is partly downloaded.
+        A file that is complete and was only not moved is moved now, to `folder` if it is
+        given, else to the usual place.
         """
         active_controller = controller or DownloadController()
         ctx = context or RequestContext(impersonate=self._config.impersonate_profile)
+        link = raw_url.strip()
         task = DownloadTask(
-            url=raw_url.strip(),
+            url=link,
             requested_mode=requested_mode,
             quality_label=quality_label,
             selected_format_id=selected_format_id,
@@ -308,6 +344,9 @@ class DownloadManager:
         existing = self._db.get_task(task_id) if task_id else None
         if existing is not None:
             _take_over_row(task, existing)
+        # A row keeps its link until the new one is checked
+        is_new_link = task.url != link
+        only_move = not is_new_link and self.saved_data(task.task_id) is SavedData.FINISHED
         self._db.upsert_task(task)
 
         def _emit(snapshot: ProgressSnapshot) -> None:
@@ -317,6 +356,13 @@ class DownloadManager:
         try:
             if active_controller.is_cancelled:
                 raise EngineCancelledError(tr("core.cancelled_by_user"))
+
+            if only_move or folder is not None:
+                task = await self._turbo.move_finished(
+                    task, active_controller, folder=folder, progress_callback=progress_callback
+                )
+                self._db.upsert_task(task)
+                return task
 
             if probe is None:
                 _emit(
@@ -329,10 +375,13 @@ class DownloadManager:
                         item_count=item_count,
                     )
                 )
-                probe = await self._check_link(task, active_controller)
+                probe = await self._check_link(link, task, active_controller)
 
-            if probe.engine == EngineKind.MEDIA and self._turbo.has_saved_data(task.task_id):
+            if probe.engine == EngineKind.MEDIA and self.saved_bytes(task.task_id):
                 raise EngineError(tr("core.turbo.page_instead"))
+            if is_new_link:
+                await self._turbo.check_new_link(task, probe, active_controller)
+                task.url = link
             self._apply_probe(task, probe)
 
             if probe.engine == EngineKind.MEDIA:
@@ -399,12 +448,12 @@ class DownloadManager:
             )
 
     async def _check_link(
-        self, task: DownloadTask, controller: DownloadController
+        self, link: str, task: DownloadTask, controller: DownloadController
     ) -> ProbeResult:
         """Ask the server what the link leads to; Cancel does not wait for the answer."""
         return await until_cancelled(
             self._inspector.inspect(
-                task.url,
+                link,
                 context=task.context,
                 requested_mode=task.requested_mode,
                 fetch_media_formats=False,
@@ -453,7 +502,7 @@ class DownloadManager:
                     raise
             changes += 1
             logger.info("The file changed on the server; checking the link again.")
-            probe = await self._check_link(task, controller)
+            probe = await self._check_link(task.url, task, controller)
             if probe.engine != EngineKind.TURBO:
                 raise EngineError(tr("core.turbo.page_instead"))
             self._apply_probe(task, probe)
@@ -469,6 +518,8 @@ class DownloadManager:
     ) -> DownloadTask:
         """Persist a FAILED task with a redacted reason and notify the UI."""
         safe_reason = sanitize_log_text(reason)
+        if self.saved_data(task.task_id) is SavedData.PART:
+            safe_reason = f"{safe_reason.rstrip(' .')}. {tr('core.part_kept')}"
         task.status = TaskStatus.FAILED
         task.error_message = safe_reason
         self._db.upsert_task(task)
@@ -546,3 +597,40 @@ class DownloadManager:
     ) -> list[DownloadTask]:
         """Return persisted tasks for Explorer-style tree views."""
         return self._db.list_tasks(status=status, category=category, limit=limit)
+
+    def saved_data(self, task_id: str) -> SavedData:
+        """Tell what is already downloaded for a row that is not finished."""
+        return self._turbo.saved_data(task_id)
+
+    def saved_bytes(self, task_id: str | None = None) -> int:
+        """Return how much unfinished downloads have on the disk: one of them, or all."""
+        task_ids = [task_id] if task_id else [folder.name for folder in self._staging_folders()]
+        return sum(self._turbo.saved_bytes(name) for name in task_ids)
+
+    def delete_task(self, task_id: str) -> None:
+        """Remove a row from the history together with what is left of its download."""
+        self._db.delete_task(task_id)
+        self._discard([staging_dir_for(self._paths, task_id)])
+
+    def clear_finished(self) -> int:
+        """Remove all rows but the active ones, and what is left of their downloads."""
+        removed = self._db.clear_finished()
+        active = self._db.get_active_task_ids()
+        self._discard([folder for folder in self._staging_folders() if folder.name not in active])
+        return removed
+
+    def _staging_folders(self) -> list[Path]:
+        try:
+            return list(self._paths.staging_dir.iterdir())
+        except OSError as exc:
+            logger.warning("Temporary files cannot be listed: %s", exc)
+            return []
+
+    def _discard(self, folders: list[Path]) -> None:
+        paths = self._paths
+
+        def discard() -> None:
+            for folder in folders:
+                cleanup_staging_dir(paths, folder)
+
+        self._in_background(discard)

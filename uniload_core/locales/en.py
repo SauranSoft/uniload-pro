@@ -267,6 +267,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.component.binaries_missing": (
         "ffmpeg.exe and ffprobe.exe were not found in the FFmpeg archive."
     ),
+    "core.db.move_interrupted": (
+        "The file is downloaded, but the program was closed before it reached its folder. Choose "
+        "Move again or Save to another folder."
+    ),
     "core.db.interrupted": (
         "Download interrupted: the program was closed or crashed. Choose “Download again” "
         "to continue where it stopped."
@@ -282,6 +286,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Operation cancelled by the user.",
     "core.internal_error": "Internal error: {error_type}: {error}",
     "core.progress.error": "Error: {reason}",
+    "core.part_kept": (
+        "The downloaded part is kept for 7 days. Choose Download again to continue, or Use a new "
+        "link if this link no longer works."
+    ),
     "core.disk.full": "The disk is full.",
     "core.disk.insufficient": (
         "Not enough disk space: {free_mb} MB available, {required_mb} MB required."
@@ -334,6 +342,13 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.turbo.moving": "Moving to the folder: {name}",
     "core.turbo.file_busy": "Another program is using {name}, trying to move it again.",
+    "core.turbo.other_file": (
+        "The new link leads to another file. The previous link was kept."
+    ),
+    "core.turbo.link_cannot_resume": (
+        "The server of the new link can't continue a download where it stopped. The previous "
+        "link was kept."
+    ),
     "core.turbo.range_ignored": "The server ignored the Range header (returned 200 OK).",
     "core.turbo.range_overflow": "The server sent more bytes than the requested range.",
     "core.turbo.unexpected_status": "Unexpected HTTP response code {status}.",
@@ -411,6 +426,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.busy_title": "Download in progress",
     "main.busy_text": "Wait for the current download to finish or stop it first.",
     "main.starting": "Starting download...",
+    "main.moving": "Moving the finished file...",
+    "main.save_elsewhere_title": "Where to save {name}",
     "main.import.pick_title": "Choose a file with a list of links",
     "main.import.filter": "Text files (*.txt)",
     "main.import.error_title": "Import error",
@@ -452,10 +469,19 @@ MESSAGES: Final[dict[str, str]] = {
         "disk."
     ),
     "main.deleted": "Entry removed from the history (the file on the disk was kept).",
+    "main.delete_text_saved": (
+        "Remove the entry “{name}” from the history?\nThe downloaded data is deleted with it: "
+        "{size}. You won't be able to continue this download."
+    ),
+    "main.deleted_saved": "The entry and the downloaded data were deleted.",
     "main.clear_title": "Clear history",
     "main.clear_text": (
         "Remove finished and failed entries from the list?\nDownloaded files stay in their "
         "folders."
+    ),
+    "main.clear_text_saved": (
+        "Remove finished and failed entries from the list?\nDownloaded files stay in their "
+        "folders. Unfinished downloads are removed with their downloaded parts: {size}."
     ),
     "main.cleared": "History entries cleared: {count}",
     "main.close_busy_yes": "Stop and exit",
@@ -552,6 +578,9 @@ MESSAGES: Final[dict[str, str]] = {
     "table.menu.open": "Open file",
     "table.menu.reveal": "Show in File Explorer",
     "table.menu.retry": "Download again",
+    "table.menu.move_again": "Move again",
+    "table.menu.save_elsewhere": "Save to another folder…",
+    "table.menu.new_link": "Use a new link…",
     "table.menu.copy_sha": "Copy SHA-256",
     "table.menu.copy_url": "Copy link",
     "table.menu.delete": "Remove from list",
@@ -576,6 +605,15 @@ MESSAGES: Final[dict[str, str]] = {
     "details.verifying": "Verifying integrity...",
     "details.preparing": "Preparing the file...",
     "details.sha_computing": "Calculated after completion",
+    # New link for an unfinished download
+    "new_link.title": "New link",
+    "new_link.file": "File: {name}",
+    "new_link.text": (
+        "{downloaded} of {total} downloaded. Paste a new link to the same file. The program "
+        "checks it and continues where it stopped."
+    ),
+    "new_link.label": "&New link:",
+    "new_link.continue": "Continue download",
     # New download window
     "add.quality.best": "Best",
     "add.window_title": "New download — UniLoad Pro",

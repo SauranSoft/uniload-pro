@@ -277,6 +277,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.component.binaries_missing": (
         "FFmpeg мұрағатынан ffmpeg.exe және ffprobe.exe табылмады."
     ),
+    "core.db.move_interrupted": (
+        "Файл жүктелді, бірақ қалтаға көшкенше бағдарлама жабылып қалды. «Көшіруді қайталау» "
+        "немесе «Басқа қалтаға сақтау» пәрменін таңдаңыз."
+    ),
     "core.db.interrupted": (
         "Жүктеу үзілді: бағдарлама жабылды немесе апатты түрде тоқтады. Тоқтаған жерден "
         "жалғастыру үшін «Қайта жүктеу» пәрменін таңдаңыз."
@@ -292,6 +296,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Әрекеттен пайдаланушы бас тартты.",
     "core.internal_error": "Ішкі қате: {error_type}: {error}",
     "core.progress.error": "Қате: {reason}",
+    "core.part_kept": (
+        "Жүктелген бөлік 7 күн сақталады. Жалғастыру үшін «Қайта жүктеу» пәрменін, ал сілтеме "
+        "енді ашылмаса, «Жаңа сілтеме көрсету» пәрменін таңдаңыз."
+    ),
     "core.disk.full": "Дискіде орын таусылды.",
     "core.disk.insufficient": (
         "Дискіде орын жеткіліксіз: {free_mb} МБ бос, {required_mb} МБ қажет."
@@ -342,6 +350,13 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.file_changed": "Сервердегі файл өзгерді, жүктеу басынан басталды.",
     "core.turbo.moving": "Қалтаға көшірілуде: {name}",
     "core.turbo.file_busy": "{name} файлын басқа бағдарлама ашып тұр, көшіру қайталанады.",
+    "core.turbo.other_file": (
+        "Жаңа сілтеме басқа файлға апарады. Бұрынғы сілтеме өзгерген жоқ."
+    ),
+    "core.turbo.link_cannot_resume": (
+        "Жаңа сілтемедегі сервер жүктеуді тоқтаған жерінен жалғастыра алмайды. Бұрынғы сілтеме "
+        "өзгерген жоқ."
+    ),
     "core.turbo.range_ignored": "Сервер Range тақырыбын елемеді (200 OK қайтарды).",
     "core.turbo.range_overflow": "Сервер сұралған ауқымнан көп байт жіберді.",
     "core.turbo.unexpected_status": "HTTP жауабының күтпеген коды: {status}.",
@@ -422,6 +437,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.busy_title": "Жүктеу жүріп жатыр",
     "main.busy_text": "Алдымен ағымдағы жүктеудің аяқталуын күтіңіз немесе оны тоқтатыңыз.",
     "main.starting": "Жүктеу басталуда...",
+    "main.moving": "Дайын файл қалтаға көшіп жатыр...",
+    "main.save_elsewhere_title": "{name} файлын қайда сақтау керек",
     "main.import.pick_title": "Сілтемелер тізімі бар файлды таңдаңыз",
     "main.import.filter": "Мәтіндік файлдар (*.txt)",
     "main.import.error_title": "Импорттау қатесі",
@@ -462,10 +479,19 @@ MESSAGES: Final[dict[str, str]] = {
         "«{name}» жазбасын тарихтан жою керек пе?\nЖүктелген файл дискіде қалады."
     ),
     "main.deleted": "Жазба тарихтан жойылды (дискідегі файл сақталды).",
+    "main.delete_text_saved": (
+        "«{name}» жазбасын тарихтан жою керек пе?\nЖүктелген дерек те жойылады: {size}. Бұл "
+        "жүктеуді жалғастыру мүмкін болмайды."
+    ),
+    "main.deleted_saved": "Жазба мен жүктелген дерек жойылды.",
     "main.clear_title": "Тарихты тазалау",
     "main.clear_text": (
         "Аяқталған және қатемен біткен жазбаларды тізімнен жою керек пе?\nЖүктелген "
         "файлдар өз қалталарында қалады."
+    ),
+    "main.clear_text_saved": (
+        "Аяқталған және қатемен біткен жазбаларды тізімнен жою керек пе?\nЖүктелген файлдар өз "
+        "қалталарында қалады. Аяқталмаған жүктеулердің жүктелген бөліктері жойылады: {size}."
     ),
     "main.cleared": "Тазаланған тарих жазбалары: {count}",
     "main.close_busy_yes": "Тоқтату және шығу",
@@ -561,6 +587,9 @@ MESSAGES: Final[dict[str, str]] = {
     "table.menu.open": "Файлды ашу",
     "table.menu.reveal": "Зерттеушіде көрсету",
     "table.menu.retry": "Қайта жүктеу",
+    "table.menu.move_again": "Көшіруді қайталау",
+    "table.menu.save_elsewhere": "Басқа қалтаға сақтау…",
+    "table.menu.new_link": "Жаңа сілтеме көрсету…",
     "table.menu.copy_sha": "SHA-256 көшіру",
     "table.menu.copy_url": "Сілтемені көшіру",
     "table.menu.delete": "Тізімнен жою",
@@ -585,6 +614,15 @@ MESSAGES: Final[dict[str, str]] = {
     "details.verifying": "Тұтастығы тексерілуде...",
     "details.preparing": "Файл дайындалуда...",
     "details.sha_computing": "Аяқталғаннан кейін есептеледі",
+    # New link for an unfinished download
+    "new_link.title": "Жаңа сілтеме",
+    "new_link.file": "Файл: {name}",
+    "new_link.text": (
+        "{total} ішінен {downloaded} жүктелді. Осы файлдың жаңа сілтемесін қойыңыз. Бағдарлама "
+        "оны тексеріп, жүктеуді тоқтаған жерінен жалғастырады."
+    ),
+    "new_link.label": "&Жаңа сілтеме:",
+    "new_link.continue": "Жүктеуді жалғастыру",
     # New download window
     "add.quality.best": "Ең жоғары",
     "add.window_title": "Жаңа жүктеу — UniLoad Pro",

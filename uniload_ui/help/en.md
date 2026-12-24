@@ -69,26 +69,48 @@ The buttons under the link field and the Download menu act on the current downlo
 - **Pause / Resume** — stop the download without losing what has been downloaded, and continue from the same place. Space does the same in the table.
 - **Cancel** — stop the download and delete its temporary files.
 - **Start over** — delete what has been downloaded and start the current download from the beginning.
-- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk.
+- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk; the parts of unfinished downloads are deleted, and the program first tells their size.
 
 If 50 MB or more has been downloaded, the program asks before Cancel and Start over. Keep downloading is the default button, so Enter and Esc delete nothing.
 
 One download, or one list of links, runs at a time.
 
-**If a download was interrupted** by a lost connection, a shutdown or closing the program, the downloaded parts are kept for 7 days. Select the entry in the table and choose Download → Download again: the download continues from where it stopped, if the server allows it.
+**Was a download interrupted** by a lost connection, a refusal by the server or closing the program? Nothing that was downloaded is lost: see [If a download was interrupted](#resume).
 
 **Commands for an entry** are in the Download menu and in the context menu (right-click, Shift+F10 or the Menu key):
 
 - Open file (Enter);
 - Show in File Explorer;
-- Download again;
+- Download again — download the file once more, or continue an interrupted download. If the file is downloaded but did not reach its folder, the command is called Move again;
+- Use a new link… — continue an interrupted download from another link;
+- Save to another folder… — choose a folder for a file that is downloaded but was not moved;
 - Copy SHA-256 — the checksum to verify the file;
 - Copy link;
-- Remove from list (Delete) — the entry leaves the history; the file stays on disk.
+- Remove from list (Delete) — the entry leaves the history; the file stays on disk. An unfinished download is removed together with its downloaded parts.
 
-Download again is unavailable while another download is running.
+Commands that start a download or a move are unavailable while another download is running.
 
 On temporary server errors the program retries up to 5 times with pauses. If the server asks to reduce the load (errors 429 and 503), the program lowers the number of threads by itself.
+
+## If a download was interrupted
+<!-- id: resume -->
+
+A lost connection, a refusal by the server, a shutdown or closing the program does not erase what has been downloaded. The program keeps the parts of the file for 7 days.
+
+**Continue the download.** Select the entry in the table and choose Download → Download again. The program asks the server whether it is still the same file and continues from where it stopped. If the file was replaced on the server in the meantime, the program says so and downloads the new one from the beginning: parts of two versions are never mixed.
+
+**The link no longer works.** File hosts often give a link for a few hours only. Get a new link to the same file on the site, select the interrupted download in the table and choose Download → Use a new link…. The program compares the size and samples of the downloaded data with the file behind the new link. If another file is there, the earlier download stays as it was.
+
+**The file is downloaded but was not moved to its folder.** This happens if the disk is disconnected or full, or if an antivirus keeps the file open for long. The file is already on the computer and checked, so there is no need to download it again:
+
+- Move again puts it into its usual folder;
+- Save to another folder… asks where to put it.
+
+The finished file waits until you move it or remove the entry.
+
+If you remove an entry with an unfinished download from the table, the downloaded data is deleted with it. The program warns you first and tells the size.
+
+After a sudden power failure the latest data may not have reached the disk. The program notices that and downloads it again, up to 8 MB per thread.
 
 ## Main window
 <!-- id: window -->
@@ -266,7 +288,7 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 - If Deno is not found, install it.
 - If FFmpeg is damaged, reinstall it.
 
-**"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser.
+**"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser. An interrupted download can continue from it: see [If a download was interrupted](#resume).
 
 **Downloads often break off.** The program continues from where the connection broke and gives up only after five failed attempts in a row. The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
 
@@ -274,7 +296,7 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 
 **"Download history restored".** The history file was damaged, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. The damaged file stays beside it as `state.damaged-….db` and can be deleted.
 
-**"Not enough disk space".** The program keeps a margin: free space must be at least 500 MB and at least twice the size of the file, because the parts and the finished file are on disk together for a while. Free up space or choose a folder on another drive.
+**"Not enough disk space".** A file needs as much space as is left to download, and a margin for joining the parts: the size of one part and another 64 MB. The size of a video is not known in advance, so it needs at least 500 MB. If the download folder is on another drive, both drives need the space: until the download ends, the parts are on the system drive. Free up space or choose a folder on another drive.
 
 **"The download folder is unavailable".** Connect the drive or choose another folder in Settings.
 
@@ -292,7 +314,7 @@ The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste
 | History and settings | `state.db` |
 | Backup copy of the history and settings | `state.backup.db` |
 | Activity log | `logs` folder |
-| Unfinished parts (kept for 7 days) | `staging` folder |
+| Unfinished parts (kept for 7 days) and finished files that could not be moved | `staging` folder |
 | FFmpeg and Deno installed by the program | `bin` folder |
 | yt-dlp updates | `components\yt-dlp` folder |
 | Downloaded installer of a new version | `updates` folder |

@@ -3,124 +3,54 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
+import errno
+import functools
+import json
 import os
-import random
-import re
-import threading
-from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import shutil
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from uniload_core.config import CoreConfig
+from tests.file_site import (
+    LOGIN_PAGE,
+    NEW,
+    NEW_DATE,
+    OLD,
+    OLD_DATE,
+    SIZE,
+    Folder,
+    Site,
+    busy_error,
+    content_of,
+    data_files,
+    download,
+    files_of,
+    interrupted_download,
+    login_page,
+    not_moved,
+    open_manager,
+    running_site,
+    saved_bytes,
+    wait_until,
+)
+from uniload_core import storage
 from uniload_core.engines import DownloadController, staging
 from uniload_core.engines.staging import PartFile, PartWriter
-from uniload_core.i18n import active_language, set_language
+from uniload_core.i18n import active_language, set_language, tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import DownloadTask, ProgressSnapshot, TaskStatus
-
-SIZE = 1024 * 1024
-OLD = random.Random(1).randbytes(SIZE)
-NEW = random.Random(2).randbytes(SIZE + 100_000)
-OLD_DATE = "Wed, 01 Oct 2025 10:00:00 GMT"
-NEW_DATE = "Thu, 02 Oct 2025 10:00:00 GMT"
-LOGIN_PAGE = b"<html><body>Please log in to this network</body></html>"
-
-# status, headers, body
-Answer = tuple[int, dict[str, str], bytes]
-
-
-class Site:
-    """The file of the test server; a test changes it while a download is running."""
-
-    def __init__(self) -> None:
-        self.body = OLD
-        self.etag: str | None = '"old"'
-        self.modified: str | None = OLD_DATE
-        self.mime: str | None = "application/octet-stream"
-        self.can_resume = True
-        self.piece = 0  # Bytes of each reply before the connection breaks; 0: never breaks
-        self.on_request: Callable[[int], Answer | None] | None = None
-        self.ranges: list[str | None] = []
-        self.paths: list[str] = []
-        self.sent = 0
-        self.lock = threading.Lock()
-        self.url = ""
-
-    def publish_new(self, body: bytes = NEW) -> None:
-        self.body, self.etag, self.modified = body, '"new"', NEW_DATE
-
-
-def login_page(_number: int = 0) -> Answer:
-    return 200, {"Content-Type": "text/html; charset=utf-8"}, LOGIN_PAGE
-
-
-class _Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *_args: object) -> None:
-        return
-
-    def do_GET(self) -> None:  # noqa: N802
-        site: Site = self.server.site  # type: ignore[attr-defined]
-        wanted = self.headers.get("Range")
-        with site.lock:
-            number = len(site.ranges)
-            site.ranges.append(wanted)
-            site.paths.append(self.path)
-            answer = site.on_request(number) if site.on_request else None
-            body = site.body
-            headers = {
-                "Content-Type": site.mime,
-                "ETag": site.etag,
-                "Last-Modified": site.modified,
-            }
-        if answer is not None:
-            self._send(site, *answer)
-            return
-        match = re.fullmatch(r"bytes=(\d+)-(\d*)", wanted or "")
-        if match is None or not site.can_resume:
-            self._send(site, 200, headers, body, site.piece)
-            return
-        first = int(match[1])
-        if first >= len(body):
-            self._send(site, 416, headers | {"Content-Range": f"bytes */{len(body)}"}, b"")
-            return
-        last = min(int(match[2] or len(body) - 1), len(body) - 1)
-        headers["Content-Range"] = f"bytes {first}-{last}/{len(body)}"
-        self._send(site, 206, headers, body[first : last + 1], site.piece)
-
-    def _send(
-        self, site: Site, status: int, headers: Any, body: bytes, piece: int = 0
-    ) -> None:
-        self.send_response(status)
-        for name, value in headers.items():
-            if value is not None:
-                self.send_header(name, value)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if piece and len(body) > piece:
-            body = body[:piece]
-            self.close_connection = True
-        with site.lock:
-            site.sent += len(body)
-        self.wfile.write(body)
 
 
 @pytest.fixture
 def site() -> Iterator[Site]:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    server.daemon_threads = True
-    value = Site()
-    value.url = f"http://127.0.0.1:{server.server_address[1]}/data.bin"
-    server.site = value  # type: ignore[attr-defined]
-    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-    yield value
-    server.shutdown()
-    server.server_close()
+    with running_site() as value:
+        yield value
 
 
 @pytest.fixture(autouse=True)
@@ -131,51 +61,10 @@ def russian() -> Iterator[None]:
     set_language(before)
 
 
-def open_manager(folder: Path, threads: int = 4, **changes: Any) -> DownloadManager:
-    values: dict[str, Any] = {
-        "threads": threads,
-        "min_split_size_bytes": 256 * 1024,
-        "segment_stagger_delay_sec": 0.0,
-        "max_retries": 4,
-        "base_retry_delay_sec": 0.02,
-        "max_retry_delay_sec": 0.05,
-        "min_disk_space_mb": 1,
-        "allow_private_ips": True,
-    }
-    manager = DownloadManager(
-        base_data_dir=folder / "data", config=CoreConfig(**(values | changes))
-    )
-    manager.apply_settings(
-        dataclasses.replace(manager.settings, threads=threads, files_dir=folder / "files")
-    )
-    return manager
-
-
 @pytest.fixture
 def manager(tmp_path: Path) -> Iterator[DownloadManager]:
     with open_manager(tmp_path) as value:
         yield value
-
-
-def download(
-    manager: DownloadManager,
-    url: str,
-    seen: list[ProgressSnapshot] | None = None,
-    **options: Any,
-) -> DownloadTask:
-    callback = seen.append if seen is not None else None
-    return asyncio.run(manager.download_single(url, progress_callback=callback, **options))
-
-
-def content_of(task: DownloadTask) -> bytes:
-    assert task.status == TaskStatus.COMPLETED, task.error_message
-    assert task.target_path is not None
-    return task.target_path.read_bytes()
-
-
-def saved_bytes(manager: DownloadManager) -> int:
-    parts = [*manager.paths.staging_dir.rglob("*.dat"), *manager.paths.staging_dir.rglob("*.bin")]
-    return sum(path.stat().st_size for path in parts)
 
 
 # --- The file on the server is replaced during the download ----------------------------
@@ -336,23 +225,6 @@ def test_a_server_that_stops_supporting_resume_is_still_used(
 # --- After a power failure the end of a file on the disk can be zeros -------------------
 
 
-def interrupted_download(manager: DownloadManager, site: Site) -> DownloadTask:
-    """Download about a half of the file, then the server fails."""
-    site.piece = 100_000
-    site.on_request = lambda number: (500, {}, b"") if number > 5 else None
-    task = download(manager, site.url)
-    assert task.status == TaskStatus.FAILED
-    assert 0 < saved_bytes(manager) < SIZE
-    site.on_request = None
-    site.piece = site.sent = 0
-    return task
-
-
-def data_files(manager: DownloadManager) -> list[Path]:
-    staging = manager.paths.staging_dir
-    return sorted([*staging.rglob("*.dat"), *staging.rglob("payload.bin")])
-
-
 @pytest.mark.parametrize("threads", [1, 4])
 def test_data_that_never_reached_the_disk_is_not_trusted(
     tmp_path: Path, site: Site, threads: int
@@ -442,3 +314,323 @@ def test_a_complete_but_unconfirmed_file_is_not_taken_for_ready(
         (payload.parent / "manifest.json").unlink()
         done = download(manager, site.url, task_id=task.task_id)
     assert content_of(done) == OLD
+
+
+# --- A finished file that does not get into its folder ---------------------------------
+
+
+@pytest.fixture
+def folder(monkeypatch: pytest.MonkeyPatch) -> Folder:
+    return Folder(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("number", "reason"),
+    [(errno.EACCES, "Access is denied"), (errno.ENOSPC, "На диске закончилось место")],
+)
+def test_a_finished_file_is_kept_until_the_folder_takes_it(
+    tmp_path: Path, site: Site, folder: Folder, number: int, reason: str
+) -> None:
+    folder.answers = [OSError(number, "Access is denied")]
+    with open_manager(tmp_path) as manager:
+        task = download(manager, site.url)
+        assert task.status == TaskStatus.FAILED
+        assert task.error_message == tr(
+            "storage.error.move_failed", folder=tmp_path / "files" / "127.0.0.1", error=reason
+        )
+    site.sent, site.on_request = 0, lambda _number: (500, {}, b"")
+    with open_manager(tmp_path) as manager:  # Also after the program was closed
+        done = download(manager, site.url, task_id=task.task_id)
+        assert content_of(done) == OLD
+        assert manager.list_history() == [done]
+    assert site.sent == 0
+    assert done.sha256
+
+
+def test_a_file_that_is_open_elsewhere_is_moved_as_soon_as_it_is_free(
+    manager: DownloadManager, site: Site, folder: Folder
+) -> None:
+    """An antivirus reads a new file for a few seconds."""
+    folder.answers = [busy_error() for _ in range(5)]
+    seen: list[ProgressSnapshot] = []
+    task = download(manager, site.url, seen)
+    assert content_of(task) == OLD
+    assert folder.tries == 6
+    told = [snapshot.notice for snapshot in seen if snapshot.notice]
+    assert told == [tr("core.turbo.file_busy", name="data.bin")]
+
+
+def test_a_file_that_stays_open_elsewhere_is_not_lost(
+    manager: DownloadManager, site: Site, folder: Folder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    impatient = functools.partial(storage.retry_while_busy, seconds=0.05)
+    monkeypatch.setattr(storage, "retry_while_busy", impatient)
+    folder.answers = [busy_error() for _ in range(1000)]
+    task = download(manager, site.url)
+    assert task.status == TaskStatus.FAILED
+    assert saved_bytes(manager) == SIZE
+    folder.answers = []
+    site.sent = 0
+    assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.sent == 0
+
+
+def test_a_finished_file_can_go_to_another_folder(
+    tmp_path: Path, manager: DownloadManager, site: Site, folder: Folder
+) -> None:
+    task = not_moved(manager, site, folder)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "data.bin").write_bytes(b"mine")
+    done = download(manager, site.url, task_id=task.task_id, folder=other)
+    assert content_of(done) == OLD
+    assert done.target_path == other / "data (1).bin"
+    assert (other / "data.bin").read_bytes() == b"mine"
+    assert site.paths == []
+    assert saved_bytes(manager) == 0
+
+
+def test_a_useless_other_folder_costs_nothing(
+    tmp_path: Path, manager: DownloadManager, site: Site, folder: Folder
+) -> None:
+    task = not_moved(manager, site, folder)
+    lost = download(manager, site.url, task_id=task.task_id, folder=tmp_path / "missing")
+    assert lost.status == TaskStatus.FAILED
+    assert lost.error_message == tr("storage.error.read_only", path=tmp_path / "missing")
+    assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.paths == []
+
+
+def test_cancelling_the_move_keeps_the_file(
+    manager: DownloadManager, site: Site, folder: Folder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = not_moved(manager, site, folder)
+    controller = DownloadController()
+    copy_file = storage._copy_file
+
+    def copy(*args: Any) -> None:
+        assert len(files_of(manager)) == 0
+        controller.request_cancel()
+        copy_file(*args)
+
+    monkeypatch.setattr(storage, "_copy_file", copy)
+    folder.answers = [OSError(errno.EXDEV, "Another disk")]
+    stopped = download(manager, site.url, task_id=task.task_id, controller=controller)
+    assert stopped.status == TaskStatus.CANCELLED
+    assert files_of(manager) == []  # No half-written copy either
+    assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.paths == []
+
+
+def test_a_folder_that_takes_no_files_is_found_before_the_download(
+    manager: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_folder: Path) -> None:
+        raise PermissionError(errno.EACCES, "Access is denied")
+
+    monkeypatch.setattr(storage, "write_test_file", refuse, raising=False)
+    task = download(manager, site.url)
+    assert task.status == TaskStatus.FAILED
+    assert "нельзя записывать" in (task.error_message or "")
+    assert len(site.paths) == 1  # Only the check of the link
+
+
+def make_older(manager: DownloadManager, task: DownloadTask, days: int) -> None:
+    moment = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    with closing(sqlite3.connect(manager.paths.db_path)) as history, history:
+        history.execute(
+            "UPDATE tasks SET updated_at = ? WHERE task_id = ?", (moment, task.task_id)
+        )
+
+
+def test_a_finished_file_waits_longer_than_a_part(
+    tmp_path: Path, site: Site, folder: Folder
+) -> None:
+    with open_manager(tmp_path) as manager:
+        part = interrupted_download(manager, site)
+        finished = not_moved(manager, site, folder)
+        make_older(manager, finished, 30)
+        make_older(manager, part, 8)
+    with open_manager(tmp_path) as manager:
+        assert [path.name for path in manager.paths.staging_dir.iterdir()] == [finished.task_id]
+        assert content_of(download(manager, site.url, task_id=finished.task_id)) == OLD
+
+
+def crash_during_the_move(manager: DownloadManager, task: DownloadTask, copy: Path) -> None:
+    """Leave everything as a program that is killed while it copies to another disk does."""
+    copy.write_bytes(OLD[:5000])
+    note = json.dumps({"path": str(copy)})
+    (manager.paths.staging_dir / task.task_id / "copy.json").write_text(note, encoding="utf-8")
+    manager.db.update_status(task.task_id, TaskStatus.ASSEMBLING)
+
+
+def test_a_half_written_copy_is_removed_at_the_next_start(
+    tmp_path: Path, site: Site, folder: Folder
+) -> None:
+    copy = tmp_path / "files" / "127.0.0.1" / f".uniload_tmp_{'0' * 32}"
+    with open_manager(tmp_path) as manager:
+        task = not_moved(manager, site, folder)
+        crash_during_the_move(manager, task, copy)
+    with open_manager(tmp_path) as manager:
+        wait_until(lambda: not copy.exists())
+        (row,) = manager.list_history()
+        assert row.status == TaskStatus.FAILED
+        assert row.error_message == tr("core.db.move_interrupted")
+        assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.paths == []
+
+
+def test_a_half_written_copy_on_a_lost_disk_is_removed_when_the_disk_is_back(
+    tmp_path: Path, site: Site, folder: Folder
+) -> None:
+    disk, away = tmp_path / "disk", tmp_path / "away"
+    disk.mkdir()
+    copy = disk / f".uniload_tmp_{'0' * 32}"
+    with open_manager(tmp_path) as manager:
+        task = not_moved(manager, site, folder)
+        crash_during_the_move(manager, task, copy)
+        disk.rename(away)
+        assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+        assert saved_bytes(manager) == 0
+        staging_dir = manager.paths.staging_dir
+    away.rename(disk)
+    with open_manager(tmp_path):
+        wait_until(lambda: not copy.exists() and not any(staging_dir.iterdir()))
+
+
+# --- What is downloaded stays when the server refuses to go on --------------------------
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_a_refusal_keeps_what_is_downloaded(tmp_path: Path, site: Site, status: int) -> None:
+    site.piece = 100_000
+    site.on_request = lambda number: (status, {}, b"") if number > 5 else None
+    with open_manager(tmp_path) as manager:
+        task = download(manager, site.url)
+        assert task.status == TaskStatus.FAILED
+        assert str(status) in (task.error_message or "")
+        assert (task.error_message or "").endswith(tr("core.part_kept"))
+        kept = saved_bytes(manager)
+        assert kept >= 200_000
+    site.sent, site.piece, site.on_request = 0, 0, None
+    with open_manager(tmp_path) as manager:
+        assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.sent == SIZE - kept + 1  # One byte is the check of the link
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("marks", ["same", "other", "none"])
+def test_a_new_link_continues_the_file(
+    tmp_path: Path, site: Site, threads: int, marks: str
+) -> None:
+    with open_manager(tmp_path, threads) as manager:
+        task = interrupted_download(manager, site)
+        kept = saved_bytes(manager)
+        if marks == "other":  # The same file on another server of the site
+            site.etag, site.modified = '"mirror"', NEW_DATE
+        if marks == "none":
+            site.etag = site.modified = None
+        link = f"{site.url}?key=2"
+        done = download(manager, link, task_id=task.task_id)
+        assert content_of(done) == OLD
+        assert manager.list_history() == [done]
+        assert done.url == link
+    samples = 2 * 64 * 1024
+    assert SIZE - kept < site.sent <= SIZE - kept + samples + 1
+
+
+@pytest.mark.parametrize("body", [NEW[:SIZE], NEW, OLD[:-1], LOGIN_PAGE])
+def test_a_new_link_to_another_file_changes_nothing(
+    manager: DownloadManager, site: Site, body: bytes
+) -> None:
+    task = interrupted_download(manager, site)
+    kept = saved_bytes(manager)
+    site.body, site.etag, site.modified = body, None, None
+    if body == LOGIN_PAGE:
+        site.mime = "text/html"
+    refused = download(manager, f"{site.url}?key=2", task_id=task.task_id)
+    assert refused.status == TaskStatus.FAILED
+    assert (refused.error_message or "").endswith(tr("core.part_kept"))
+    (row,) = manager.list_history()
+    assert row.url == site.url
+    assert saved_bytes(manager) == kept
+
+    site.body, site.etag, site.modified = OLD, '"old"', OLD_DATE
+    site.mime = "application/octet-stream"
+    site.sent = 0
+    assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+    assert site.sent == SIZE - kept + 1
+
+
+@pytest.mark.parametrize("answer", ["no resume", 500, 404])
+def test_a_new_link_that_does_not_work_changes_nothing(
+    manager: DownloadManager, site: Site, answer: str | int
+) -> None:
+    task = interrupted_download(manager, site)
+    kept = saved_bytes(manager)
+    if isinstance(answer, int):
+        site.on_request = lambda _number: (answer, {}, b"")
+    else:
+        site.can_resume = False
+    refused = download(manager, f"{site.url}?key=2", task_id=task.task_id)
+    assert refused.status == TaskStatus.FAILED
+    if answer == "no resume":
+        assert tr("core.turbo.link_cannot_resume") in (refused.error_message or "")
+    (row,) = manager.list_history()
+    assert row.url == site.url
+    assert saved_bytes(manager) == kept
+
+
+# --- Free space ------------------------------------------------------------------------
+
+
+def set_free_space(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    real = shutil.disk_usage
+    monkeypatch.setattr(storage, "_SPACE_RESERVE_BYTES", 0, raising=False)
+    monkeypatch.setattr(
+        storage.shutil, "disk_usage", lambda path: real(path)._replace(free=free)
+    )
+
+
+def test_a_resumed_download_needs_space_for_the_rest_only(
+    manager: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = interrupted_download(manager, site)
+    missing = SIZE - saved_bytes(manager)
+    set_free_space(monkeypatch, missing - 1)
+    refused = download(manager, site.url, task_id=task.task_id)
+    assert refused.status == TaskStatus.FAILED
+    assert "Недостаточно места" in (refused.error_message or "")
+    assert saved_bytes(manager) == SIZE - missing
+    set_free_space(monkeypatch, missing + 256 * 1024)  # One part is on the disk twice
+    assert content_of(download(manager, site.url, task_id=task.task_id)) == OLD
+
+
+def test_a_small_file_does_not_need_half_a_gigabyte(
+    tmp_path: Path, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_free_space(monkeypatch, 100 * 1024 * 1024)
+    with open_manager(tmp_path, min_disk_space_mb=500) as manager:
+        assert content_of(download(manager, site.url)) == OLD
+
+
+# --- Rows that are removed from the history ---------------------------------------------
+
+
+@pytest.mark.parametrize("way", ["delete", "clear"])
+def test_a_removed_row_takes_its_downloaded_part_along(
+    manager: DownloadManager, site: Site, folder: Folder, way: str
+) -> None:
+    part = interrupted_download(manager, site)
+    whole = not_moved(manager, site, folder)
+    ready = content_of(download(manager, site.url))
+    assert manager.saved_bytes() > SIZE
+    assert manager.saved_bytes(whole.task_id) == SIZE
+    if way == "clear":
+        assert manager.clear_finished() == 3
+    else:
+        manager.delete_task(part.task_id)
+        manager.delete_task(whole.task_id)
+    wait_until(lambda: not any(manager.paths.staging_dir.iterdir()))
+    assert manager.saved_bytes() == 0
+    assert [path.read_bytes() for path in files_of(manager)] == [ready]

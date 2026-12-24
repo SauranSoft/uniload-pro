@@ -74,6 +74,7 @@ INSERT INTO tasks (
     created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(task_id) DO UPDATE SET
+    url = excluded.url,
     final_url = excluded.final_url,
     engine = excluded.engine,
     category = excluded.category,

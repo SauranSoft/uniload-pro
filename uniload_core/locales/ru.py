@@ -262,6 +262,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.component.install_failed": "Не удалось установить {name}: {error}",
     "core.component.binaries_missing": "В архиве FFmpeg не найдены ffmpeg.exe и ffprobe.exe.",
+    "core.db.move_interrupted": (
+        "Файл скачан, но программа закрылась раньше, чем он попал в папку. Выберите «Повторить "
+        "перенос» или «Сохранить в другую папку»."
+    ),
     "core.db.interrupted": (
         "Загрузка прервана: программа была закрыта или аварийно завершена. Выберите "
         "«Скачать заново», чтобы продолжить с места остановки."
@@ -277,6 +281,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.operation_cancelled": "Операция отменена пользователем.",
     "core.internal_error": "Внутренняя ошибка: {error_type}: {error}",
     "core.progress.error": "Ошибка: {reason}",
+    "core.part_kept": (
+        "Скачанная часть хранится 7 дней. Продолжить можно командой «Скачать заново», а если "
+        "ссылка больше не действует, командой «Указать новую ссылку»."
+    ),
     "core.disk.full": "На диске закончилось место.",
     "core.disk.insufficient": (
         "Недостаточно места на диске: доступно {free_mb} МБ, требуется {required_mb} МБ."
@@ -327,6 +335,13 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.file_changed": "Файл на сервере изменился, загрузка начата заново.",
     "core.turbo.moving": "Перенос в папку: {name}",
     "core.turbo.file_busy": "Файл {name} занят другой программой, перенос повторяется.",
+    "core.turbo.other_file": (
+        "Новая ссылка ведёт к другому файлу. Прежняя ссылка осталась без изменений."
+    ),
+    "core.turbo.link_cannot_resume": (
+        "Сервер по новой ссылке не умеет продолжать загрузку с места остановки. Прежняя ссылка "
+        "осталась без изменений."
+    ),
     "core.turbo.range_ignored": "Сервер проигнорировал Range (вернул 200 OK).",
     "core.turbo.range_overflow": "Сервер прислал больше байт, чем запрошенный диапазон.",
     "core.turbo.unexpected_status": "Неожиданный код ответа HTTP {status}.",
@@ -403,6 +418,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.busy_title": "Загрузка активна",
     "main.busy_text": "Сначала дождитесь завершения или остановите текущую загрузку.",
     "main.starting": "Запуск загрузки...",
+    "main.moving": "Перенос готового файла...",
+    "main.save_elsewhere_title": "Куда сохранить файл {name}",
     "main.import.pick_title": "Выберите файл со списком ссылок",
     "main.import.filter": "Текстовые файлы (*.txt)",
     "main.import.error_title": "Ошибка импорта",
@@ -443,10 +460,19 @@ MESSAGES: Final[dict[str, str]] = {
         "Удалить запись «{name}» из истории?\nСкачанный файл на диске останется."
     ),
     "main.deleted": "Запись удалена из истории (файл на диске сохранён).",
+    "main.delete_text_saved": (
+        "Удалить запись «{name}» из истории?\nВместе с ней будет удалено скачанное: {size}. "
+        "Продолжить эту загрузку будет нельзя."
+    ),
+    "main.deleted_saved": "Запись и скачанные данные удалены.",
     "main.clear_title": "Очистить историю",
     "main.clear_text": (
         "Удалить завершённые и ошибочные записи из списка?\nСкачанные файлы в папках "
         "Проводника останутся на месте."
+    ),
+    "main.clear_text_saved": (
+        "Удалить завершённые и ошибочные записи из списка?\nСкачанные файлы в папках останутся "
+        "на месте. Незаконченные загрузки удалятся вместе со скачанными частями: {size}."
     ),
     "main.cleared": "Очищено записей истории: {count}",
     "main.close_busy_yes": "Остановить и выйти",
@@ -542,6 +568,9 @@ MESSAGES: Final[dict[str, str]] = {
     "table.menu.open": "Открыть файл",
     "table.menu.reveal": "Показать в Проводнике",
     "table.menu.retry": "Скачать заново",
+    "table.menu.move_again": "Повторить перенос",
+    "table.menu.save_elsewhere": "Сохранить в другую папку…",
+    "table.menu.new_link": "Указать новую ссылку…",
     "table.menu.copy_sha": "Скопировать SHA-256",
     "table.menu.copy_url": "Скопировать ссылку",
     "table.menu.delete": "Удалить из списка",
@@ -566,6 +595,15 @@ MESSAGES: Final[dict[str, str]] = {
     "details.verifying": "Проверка целостности...",
     "details.preparing": "Подготовка файла...",
     "details.sha_computing": "Вычисляется после завершения",
+    # New link for an unfinished download
+    "new_link.title": "Новая ссылка",
+    "new_link.file": "Файл: {name}",
+    "new_link.text": (
+        "Скачано {downloaded} из {total}. Вставьте новую ссылку на этот же файл. Программа "
+        "проверит её и продолжит с места остановки."
+    ),
+    "new_link.label": "&Новая ссылка:",
+    "new_link.continue": "Продолжить загрузку",
     # New download window
     "add.quality.best": "Максимальное",
     "add.window_title": "Новая загрузка — UniLoad Pro",

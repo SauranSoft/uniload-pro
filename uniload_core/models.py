@@ -45,6 +45,14 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
+class SavedData(StrEnum):
+    """What an unfinished download has left in its temporary folder."""
+
+    NONE = "none"
+    PART = "part"  # The server can be asked for the rest
+    FINISHED = "finished"  # The whole, checked file: it only has to get to its folder
+
+
 @dataclass(slots=True)
 class RequestContext:
     """Optional session metadata passed from CLI, UI, or future built-in browser."""

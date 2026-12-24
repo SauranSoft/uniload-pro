@@ -41,6 +41,7 @@ from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.explorer_tree import TreeFilterKey
+from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import DARK, LIGHT, Palette, apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
@@ -268,6 +269,7 @@ def test_button_names_contain_the_visible_text(
         main,
         add_dialog.AddDownloadDialog(manager),
         SettingsDialog(manager.settings, default_paths=manager.default_paths),
+        NewLinkDialog(_task("part.zip", TaskStatus.FAILED), 1),
         ComponentsDialog(manager),
         AboutDialog(),
     ]
@@ -369,6 +371,7 @@ def test_large_text_is_not_cut_off(
         ComponentsDialog(manager),
         AppUpdateDialog(manager._config),  # noqa: SLF001
         AboutDialog(),
+        NewLinkDialog(_task("part.zip", TaskStatus.FAILED), 1),
     ]
     try:
         for dialog in dialogs:
@@ -381,7 +384,7 @@ def test_large_text_is_not_cut_off(
                 if button.isVisible() and button.text():
                     assert button.width() >= button.minimumSizeHint().width(), button.text()
                     assert button.height() >= button.minimumSizeHint().height(), button.text()
-        assert all(d.findChildren(QScrollArea) for d in dialogs[1:])
+        assert all(d.findChildren(QScrollArea) for d in dialogs[1:-1])
     finally:
         for dialog in dialogs:
             dialog.close()
