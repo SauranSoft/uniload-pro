@@ -624,11 +624,12 @@ class UniLoadV13Window(QMainWindow):
         worker.worker_failed.connect(self._on_worker_failed)
 
         self._active_worker = worker
+        worker.start()
+        # Only a started worker counts as a running download, which enables Pause and Cancel
         self._update_command_buttons()
         self.btn_pause.setFocus()
         play_ui_sound("start")
         self._show_status_message(tr("main.starting"))
-        worker.start()
 
     def import_urls_file(self) -> None:
         """Import a text file of links and run BatchDownloadWorker."""
@@ -670,11 +671,12 @@ class UniLoadV13Window(QMainWindow):
         worker.worker_failed.connect(self._on_worker_failed)
 
         self._active_worker = worker
+        worker.start()
+        # Only a started worker counts as a running download, which enables Pause and Cancel
         self._update_command_buttons()
         self.btn_pause.setFocus()
         play_ui_sound("start")
         self._show_status_message(tr("main.batch.starting", count=len(urls)))
-        worker.start()
 
     def toggle_pause_active(self) -> None:
         """Pause or resume the currently running download worker."""
