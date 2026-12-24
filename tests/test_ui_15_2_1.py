@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QAction
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMenu
 
 import uniload_ui.downloads_table as table_module
@@ -322,9 +321,9 @@ def test_a_pause_during_the_check_of_the_link_is_shown(
     wait(lambda: window._active_task_id is not None)
     window.toggle_pause_active()
     may_answer.set()
-    wait(lambda: window.manager.list_history()[0].filename == "data.bin")
-    QTest.qWait(300)  # The engine tells now that it begins
-    assert first_row(window)[:2] == ["data.bin", "Пауза"]
+    # The engine still tells that it begins, and the row gets its name with that
+    wait(lambda: first_row(window)[0] == "data.bin")
+    assert first_row(window)[1] == "Пауза"
     assert "Продолжить" in table_menu(window, monkeypatch)
     window.refresh_history()
     assert first_row(window)[:2] == ["data.bin", "Пауза"]
