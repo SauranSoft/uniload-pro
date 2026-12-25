@@ -227,6 +227,21 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
+        "15.2.2\n"
+        "• Without internet a file, a video and a list of links do not fail. The program "
+        "shows Waiting for the internet and goes on by itself when the connection is back.\n"
+        "• A video survives short breaks. Its temporary files no longer appear in your "
+        "folder.\n"
+        "• Cancel stops the conversion to MP3 and the joining of a video at once, and so does "
+        "closing the program.\n"
+        "• A live stream gets a clear refusal: only finished recordings are downloaded.\n"
+        "• VPN programs that set a proxy in Windows work.\n"
+        "• A web page without a video is not saved in place of a file, and the program names "
+        "the reason.\n"
+        "• Links of file hosts that work only once are downloaded.\n"
+        "• An address can be typed without https://, and a link to .m3u8 gives a video.\n"
+        "• File names in Cyrillic and names with spaces are kept whole.\n"
+        "\n"
         "15.2.1\n"
         "• If the file on the server is replaced, the program downloads the new version from the "
         "start and tells you. Before, parts of two versions could be joined.\n"

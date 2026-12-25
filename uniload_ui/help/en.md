@@ -25,7 +25,7 @@ Press F1 in any window of the program to open Help at the topic for that window.
 
 The New download window opens from the Check and download button, from Enter in the link field, or with Ctrl+N.
 
-1. Paste the link and select Check or press Enter. Enter in the link field only checks the link; it does not start the download.
+1. Paste the link and select Check or press Enter. You can leave out `https://`. Enter in the link field only checks the link; it does not start the download.
 2. The program contacts the server and shows the file name, size, destination folder and download mode.
 3. Select Start download.
 
@@ -44,7 +44,11 @@ If the server publishes a checksum for the file, the program compares the downlo
 - Video — video with sound, saved as MP4;
 - Audio — sound only: MP3 at 320 or 192 kbit/s, or uncompressed WAV, as chosen in the quality list.
 
-The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded. Private and removed videos are skipped and listed with the reasons at the end. The list stays in the download details. If the connection is gone altogether, the playlist stops; Download again continues it.
+The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded. Private and removed videos are skipped and listed with the reasons at the end. The list stays in the download details. If the site stops answering, the playlist stops; Download again continues it.
+
+Live streams are not recorded. Try again when the stream is over and the site has saved it.
+
+**Web page.** If a page has no video, the program says so and saves nothing. To save the page itself, open it in a browser and press Ctrl+S.
 
 The first video download may take longer than usual: the program downloads FFmpeg once and checks its checksum. See [Components](#components).
 
@@ -94,6 +98,8 @@ On temporary server errors the program retries up to 5 times with pauses. If the
 
 ## If a download was interrupted
 <!-- id: resume -->
+
+**No internet.** The program shows Waiting for the internet and waits as long as it takes. When the connection is back, the download goes on by itself; a video and a list of links wait in the same way. If there is internet but the site does not answer, the program reports the error and goes on with the next link of the list.
 
 A lost connection, a refusal by the server, a shutdown or closing the program does not erase what has been downloaded. The program keeps the parts of the file for 7 days.
 
@@ -293,13 +299,17 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 
 **"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser. An interrupted download can continue from it: see [If a download was interrupted](#resume).
 
-**Downloads often break off.** The program continues from where the connection broke and gives up only after five failed attempts in a row. The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
+**Downloads often break off.** The program continues from where the connection broke and gives up only after five failed attempts in a row. Time without internet does not count. The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
 
 **"Connection to the internal address … was blocked".** Home network protection was triggered. It cannot be turned off. If it is your own device, get the file with File Explorer or a browser.
 
 **"Download history restored".** The history file was damaged or lost, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. A damaged file stays beside it as `state.damaged-….db` and can be deleted. The program keeps the last three of them.
 
 **"Another program is using the file with the history and settings".** This usually happens during a backup, or if `state.db` is open in another program. Downloads go on, and the program saves their records as soon as the file is free. Settings, removing entries and clearing the list have to be repeated.
+
+**"The server did not tell the size of the file…".** The file has been downloaded, but there is nothing to compare its length with: a connection lost at the end would look the same. Open the file and check that it is whole.
+
+**VPN and proxy.** The program takes the proxy from the Windows settings. It does not read automatic configuration (PAC) files: in that case enter the address of the proxy in Windows by hand.
 
 **"Not enough disk space".** A file needs as much space as is left to download, and a margin for joining the parts: the size of one part and another 64 MB. The size of a video is not known in advance, so it needs at least 500 MB. If the download folder is on another drive, both drives need the space: until the download ends, the parts are on the system drive. Free up space or choose a folder on another drive.
 
@@ -322,7 +332,7 @@ The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste
 | Unfinished parts (kept for 7 days) and finished files that could not be moved | `staging` folder |
 | FFmpeg and Deno installed by the program | `bin` folder |
 | yt-dlp updates | `components\yt-dlp` folder |
-| Downloaded installer of a new version | `updates` folder |
+| Downloaded installer of a new version (deleted at the next start) | `updates` folder |
 
 Links are masked in the log: access keys and their parameters are not written.
 
@@ -330,7 +340,8 @@ The program itself only goes online:
 
 - to your links;
 - to download or check components (FFmpeg with the first video download; the others only when you ask in the Components window);
-- when you check for program updates.
+- when you check for program updates;
+- after a lost connection, to find out whether there is internet: to the page `www.msftconnecttest.com`, which Windows itself uses, or, if it cannot be reached, to `github.com`.
 
 No information about you or your computer is collected or sent.
 
