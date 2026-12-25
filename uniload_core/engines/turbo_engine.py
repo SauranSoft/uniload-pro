@@ -78,6 +78,7 @@ from uniload_core.storage import (
     retry_while_busy,
     staging_dir_for,
 )
+from uniload_core.system_proxy import as_curl_proxies, proxy_for
 
 logger = logging.getLogger(__name__)
 
@@ -877,12 +878,7 @@ class TurboEngine:
 
     # --- Requests -----------------------------------------------------------------------
 
-    async def _prepare_request(
-        self,
-        session: AsyncSession,
-        url: str,
-        context: RequestContext,
-    ) -> str:
+    async def _prepare_request(self, session: AsyncSession, url: str, proxy: str | None) -> str:
         """Validate a URL against SSRF and pin the session's DNS to the verified addresses.
 
         DNS work runs in a worker thread so it never blocks the event loop. With a proxy
@@ -892,18 +888,19 @@ class TurboEngine:
             prepare_request_target,
             url,
             allow_private_ips=self._config.allow_private_ips,
-            via_proxy=bool(context.proxy),
+            via_proxy=proxy is not None,
         )
         apply_resolve_pins(session, pins)
         return validated
 
-    async def _follow_redirect(self, current_url: str, location: str) -> str:
+    async def _follow_redirect(self, current_url: str, location: str, proxy: str | None) -> str:
         """Validate a redirect hop (SSRF + HTTPS downgrade) off the event loop."""
         return await run_detached(
             validate_redirect,
             current_url,
             location,
             allow_private_ips=self._config.allow_private_ips,
+            via_proxy=proxy is not None,
         )
 
     @asynccontextmanager
@@ -917,7 +914,8 @@ class TurboEngine:
             headers["Range"] = f"bytes={byte_range}"
         for _ in range(self._config.max_redirects + 1):
             await job.controller.wait_if_paused_async()
-            url = await self._prepare_request(session, url, context)
+            proxy = proxy_for(url, context.proxy)
+            url = await self._prepare_request(session, url, proxy)
             async with session.stream(
                 "GET",
                 url,
@@ -925,13 +923,14 @@ class TurboEngine:
                 allow_redirects=False,
                 timeout=(self._config.connect_timeout_sec, self._config.sock_read_timeout_sec),
                 verify=True,
+                proxies=as_curl_proxies(proxy),
             ) as resp:
                 status = int(resp.status_code)
                 if status in _REDIRECT_STATUSES:
                     location = resp.headers.get("location")
                     if not location:
                         raise EngineError(tr("core.turbo.bad_redirect"))
-                    next_url = await self._follow_redirect(url, location)
+                    next_url = await self._follow_redirect(url, location, proxy)
                     headers = strip_credentials_on_redirect(headers, url, next_url)
                     url = next_url
                     continue
@@ -956,12 +955,10 @@ class TurboEngine:
 
     @asynccontextmanager
     async def _open_session(self, job: _Job) -> AsyncIterator[AsyncSession]:
-        """Open a session that looks like a browser, with the cookies and proxy of the task."""
+        """Open a session that looks like a browser, with the cookies of the task."""
         context = job.task.context
-        proxies: Any = {"http": context.proxy, "https": context.proxy} if context.proxy else None
         async with AsyncSession(
             impersonate=context.impersonate or self._config.impersonate_profile,
-            proxies=proxies,
         ) as session:
             apply_scoped_cookies(session, job.url, context.cookies)
             yield session

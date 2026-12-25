@@ -10,6 +10,9 @@ the point of connection:
   the original hostname, because the HTTP clients pass it separately as SNI.
 * curl_cffi handler (browser impersonation): redirects are followed manually, each hop is
   validated and its DNS pinned via CURLOPT_RESOLVE, credentials are dropped on origin change.
+* The proxy of Windows, usually a VPN program on this computer: connections to it are allowed,
+  but it would also open addresses of the home network, so then the address of every request
+  is checked as well.
 
 Enforcement is active only while a guarded YoutubeDL is open with protection enabled, so the
 rest of the process (and LAN mode) is unaffected. If yt-dlp internals change so the guard
@@ -18,10 +21,12 @@ cannot be installed, guarded sessions refuse to start (fail closed).
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import socket
 import threading
+import urllib.error
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -30,17 +35,26 @@ from pathlib import Path
 from typing import Any, Final
 
 import curl_cffi.requests
+import requests
 import yt_dlp
 from curl_cffi.requests.errors import RequestsError
+from yt_dlp.networking.exceptions import TransportError
 
 from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
     SecurityError,
+    check_ssrf_host,
     is_forbidden_ip_text,
     prepare_request_target,
     strip_credentials_on_redirect,
     validate_redirect,
+)
+from uniload_core.system_proxy import (
+    as_curl_proxies,
+    direct_hosts,
+    system_proxies,
+    system_proxy,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,6 +156,39 @@ def _patch_attr(module: Any, attr: str) -> None:
     setattr(module, attr, _wrap_connect(current))
 
 
+def _check_target(url: str) -> None:
+    """Refuse an address of the internal network that the proxy would open for a site."""
+    with _state_lock:
+        if not _enforcing_sessions or not _allowed_endpoints:
+            return
+    parts = urllib.parse.urlsplit(url)
+    default_port = 443 if parts.scheme.lower() in {"https", "wss"} else 80
+    try:
+        check_ssrf_host(parts.hostname or "", parts.port or default_port, via_proxy=True)
+    except ValueError as exc:
+        raise SSRFConnectionBlocked(tr("core.guard.request_blocked", error=exc)) from exc
+
+
+def _check_before(
+    owner: Any, name: str, url_of: Callable[[Any], str], error: Callable[[OSError], Exception]
+) -> None:
+    """Make a method that sends one request check its address first."""
+    original = getattr(owner, name)
+    if getattr(original, "__uniload_guard__", False):
+        return
+
+    @functools.wraps(original)
+    def guarded(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            _check_target(url_of(request))
+        except SSRFConnectionBlocked as exc:
+            raise error(exc) from exc
+        return original(self, request, *args, **kwargs)
+
+    guarded.__uniload_guard__ = True  # type: ignore[attr-defined]
+    setattr(owner, name, guarded)
+
+
 def install_guard() -> None:
     """Hook yt-dlp's connection functions once per process (idempotent)."""
     global _installed, _install_error
@@ -150,7 +197,7 @@ def install_guard() -> None:
             return
         try:
             import urllib3.util.connection as urllib3_connection
-            from yt_dlp.networking import _helper, _urllib
+            from yt_dlp.networking import _helper, _requests, _urllib, _websockets
 
             _patch_attr(urllib3_connection, "create_connection")
             _patch_attr(_urllib, "create_connection")
@@ -163,6 +210,25 @@ def install_guard() -> None:
                     _patch_attr(module, "create_connection")
             if not hasattr(_helper, "create_connection"):
                 raise AttributeError("yt_dlp.networking._helper.create_connection missing")
+            _check_before(
+                _requests.RequestsHTTPAdapter,
+                "send",
+                lambda request: str(request.url),
+                requests.exceptions.ConnectionError,
+            )
+            for method in ("http_open", "https_open"):
+                _check_before(
+                    _urllib.HTTPHandler,
+                    method,
+                    lambda request: str(request.get_full_url()),
+                    urllib.error.URLError,
+                )
+            _check_before(
+                _websockets.WebsocketsRH,
+                "_send",
+                lambda request: str(request.url),
+                lambda exc: TransportError(cause=exc),
+            )
             _installed = True
         except (ImportError, AttributeError) as exc:
             _install_error = str(exc)
@@ -178,9 +244,10 @@ def guard_is_available() -> bool:
 @contextmanager
 def _enforcement(enabled: bool, proxy: str | None) -> Iterator[None]:
     global _enforcing_sessions
-    endpoint = _proxy_endpoint(proxy) if proxy else None
+    proxies = {proxy} if proxy else set(system_proxies().values())
+    endpoints = set(filter(None, map(_proxy_endpoint, proxies)))
     with _state_lock:
-        if endpoint is not None:
+        for endpoint in endpoints:
             _allowed_endpoints[endpoint] += 1
         if enabled:
             _enforcing_sessions += 1
@@ -190,7 +257,7 @@ def _enforcement(enabled: bool, proxy: str | None) -> Iterator[None]:
         with _state_lock:
             if enabled:
                 _enforcing_sessions -= 1
-            if endpoint is not None:
+            for endpoint in endpoints:
                 _allowed_endpoints[endpoint] -= 1
                 if _allowed_endpoints[endpoint] <= 0:
                     del _allowed_endpoints[endpoint]
@@ -213,17 +280,23 @@ class _GuardedCurlSession(curl_cffi.requests.Session):
         response: Any = None
         for _ in range(max_redirects + 1):
             try:
-                validated, pins = prepare_request_target(current_url, allow_private_ips=False)
+                proxy = system_proxy(current_url)
+                validated, pins = prepare_request_target(
+                    current_url, allow_private_ips=False, via_proxy=proxy is not None
+                )
             except SecurityError as exc:
                 raise RequestsError(tr("core.guard.request_blocked", error=exc)) from exc
             apply_resolve_pins(self, pins)
+            kwargs["proxies"] = as_curl_proxies(proxy)
             response = super().request(method, validated, *args, **kwargs)
             status = int(response.status_code)
             location = response.headers.get("location")
             if status not in _REDIRECT_STATUSES or not location:
                 return response
             try:
-                next_url = validate_redirect(validated, location, allow_private_ips=False)
+                next_url = validate_redirect(
+                    validated, location, allow_private_ips=False, via_proxy=proxy is not None
+                )
             except SecurityError as exc:
                 response.close()
                 raise RequestsError(tr("core.guard.redirect_blocked", error=exc)) from exc
@@ -305,6 +378,17 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         self._uniload_enforce = enforce_ssrf
         self._uniload_on_entry_error = on_entry_error
         super().__init__(params)
+
+    @functools.cached_property
+    def proxies(self) -> dict[str, str]:
+        """Use the proxy of the system in the same form as the other engine."""
+        if self.params.get("proxy") is not None:
+            return dict(super().proxies)
+        found = system_proxies()
+        if found:
+            # With this key yt-dlp also asks Windows for which sites the proxy is not used
+            found["no"] = direct_hosts()
+        return found
 
     def process_ie_result(
         self, ie_result: Any, download: bool = True, extra_info: Any = None

@@ -316,6 +316,12 @@ MESSAGES: Final[dict[str, str]] = {
     "core.inspect.audio_format": "Аудио {bitrate} ({ext})",
     "core.inspect.http_rejected": "Сервер тексеру сұрауын қабылдамады (HTTP {status}).",
     "core.too_many_redirects": "Бағыттаулардың ең көп саны асып кетті.",
+    "core.inspect.page_without_video": (
+        "Сілтеме веб-бетті ашады, ал онда бейне табылмады. Файлдың тікелей сілтемесі керек."
+    ),
+    "core.inspect.page_video_failed": (
+        "Сілтеме веб-бетті ашады, одан бейнені алу мүмкін болмады: {reason}"
+    ),
     "core.inspect.media_network_error": "Медиа сілтемесін талдау кезінде желі қатесі: {error}",
     "core.import.not_found": "Файл табылмады: {path}",
     "core.import.too_large": "Тізім файлы тым үлкен (ең көбі {max_mb} МБ).",

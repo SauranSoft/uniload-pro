@@ -93,6 +93,11 @@ def mime_type(content_type: str | None) -> str | None:
     return (content_type or "").split(";", 1)[0].strip().lower() or None
 
 
+def is_html(content_type: str | None) -> bool:
+    """True if a reply is a web page."""
+    return mime_type(content_type) in _HTML_TYPES
+
+
 def file_date(headers: Mapping[str, Any]) -> str | None:
     """Return Last-Modified, unless the server puts the current time there."""
     modified = headers.get("last-modified")

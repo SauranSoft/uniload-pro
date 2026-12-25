@@ -101,6 +101,10 @@ class InvalidURLError(SecurityError):
     """Raised when a URL is malformed, uses a forbidden scheme, or cannot be resolved."""
 
 
+class HostNotFoundError(InvalidURLError):
+    """Raised when nobody knows the address of a site, which also happens without a network."""
+
+
 class SSRFBlockedError(SecurityError):
     """Raised when a URL resolves to a local, private, or non-global network address."""
 
@@ -190,10 +194,13 @@ def _split_url(url: str) -> urllib.parse.SplitResult:
         raise _bad_host_error(address.rpartition("@")[2]) from exc
 
 
-def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False) -> str:
+def check_ssrf_host(
+    hostname: str, port: int, *, allow_private_ips: bool = False, via_proxy: bool = False
+) -> str:
     """Verify that a hostname and all its resolved IPs are safe global destinations.
 
-    Returns the normalized ASCII hostname when validation succeeds.
+    Returns the normalized ASCII hostname when validation succeeds. A proxy resolves names
+    itself, so a name that is unknown here may still be good.
     """
     ascii_host = _normalize_ascii_hostname(hostname)
 
@@ -213,7 +220,11 @@ def check_ssrf_host(hostname: str, port: int, *, allow_private_ips: bool = False
             raise SSRFBlockedError(tr("security.internal_address", host=literal_ip))
         return ascii_host
 
-    _resolve_checked_ips(ascii_host, port)
+    try:
+        _resolve_checked_ips(ascii_host, port)
+    except HostNotFoundError:
+        if not via_proxy:
+            raise
     return ascii_host
 
 
@@ -222,12 +233,12 @@ def _resolve_checked_ips(ascii_host: str, port: int) -> list[str]:
     try:
         addr_infos = socket.getaddrinfo(ascii_host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise InvalidURLError(tr("security.dns_failed", host=ascii_host)) from exc
+        raise HostNotFoundError(tr("security.dns_failed", host=ascii_host)) from exc
     except OSError as exc:
-        raise InvalidURLError(tr("security.dns_failed", host=ascii_host)) from exc
+        raise HostNotFoundError(tr("security.dns_failed", host=ascii_host)) from exc
 
     if not addr_infos:
-        raise InvalidURLError(tr("security.dns_failed", host=ascii_host))
+        raise HostNotFoundError(tr("security.dns_failed", host=ascii_host))
 
     safe_ips: list[str] = []
     for _, _, _, _, sockaddr in addr_infos:
@@ -295,7 +306,9 @@ def prepare_request_target(
     proxy resolves names itself, so the URL is checked but not pinned.
     """
     if via_proxy or allow_private_ips:
-        validated = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=True)
+        validated = validate_url(
+            url, allow_private_ips=allow_private_ips, resolve_dns=True, via_proxy=via_proxy
+        )
         return validated, []
     validated = validate_url(url, allow_private_ips=False, resolve_dns=False)
     return validated, build_resolve_pins(validated, allow_private_ips=False)
@@ -391,6 +404,7 @@ def validate_url(
     *,
     allow_private_ips: bool = False,
     resolve_dns: bool = True,
+    via_proxy: bool = False,
 ) -> str:
     """Validate and normalize an HTTP/HTTPS URL with SSRF protection.
 
@@ -431,6 +445,7 @@ def validate_url(
             hostname,
             effective_port,
             allow_private_ips=allow_private_ips,
+            via_proxy=via_proxy,
         )
     else:
         ascii_host = _normalize_ascii_hostname(hostname)
@@ -453,6 +468,7 @@ def validate_redirect(
     next_url: str,
     *,
     allow_private_ips: bool = False,
+    via_proxy: bool = False,
 ) -> str:
     """Validate a redirect target against SSRF and HTTPS-to-HTTP downgrade."""
     prev_scheme = urllib.parse.urlsplit(previous_url).scheme.lower()
@@ -462,6 +478,7 @@ def validate_redirect(
         resolved_target,
         allow_private_ips=allow_private_ips,
         resolve_dns=True,
+        via_proxy=via_proxy,
     )
     next_scheme = urllib.parse.urlsplit(validated_next).scheme.lower()
     if prev_scheme == "https" and next_scheme == "http":
@@ -616,6 +633,11 @@ def sanitize_folder_name(raw_name: str, *, fallback: str = "unknown_source") -> 
     if _is_reserved_device_name(cleaned) and not cleaned.startswith("_"):
         return f"_{cleaned}"
     return cleaned
+
+
+def is_attachment(header_value: str | None) -> bool:
+    """True if a Content-Disposition header asks browsers to save the reply as a file."""
+    return (header_value or "").split(";", 1)[0].strip().lower() == "attachment"
 
 
 def extract_filename_from_disposition(header_value: str | None) -> str | None:

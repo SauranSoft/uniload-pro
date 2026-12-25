@@ -291,15 +291,14 @@ async def test_html_page_offered_to_ytdlp_even_without_format_fetch(
     inspector = LinkInspector(config=_lan_config())
     calls: list[str] = []
 
-    async def _fake_fallback(url: str, context: object, *, requested_mode: str) -> None:
-        del context, requested_mode
+    def _found(url: str, _context: object) -> dict[str, object]:
         calls.append(url)
-        return None
+        return {"title": "Clip", "extractor_key": "Generic", "url": f"{base}/clip.mp4"}
 
-    monkeypatch.setattr(inspector, "_try_probe_media_fallback", _fake_fallback)
+    monkeypatch.setattr(inspector, "_extract_ytdlp_info_sync", _found)
     result = await inspector.inspect(f"{base}/page.html", fetch_media_formats=False)
-    assert calls, "yt-dlp fallback must be attempted for HTML pages"
-    assert result.engine == EngineKind.TURBO
+    assert calls, "yt-dlp must be asked about HTML pages"
+    assert result.engine == EngineKind.MEDIA
 
 
 # --- Engines -----------------------------------------------------------------------

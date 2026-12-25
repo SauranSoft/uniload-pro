@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import yt_dlp
-from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.networking.exceptions import RequestError, TransportError
 
 from uniload_core.components import ComponentManager
 from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
@@ -50,6 +50,7 @@ from uniload_core.storage import (
     ensure_disk_space,
     max_name_length_for_dir,
 )
+from uniload_core.system_proxy import proxy_for
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
 from uniload_core.ytdlp_guard import PlaylistStoppedError, open_youtube_dl
 
@@ -128,7 +129,7 @@ def apply_context_cookies(
     return installed
 
 
-def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+def error_chain(exc: BaseException) -> Iterator[BaseException]:
     """Yield an error and everything that led to it, including what yt-dlp keeps aside."""
     queue: list[object] = [exc]
     seen: set[int] = set()
@@ -267,10 +268,12 @@ class MediaEngine:
         item_count: int = 1,
     ) -> DownloadTask:
         """The download itself; see download_sync."""
+        url = probe.final_url or task.url
         validated_url = validate_url(
-            probe.final_url or task.url,
+            url,
             allow_private_ips=self._config.allow_private_ips,
             resolve_dns=True,
+            via_proxy=proxy_for(url, task.context.proxy) is not None,
         )
 
         throttler = ProgressThrottler(
@@ -376,7 +379,7 @@ class MediaEngine:
         def _on_entry_error(index: int | None, title: str, exc: Exception) -> None:
             nonlocal blocked_reason, stop_reason, offline_entries
             _stop_if_cancelled()
-            chain = list(_error_chain(exc))
+            chain = list(error_chain(exc))
             if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
                 stop_reason = tr("core.disk.full")
                 raise PlaylistStoppedError(stop_reason) from exc
@@ -593,7 +596,7 @@ class MediaEngine:
             if controller.wipe_on_cancel:
                 self._cleanup_partial_files(partial_candidates)
             raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
-        except yt_dlp.utils.DownloadError as exc:
+        except (yt_dlp.utils.DownloadError, RequestError) as exc:
             if controller.is_cancelled:
                 task.status = TaskStatus.CANCELLED
                 task.error_message = tr("core.operation_cancelled")

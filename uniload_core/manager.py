@@ -41,7 +41,7 @@ from uniload_core.engines.cancellation import (
 )
 from uniload_core.error_text import describe_error
 from uniload_core.i18n import set_language, tr
-from uniload_core.inspector import InspectionError, LinkInspector
+from uniload_core.inspector import InspectionError, LinkInspector, WebPageError
 from uniload_core.models import (
     BatchSummary,
     DownloadTask,
@@ -456,15 +456,21 @@ class DownloadManager:
         self, link: str, task: DownloadTask, controller: DownloadController
     ) -> ProbeResult:
         """Ask the server what the link leads to; Cancel does not wait for the answer."""
-        return await until_cancelled(
-            self._inspector.inspect(
-                link,
-                context=task.context,
-                requested_mode=task.requested_mode,
-                fetch_media_formats=False,
-            ),
-            controller,
-        )
+        try:
+            return await until_cancelled(
+                self._inspector.inspect(
+                    link,
+                    context=task.context,
+                    requested_mode=task.requested_mode,
+                    fetch_media_formats=False,
+                ),
+                controller,
+            )
+        except WebPageError as exc:
+            if not self.saved_bytes(task.task_id):
+                raise
+            # It used to be a file, so this is more likely the login page of a network
+            raise EngineError(tr("core.turbo.page_instead")) from exc
 
     def _apply_probe(self, task: DownloadTask, probe: ProbeResult) -> None:
         """Write to the row what the server said about the link."""

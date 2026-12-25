@@ -10,6 +10,7 @@ from typing import Any, Final
 
 import yt_dlp
 from curl_cffi.requests import AsyncSession
+from yt_dlp.networking.exceptions import RequestError
 
 from uniload_core.config import (
     DEFAULT_ACCEPT_LANGUAGE,
@@ -19,9 +20,13 @@ from uniload_core.config import (
     CoreConfig,
 )
 from uniload_core.engines.cancellation import run_detached
-from uniload_core.engines.media_engine import apply_context_cookies, build_ytdlp_http_headers
-from uniload_core.error_text import describe_error
-from uniload_core.file_marks import FileMarks, parse_server_checksum
+from uniload_core.engines.media_engine import (
+    apply_context_cookies,
+    build_ytdlp_http_headers,
+    error_chain,
+)
+from uniload_core.error_text import describe_error, describe_media_error
+from uniload_core.file_marks import FileMarks, is_html, parse_server_checksum
 from uniload_core.i18n import tr
 from uniload_core.models import (
     EngineKind,
@@ -32,9 +37,9 @@ from uniload_core.models import (
 )
 from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
 from uniload_core.security import (
-    SecurityError,
     extract_filename_from_disposition,
     host_matches_any,
+    is_attachment,
     prepare_request_target,
     sanitize_filename,
     sanitize_folder_name,
@@ -45,6 +50,7 @@ from uniload_core.security import (
     validate_url,
 )
 from uniload_core.storage import classify_media_category
+from uniload_core.system_proxy import as_curl_proxies, proxy_for
 from uniload_core.ytdlp_guard import open_youtube_dl
 
 logger = logging.getLogger(__name__)
@@ -90,6 +96,18 @@ _AUDIO_FIRST_HOSTS: Final[frozenset[str]] = frozenset(
 
 class InspectionError(RuntimeError):
     """Raised when a URL cannot be inspected safely."""
+
+
+class WebPageError(InspectionError):
+    """The link leads to a web page without a video that can be downloaded."""
+
+
+class _NoMediaError(InspectionError):
+    """yt-dlp cannot get a video from an address; the text says why."""
+
+    def __init__(self, reason: str, *, is_ordinary_page: bool) -> None:
+        super().__init__(reason)
+        self.is_ordinary_page = is_ordinary_page
 
 
 def _media_site_key(info: dict[str, Any], fallback: str) -> str:
@@ -277,6 +295,7 @@ class LinkInspector:
             raw_url,
             allow_private_ips=self._config.allow_private_ips,
             resolve_dns=True,
+            via_proxy=proxy_for(raw_url, ctx.proxy) is not None,
         )
 
         if self.is_known_media_host(validated_url):
@@ -289,18 +308,13 @@ class LinkInspector:
 
         http_result = await self._probe_direct_http(validated_url, ctx)
 
-        # If server returned an HTML webpage instead of a direct file, test yt-dlp extractors
-        mime = (http_result.content_type or "").split(";", 1)[0].strip().lower()
-        is_html_page = mime in {"text/html", "application/xhtml+xml"}
-        if is_html_page:
-            media_probe = await self._try_probe_media_fallback(
+        # A web page is never what somebody wants to have as a file, but it may have a video
+        if is_html(http_result.content_type) and not http_result.is_attachment:
+            return await self._probe_media_on_page(
                 http_result.final_url,
                 ctx,
                 requested_mode=requested_mode,
             )
-            if media_probe is not None:
-                return media_probe
-
         return http_result
 
     async def _probe_direct_http(
@@ -310,13 +324,8 @@ class LinkInspector:
     ) -> ProbeResult:
         """Probe a direct HTTP/HTTPS resource with manual SSRF-safe redirect checks."""
         current_url = validated_url
-        proxies: Any = (
-            {"http": context.proxy, "https": context.proxy} if context.proxy else None
-        )
-
         async with AsyncSession(
             impersonate=context.impersonate or self._config.impersonate_profile,
-            proxies=proxies,
         ) as session:
             apply_scoped_cookies(session, validated_url, context.cookies)
             probe_headers = _build_request_headers(context, include_range_probe=True)
@@ -324,7 +333,7 @@ class LinkInspector:
                 session,
                 current_url,
                 probe_headers,
-                via_proxy=bool(context.proxy),
+                own_proxy=context.proxy,
             )
 
             # Retry without Range if server rejects single-byte range probe (416/400/501)
@@ -334,7 +343,7 @@ class LinkInspector:
                     session,
                     final_url,
                     plain_headers,
-                    via_proxy=bool(context.proxy),
+                    own_proxy=context.proxy,
                 )
 
         if status_code >= 400:
@@ -386,6 +395,7 @@ class LinkInspector:
             server_checksum_algo=checksum_algo,
             server_checksum_value=checksum_value,
             requires_single_thread=requires_single,
+            is_attachment=is_attachment(content_disposition),
         )
 
     async def _send_probe_request(
@@ -394,17 +404,18 @@ class LinkInspector:
         start_url: str,
         headers: dict[str, str],
         *,
-        via_proxy: bool = False,
+        own_proxy: str | None = None,
     ) -> tuple[int, dict[str, str], str]:
         """Follow redirects manually while validating every hop and streaming zero body."""
         current_url = start_url
         hop_headers = dict(headers)
         for _ in range(self._config.max_redirects + 1):
+            proxy = proxy_for(current_url, own_proxy)
             current_url, pins = await run_detached(
                 prepare_request_target,
                 current_url,
                 allow_private_ips=self._config.allow_private_ips,
-                via_proxy=via_proxy,
+                via_proxy=proxy is not None,
             )
             apply_resolve_pins(session, pins)
             async with session.stream(
@@ -414,6 +425,7 @@ class LinkInspector:
                 allow_redirects=False,
                 timeout=self._config.probe_timeout_sec,
                 verify=True,
+                proxies=as_curl_proxies(proxy),
             ) as resp:
                 status_code = int(resp.status_code)
                 resp_headers = {
@@ -428,6 +440,7 @@ class LinkInspector:
                         current_url,
                         location,
                         allow_private_ips=self._config.allow_private_ips,
+                        via_proxy=proxy is not None,
                     )
                     hop_headers = strip_credentials_on_redirect(
                         hop_headers, current_url, next_url
@@ -465,11 +478,10 @@ class LinkInspector:
                 site_key=site_key,
             )
 
-        info = await run_detached(
-            self._extract_ytdlp_info_sync,
-            validated_url,
-            context,
-        )
+        try:
+            info = await run_detached(self._extract_ytdlp_info_sync, validated_url, context)
+        except _NoMediaError:
+            info = None  # The download will ask again and tell the reason
         if not info:
             return ProbeResult(
                 source_url=validated_url,
@@ -509,26 +521,24 @@ class LinkInspector:
             playlist_count=playlist_count,
         )
 
-    async def _try_probe_media_fallback(
+    async def _probe_media_on_page(
         self,
         url: str,
         context: RequestContext,
         *,
         requested_mode: str,
-    ) -> ProbeResult | None:
-        """Attempt yt-dlp extraction on an unknown HTML page; ignore generic web pages."""
+    ) -> ProbeResult:
+        """Look for a video on a web page; raise WebPageError with the reason without one."""
         try:
             info = await run_detached(self._extract_ytdlp_info_sync, url, context)
-        except (InspectionError, SecurityError):
-            return None
+        except _NoMediaError as exc:
+            if exc.is_ordinary_page:
+                raise WebPageError(tr("core.inspect.page_without_video")) from exc
+            raise WebPageError(tr("core.inspect.page_video_failed", reason=exc)) from exc
 
-        if not info:
-            return None
-
-        extractor_key = str(info.get("extractor_key") or "").lower()
         formats = _extract_ytdlp_formats(info)
-        if extractor_key == "generic" and not formats:
-            return None
+        if not formats and not info.get("entries") and not info.get("url"):
+            raise WebPageError(tr("core.inspect.page_without_video"))
 
         title = str(info.get("title") or _derive_site_key(url)).strip()
         category = (
@@ -551,7 +561,7 @@ class LinkInspector:
         self,
         url: str,
         context: RequestContext,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Run yt-dlp metadata extraction synchronously inside a worker thread."""
         ydl_opts: dict[str, Any] = {
             "quiet": True,
@@ -573,16 +583,21 @@ class LinkInspector:
                 if context.cookies:
                     apply_context_cookies(ydl.cookiejar, url, context.cookies)
                 extracted = ydl.extract_info(url, download=False)
-        except yt_dlp.utils.DownloadError as exc:
+        except (yt_dlp.utils.DownloadError, RequestError) as exc:
             logger.info("yt-dlp probe declined %s: %s", sanitize_url_for_log(url), exc)
-            return None
+            is_ordinary_page = any(
+                isinstance(cause, yt_dlp.utils.UnsupportedError) for cause in error_chain(exc)
+            )
+            raise _NoMediaError(
+                describe_media_error(str(exc)), is_ordinary_page=is_ordinary_page
+            ) from exc
         except OSError as exc:
             raise InspectionError(
                 tr("core.inspect.media_network_error", error=describe_error(exc))
             ) from exc
 
         if not isinstance(extracted, dict):
-            return None
+            raise _NoMediaError(tr("media.error.unsupported"), is_ordinary_page=True)
         # Defense in depth: also reject extracted format/manifest URLs on private networks
         if enforce:
             validate_media_info_urls(extracted, allow_private_ips=False)

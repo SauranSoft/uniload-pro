@@ -299,6 +299,13 @@ MESSAGES: Final[dict[str, str]] = {
     "core.inspect.audio_format": "Аудио {bitrate} ({ext})",
     "core.inspect.http_rejected": "Сервер отклонил запрос проверки (HTTP {status}).",
     "core.too_many_redirects": "Превышено максимальное количество перенаправлений.",
+    "core.inspect.page_without_video": (
+        "По ссылке открывается веб-страница, и видео на ней не найдено. Нужна прямая ссылка на "
+        "файл."
+    ),
+    "core.inspect.page_video_failed": (
+        "По ссылке открывается веб-страница, видео с неё получить не удалось: {reason}"
+    ),
     "core.inspect.media_network_error": "Сетевая ошибка при анализе медиа-ссылки: {error}",
     "core.import.not_found": "Файл не найден: {path}",
     "core.import.too_large": "Файл списка слишком большой (максимум {max_mb} МБ).",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -177,7 +178,11 @@ def _scan_security_ast(py_file: Path, tree: ast.AST, source_text: str) -> list[s
     for bad_mod in sorted(FORBIDDEN_LEGACY_IMPORTS & imports):
         problems.append(f"{rel}: найден устаревший модуль '{bad_mod}'")
 
-    if "urllib.request" in imports:
+    # The only module allowed to ask urllib for something: the proxy settings of the system
+    is_proxy_reader = rel == "uniload_core/system_proxy.py" and not re.search(
+        r"urllib\.request\.(?!getproxies\(|proxy_bypass\()", source_text
+    )
+    if "urllib.request" in imports and not is_proxy_reader:
         problems.append(f"{rel}: найден разрозненный HTTP-клиент 'urllib.request'")
 
     if "nocheckcertificate" in source_text:

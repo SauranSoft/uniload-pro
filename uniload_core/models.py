@@ -105,6 +105,7 @@ class ProbeResult:
     is_playlist: bool = False
     playlist_count: int | None = None
     requires_single_thread: bool = False
+    is_attachment: bool = False  # The server asks to save the reply, even if it is a page
 
 
 @dataclass(frozen=True, slots=True)

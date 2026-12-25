@@ -306,6 +306,13 @@ MESSAGES: Final[dict[str, str]] = {
     "core.inspect.audio_format": "Audio {bitrate} ({ext})",
     "core.inspect.http_rejected": "The server rejected the inspection request (HTTP {status}).",
     "core.too_many_redirects": "Too many redirects.",
+    "core.inspect.page_without_video": (
+        "The link opens a web page, and no video was found on it. A direct link to the file is "
+        "needed."
+    ),
+    "core.inspect.page_video_failed": (
+        "The link opens a web page, and its video could not be reached: {reason}"
+    ),
     "core.inspect.media_network_error": "Network error while analyzing the media link: {error}",
     "core.import.not_found": "File not found: {path}",
     "core.import.too_large": "The link list file is too large (maximum {max_mb} MB).",

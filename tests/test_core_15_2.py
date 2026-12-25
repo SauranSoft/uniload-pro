@@ -580,7 +580,7 @@ def test_beta_testers_are_offered_the_final_release() -> None:
     assert not is_newer("15.2.0-beta.2", "15.2.0-beta.1")  # Betas are never offered
 
 
-def test_error_chain_survives_a_loop() -> None:
+def testerror_chain_survives_a_loop() -> None:
     first, second = ValueError("a"), ValueError("b")
     first.__cause__, second.__cause__ = second, first
-    assert list(media_engine._error_chain(first)) == [first, second]
+    assert list(media_engine.error_chain(first)) == [first, second]
