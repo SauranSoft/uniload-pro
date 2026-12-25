@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.server
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -15,10 +17,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yt_dlp
 from yt_dlp.extractor.common import InfoExtractor
 
 from tests.file_site import (
     OLD,
+    Answer,
     Folder,
     Site,
     busy_error,
@@ -29,6 +33,7 @@ from tests.file_site import (
     running_site,
 )
 from uniload_core import ytdlp_guard
+from uniload_core.child_processes import ProcessGroup
 from uniload_core.components import ComponentManager
 from uniload_core.config import CoreConfig
 from uniload_core.engines import DownloadController
@@ -354,3 +359,95 @@ def test_a_video_never_replaces_another_file(videos: DownloadManager, site: Site
     first.target_path.write_bytes(b"changed by the user")
     assert download(videos, site.url).status == TaskStatus.SKIPPED
     assert first.target_path.read_bytes() == b"changed by the user"
+
+
+# --- Cancel, exit and live streams (В3, В4) ------------------------------------------
+
+_SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+
+def test_cancel_ends_the_programs_that_ytdlp_has_started() -> None:
+    controller = DownloadController()
+    processes = ProcessGroup()
+    with (
+        controller.on_cancel(processes.stop),
+        ytdlp_guard.open_youtube_dl({"quiet": True}, enforce_ssrf=True, processes=processes),
+    ):
+        first = yt_dlp.utils.Popen(_SLEEPER)
+        controller.request_cancel()
+        assert first.wait(10) != 0
+        late = yt_dlp.utils.Popen(_SLEEPER)
+        assert late.wait(10) != 0
+
+
+def test_cancel_of_one_video_leaves_the_programs_of_another() -> None:
+    processes, others = ProcessGroup(), ProcessGroup()
+    with ytdlp_guard.open_youtube_dl({"quiet": True}, enforce_ssrf=True, processes=others):
+        process = yt_dlp.utils.Popen(_SLEEPER)
+        processes.stop()
+        assert process.poll() is None
+        others.stop()
+        assert process.wait(10) != 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects exist only in Windows")
+def test_a_crash_of_the_program_ends_its_ffmpeg(tmp_path: Path) -> None:
+    """The child holds a file open; the file can be deleted once the child is gone."""
+    held = tmp_path / "held.txt"
+    child = f"import time; f = open({str(held)!r}, 'w'); f.write('x'); f.flush(); time.sleep(60)"
+    program = (
+        "import os, subprocess, sys, time, pathlib\n"
+        "from uniload_core.child_processes import ProcessGroup\n"
+        f"ProcessGroup().add(subprocess.Popen([sys.executable, '-c', {child!r}]))\n"
+        f"held = pathlib.Path({str(held)!r})\n"
+        "while not held.exists(): time.sleep(0.05)\n"
+        "os._exit(3)\n"
+    )
+    assert subprocess.run([sys.executable, "-c", program], timeout=40, check=False).returncode == 3
+    deadline = time.monotonic() + 15
+    while held.exists():
+        assert time.monotonic() < deadline, "the child is still running"
+        try:
+            held.unlink()
+        except PermissionError:
+            time.sleep(0.1)
+
+
+@pytest.mark.parametrize("sign", [{"is_live": True}, {"live_status": "is_live"}])
+def test_a_live_stream_is_refused(
+    videos: DownloadManager, site: Site, sign: dict[str, Any]
+) -> None:
+    _VideoIE.extra = sign
+    task = download(videos, site.url)
+    assert task.error_message == tr("media.error.live")
+    assert site.ranges == []
+
+
+def _playlist(*pieces: str) -> Answer:
+    lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1"]
+    for piece in pieces:
+        lines += ["#EXTINF:1,", piece]
+    return 200, {"Content-Type": "application/vnd.apple.mpegurl"}, "\n".join(lines).encode()
+
+
+@pytest.mark.parametrize("is_growing", [True, False])
+def test_a_playlist_without_an_end_is_live_only_if_it_grows(
+    videos: DownloadManager, site: Site, is_growing: bool
+) -> None:
+    """Some sites forget the mark of the end in the playlists of finished videos."""
+
+    def answer(number: int) -> Answer:
+        if site.paths[-1] != "/data.bin":
+            return 200, {"Content-Type": "video/mp4"}, OLD
+        return _playlist("1.mp4", "2.mp4" if number and is_growing else "1.mp4?key=new")
+
+    site.on_request = answer
+    _VideoIE.extra = {"protocol": "m3u8_native", "fixup": "never"}
+    task = download(videos, site.url)
+    pieces = [path for path in site.paths if path != "/data.bin"]
+    if is_growing:
+        assert task.error_message == tr("media.error.live")
+        assert pieces == []
+    else:
+        assert task.error_message is None
+        assert len(pieces) == 2

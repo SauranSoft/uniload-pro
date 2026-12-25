@@ -68,6 +68,10 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.not_started": "the live stream or premiere has not started yet",
     "media.error.drm": "the video is copy-protected (DRM)",
     "media.error.login": "the site shows this video only after signing in",
+    "media.error.live": (
+        "this is a live stream, and the program downloads only finished recordings. Try again "
+        "when the stream is over and the site has saved it"
+    ),
     "media.error.unsupported": "no video that can be downloaded was found on this page",
     "media.error.no_format": "the site did not offer the video in the chosen quality",
     "media.error.unavailable": "the video is unavailable",

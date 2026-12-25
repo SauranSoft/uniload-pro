@@ -14,6 +14,7 @@ from typing import Any, Final
 import yt_dlp
 from yt_dlp.networking.exceptions import RequestError, TransportError
 
+from uniload_core.child_processes import ProcessGroup
 from uniload_core.components import ComponentManager
 from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
 from uniload_core.engines.base import (
@@ -57,7 +58,7 @@ from uniload_core.storage import (
 )
 from uniload_core.system_proxy import proxy_for
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
-from uniload_core.ytdlp_guard import PlaylistStoppedError, open_youtube_dl
+from uniload_core.ytdlp_guard import LiveStreamError, PlaylistStoppedError, open_youtube_dl
 
 logger = logging.getLogger(__name__)
 
@@ -367,6 +368,8 @@ class MediaEngine:
             """Block yt-dlp from fetching formats/manifests hosted on private networks."""
             nonlocal blocked_reason
             del incomplete
+            if info.get("is_live") or info.get("live_status") == "is_live":
+                raise LiveStreamError
             if not check_urls:
                 return None
             try:
@@ -537,16 +540,19 @@ class MediaEngine:
             final_files.append(moved)
             return moved
 
-        def _pause_before_retry(n: int) -> float:
+        def _sleep(seconds: float) -> None:
             """Wait instead of yt-dlp, which would not notice Cancel meanwhile."""
+            deadline = time.monotonic() + seconds
+            while (left := deadline - time.monotonic()) > 0:
+                _stop_if_cancelled()
+                time.sleep(min(left, 0.1))
+
+        def _pause_before_retry(n: int) -> float:
             delay = min(
                 self._config.base_retry_delay_sec * 2 ** min(n, _MAX_PAUSE_DOUBLINGS),
                 self._config.max_retry_delay_sec,
             )
-            deadline = time.monotonic() + delay
-            while (left := deadline - time.monotonic()) > 0:
-                _stop_if_cancelled()
-                time.sleep(min(left, 0.1))
+            _sleep(delay)
             return 0.0
 
         # Keep "<folder>/<extractor>/<name>" under MAX_PATH; ".part"/".f137" need extra room
@@ -627,13 +633,16 @@ class MediaEngine:
             force=True,
         )
 
+        processes = ProcessGroup()
         try:
-            with open_youtube_dl(
+            with controller.on_cancel(processes.stop), open_youtube_dl(
                 ydl_opts,
                 enforce_ssrf=check_urls,
                 proxy=task.context.proxy,
                 on_entry_error=_on_entry_error,
                 move_file=_move_file,
+                sleep=_sleep,
+                processes=processes,
             ) as ydl:
                 if task.context.cookies:
                     apply_context_cookies(ydl.cookiejar, validated_url, task.context.cookies)

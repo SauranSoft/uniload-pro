@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from uniload_core.config import PROGRESS_THROTTLE_SEC
 from uniload_core.i18n import tr
@@ -42,6 +43,20 @@ class DownloadController:
         self._wipe_on_cancel = False
         self._pause_started_at: float | None = None
         self._total_paused_seconds = 0.0
+        self._cancel_actions: list[Callable[[], None]] = []
+
+    @contextmanager
+    def on_cancel(self, action: Callable[[], None]) -> Iterator[None]:
+        """Run an action as soon as Cancel is pressed inside this block, from any thread."""
+        with self._lock:
+            self._cancel_actions.append(action)
+        if self.is_cancelled:
+            action()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._cancel_actions.remove(action)
 
     @property
     def is_cancelled(self) -> bool:
@@ -66,8 +81,11 @@ class DownloadController:
             if self._pause_started_at is not None:
                 self._total_paused_seconds += max(0.0, time.monotonic() - self._pause_started_at)
                 self._pause_started_at = None
+            actions = list(self._cancel_actions)
         self._cancel_event.set()
         self._run_event.set()
+        for action in actions:
+            action()
 
     def pause(self) -> None:
         """Pause active download workers."""

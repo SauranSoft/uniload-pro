@@ -25,7 +25,9 @@ import functools
 import logging
 import re
 import socket
+import subprocess
 import threading
+import time
 import urllib.error
 import urllib.parse
 from collections import Counter
@@ -41,6 +43,7 @@ from curl_cffi.requests.errors import RequestsError
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.postprocessor.movefilesafterdownload import MoveFilesAfterDownloadPP
 
+from uniload_core.child_processes import ProcessGroup
 from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
@@ -70,6 +73,10 @@ _allowed_endpoints: Counter[tuple[str, int]] = Counter()
 _install_lock = threading.Lock()
 _installed = False
 _install_error: str | None = None
+# What the session that runs in this thread has to know inside yt-dlp's own functions
+_current = threading.local()
+_TARGET_DURATION_RE: Final[re.Pattern[str]] = re.compile(r"#EXT-X-TARGETDURATION:(\d{1,4})")
+_MAX_LIVE_CHECK_SEC: Final[float] = 12.0
 # Deno chosen by the component manager (the program's own copy wins over others)
 _deno_path: str | None = None
 
@@ -190,6 +197,41 @@ def _check_before(
     setattr(owner, name, guarded)
 
 
+def _watch_processes() -> None:
+    """Make every process that yt-dlp starts known to the session that has started it."""
+    original = yt_dlp.utils.Popen.__init__
+    if getattr(original, "__uniload_guard__", False):
+        return
+
+    @functools.wraps(original)
+    def started(self: subprocess.Popen[Any], *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        group: ProcessGroup = getattr(_current, "processes", None) or ProcessGroup()
+        group.add(self)
+
+    started.__uniload_guard__ = True  # type: ignore[attr-defined]
+    yt_dlp.utils.Popen.__init__ = started
+
+
+def _watch_playlists() -> None:
+    """Look at the playlist of a video before its pieces are downloaded."""
+    from yt_dlp.downloader.hls import HlsFD  # noqa: PLC0415
+
+    original = HlsFD.can_download.__func__
+    if getattr(original, "__uniload_guard__", False):
+        return
+
+    @functools.wraps(original)
+    def can_download(cls: Any, manifest: str, info_dict: Any, *args: Any, **kwargs: Any) -> Any:
+        session: GuardedYoutubeDL | None = getattr(_current, "session", None)
+        if session is not None:
+            session.refuse_live_stream(manifest, info_dict)
+        return original(cls, manifest, info_dict, *args, **kwargs)
+
+    can_download.__uniload_guard__ = True  # type: ignore[attr-defined]
+    HlsFD.can_download = classmethod(can_download)
+
+
 def install_guard() -> None:
     """Hook yt-dlp's connection functions once per process (idempotent)."""
     global _installed, _install_error
@@ -230,6 +272,8 @@ def install_guard() -> None:
                 lambda request: str(request.url),
                 lambda exc: TransportError(cause=exc),
             )
+            _watch_processes()
+            _watch_playlists()
             _installed = True
         except (ImportError, AttributeError) as exc:
             _install_error = str(exc)
@@ -341,6 +385,12 @@ class PlaylistStoppedError(yt_dlp.utils.DownloadError):
     """Raised by an entry error handler when the rest of the playlist cannot succeed."""
 
 
+def _pieces_of(manifest: str) -> list[str]:
+    """Return the names of the pieces in a playlist without the keys, which can be new."""
+    lines = (line.strip().partition("?")[0] for line in manifest.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def entry_label(entry: Any) -> str:
     """Name a playlist entry: its title, or a short address that a person can open.
 
@@ -362,6 +412,13 @@ def entry_label(entry: Any) -> str:
     return "".join(f"{host}{parts.path}{'?' if named else ''}{'&'.join(named)}".split())
 
 
+class LiveStreamError(yt_dlp.utils.DownloadError):
+    """The video is being broadcast right now, so it has no end yet."""
+
+    def __init__(self) -> None:
+        super().__init__(tr("media.error.live"))
+
+
 # (position in the playlist, title or address, error)
 EntryErrorHandler = Callable[[int | None, str, Exception], None]
 # (finished file in the temporary folder, wanted place) -> where it is now
@@ -378,7 +435,9 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         enforce_ssrf: bool,
         on_entry_error: EntryErrorHandler | None = None,
         move_file: FileMover | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        self._uniload_sleep = sleep
         self._uniload_enforce = enforce_ssrf
         self._uniload_move_file = move_file
         self._uniload_on_entry_error = on_entry_error
@@ -413,6 +472,33 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
             handler(extra_info.get("playlist_index"), entry_label(ie_result), exc)
             return None
+
+    def dl(self, name: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
+        """Remember which session downloads, for the check of the playlist."""
+        _current.session = self
+        try:
+            return super().dl(name, info, *args, **kwargs)
+        finally:
+            _current.session = None
+
+    def refuse_live_stream(self, manifest: str, info: Any) -> None:
+        """Raise LiveStreamError if new pieces are still being added to a playlist.
+
+        The mark of the end is missing in the playlists of some finished videos too, so the
+        playlist is read again after the time in which a new piece must have come.
+        """
+        if info.get("is_live"):
+            raise LiveStreamError
+        if "#EXT-X-ENDLIST" in manifest or re.search("#EXT-X-PLAYLIST-TYPE: *VOD", manifest):
+            return
+        duration = _TARGET_DURATION_RE.search(manifest)
+        self._uniload_sleep(
+            min(_MAX_LIVE_CHECK_SEC, 1.5 * int(duration[1])) if duration else _MAX_LIVE_CHECK_SEC
+        )
+        request = yt_dlp.networking.Request(info["url"], headers=info.get("http_headers") or {})
+        again = self.urlopen(request).read().decode("utf-8", "ignore")
+        if _pieces_of(again) != _pieces_of(manifest):
+            raise LiveStreamError
 
     def run_pp(self, pp: Any, infodict: Any) -> Any:
         """Let the program itself move a finished file out of the temporary folder.
@@ -460,15 +546,25 @@ def open_youtube_dl(
     proxy: str | None = None,
     on_entry_error: EntryErrorHandler | None = None,
     move_file: FileMover | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    processes: ProcessGroup | None = None,
 ) -> Iterator[GuardedYoutubeDL]:
     """Open a YoutubeDL whose every connection obeys the SSRF policy while it is open."""
-    if enforce_ssrf and not guard_is_available():
+    if not guard_is_available() and enforce_ssrf:
         raise GuardUnavailableError(
             tr("core.guard.unavailable")
         )
     if _deno_path is not None and "js_runtimes" not in params:
         params = {**params, "js_runtimes": {"deno": {"path": _deno_path}}}
     with _enforcement(enforce_ssrf, proxy), GuardedYoutubeDL(
-        params, enforce_ssrf=enforce_ssrf, on_entry_error=on_entry_error, move_file=move_file
+        params,
+        enforce_ssrf=enforce_ssrf,
+        on_entry_error=on_entry_error,
+        move_file=move_file,
+        sleep=sleep,
     ) as ydl:
-        yield ydl
+        _current.processes = processes
+        try:
+            yield ydl
+        finally:
+            _current.processes = None
