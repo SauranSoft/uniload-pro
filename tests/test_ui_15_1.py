@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -727,12 +727,19 @@ def test_worker_dropped_by_its_window_lives_until_its_thread_ends(qapp: QApplica
     del qapp
     done: list[int] = []
     holder: dict[str, ComponentTaskWorker] = {}
+    # An event loop of its own: the pauses of _wait would take longer than the 150 threads
+    loop = QEventLoop()
+    limit = QTimer(loop)
+    limit.setSingleShot(True)
+    limit.timeout.connect(loop.quit)
 
     def finished(_result: object) -> None:
         holder.clear()
         done.append(1)
         if len(done) < 150:
             begin()
+        else:
+            loop.quit()
 
     def begin() -> None:
         worker = ComponentTaskWorker(lambda _progress, _monitor: 1)
@@ -743,7 +750,9 @@ def test_worker_dropped_by_its_window_lives_until_its_thread_ends(qapp: QApplica
 
     begin()
     assert workers._RUNNING  # noqa: SLF001
-    _wait(lambda: len(done) == 150, timeout=20)
+    limit.start(20_000)
+    loop.exec()
+    assert len(done) == 150
     _wait(lambda: not workers._RUNNING)  # noqa: SLF001
 
 
