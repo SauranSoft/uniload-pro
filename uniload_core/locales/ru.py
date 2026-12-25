@@ -77,6 +77,7 @@ MESSAGES: Final[dict[str, str]] = {
         "готовые файлы повторно не скачиваются."
     ),
     "main.playlist.partial": "Готово, но часть плейлиста не скачана",
+    "main.batch.unverified": "Файлов, полноту которых проверить нельзя: {count}",
     "main.batch.partial": "Плейлистов, скачанных не полностью: {count}",
     "main.recovery.title": "История загрузок восстановлена",
     "main.recovery.from_backup": (
@@ -357,6 +358,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.assembly_cancelled": "Склейка отменена пользователем.",
     "core.turbo.size_mismatch": (
         "Нарушена целостность файла: получено {actual} байт вместо {expected}."
+    ),
+    "core.turbo.size_unknown": (
+        "Сервер не назвал размер файла, поэтому программа не может проверить, скачан ли он "
+        "целиком."
     ),
     "core.turbo.checksum_mismatch": "Контрольная сумма сервера ({algo}) не совпала.",
     "core.turbo.already_exists": "Файл уже существует (пропуск): {name}",

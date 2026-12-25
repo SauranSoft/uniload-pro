@@ -84,6 +84,7 @@ MESSAGES: Final[dict[str, str]] = {
         "дайын файлдар қайта жүктелмейді."
     ),
     "main.playlist.partial": "Дайын, бірақ ойнату тізімінің бір бөлігі жүктелмеді",
+    "main.batch.unverified": "Толықтығын тексеру мүмкін емес файл: {count}",
     "main.batch.partial": "Толық жүктелмеген ойнату тізімі: {count}",
     "main.recovery.title": "Жүктеу тарихы қалпына келді",
     "main.recovery.from_backup": (
@@ -373,6 +374,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.assembly_cancelled": "Біріктіруден пайдаланушы бас тартты.",
     "core.turbo.size_mismatch": (
         "Файлдың тұтастығы бұзылды: {expected} байттың орнына {actual} байт алынды."
+    ),
+    "core.turbo.size_unknown": (
+        "Сервер файлдың көлемін айтпады, сондықтан бағдарлама оның толық жүктелгенін тексере "
+        "алмайды."
     ),
     "core.turbo.checksum_mismatch": "Сервердің бақылау сомасы ({algo}) сәйкес келмеді.",
     "core.turbo.already_exists": "Файл бұрыннан бар (өткізілді): {name}",

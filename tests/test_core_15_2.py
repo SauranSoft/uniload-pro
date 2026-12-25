@@ -390,7 +390,12 @@ def test_batch_counts_playlists_with_gaps(
 ) -> None:
     async def fake(_self: DownloadManager, url: str, **_kwargs: object) -> DownloadTask:
         note = "report" if url == "partial" else None
-        return DownloadTask(url=url, status=TaskStatus.COMPLETED, error_message=note)
+        return DownloadTask(
+            url=url,
+            engine=EngineKind.MEDIA,
+            status=TaskStatus.COMPLETED,
+            error_message=note,
+        )
 
     monkeypatch.setattr(DownloadManager, "download_single", fake)
     with DownloadManager(base_data_dir=tmp_path) as manager:

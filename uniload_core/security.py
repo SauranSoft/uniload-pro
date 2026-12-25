@@ -12,8 +12,9 @@ import socket
 import sys
 import unicodedata
 import urllib.parse
-from collections.abc import Mapping
-from email.message import EmailMessage
+from collections.abc import Iterator, Mapping
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from pathlib import Path
 from typing import Final
 
@@ -70,9 +71,21 @@ _CREDENTIAL_HEADERS: Final[frozenset[str]] = frozenset(
 )
 _WINDOWS_FORBIDDEN_CHARS_RE: Final[re.Pattern[str]] = re.compile(r'[<>:"/\\|?*]')
 _MULTI_SPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
-_DISPOSITION_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
-    r'filename\*?=(?:"([^"\r\n]+)"|([^;\r\n]+))',
-    re.IGNORECASE,
+# filename*=UTF-8''name (RFC 8187), filename="name", and filename=a name without quotes
+_NAME_EXTENDED_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?:^|[;\s])filename\*\s*=\s*"?([\w.:+-]*)'[^']*'([^;"\s]*)""", re.IGNORECASE
+)
+_NAME_QUOTED_RE: Final[re.Pattern[str]] = re.compile(
+    r'(?:^|[;\s])filename\s*=\s*"((?:[^"\\]|\\.)*)"', re.IGNORECASE
+)
+_NAME_BARE_RE: Final[re.Pattern[str]] = re.compile(
+    r'(?:^|[;\s])filename\s*=\s*([^";][^;]*)', re.IGNORECASE
+)
+# Letters of Windows-1251 read as Latin-1: real Latin words never consist of accents only
+_CYRILLIC_AS_LATIN_RE: Final[re.Pattern[str]] = re.compile("[\u00a8\u00b8\u00c0-\u00ff]{3}")
+# An address typed or copied without https://
+_BARE_ADDRESS_RE: Final[re.Pattern[str]] = re.compile(
+    r"[^\s/\\:@?#.][^\s/\\:@?#]*\.[^\s/\\:@?#]*[^\s/\\:@?#.](?::\d{1,5})?(?:[/?#].*)?"
 )
 _INLINE_URL_RE: Final[re.Pattern[str]] = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _TOKEN_SEGMENT_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_\-=~%+.]+$")
@@ -640,38 +653,62 @@ def is_attachment(header_value: str | None) -> bool:
     return (header_value or "").split(";", 1)[0].strip().lower() == "attachment"
 
 
+def _repair_header_text(text: str) -> str:
+    """Undo the reading of a header as Latin-1 if a server has sent UTF-8 or Windows-1251."""
+    try:
+        raw = text.encode("latin-1")
+    except UnicodeEncodeError:
+        return text
+    if raw.isascii():
+        return text
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    return raw.decode("cp1251", "replace") if _CYRILLIC_AS_LATIN_RE.search(text) else text
+
+
+def _decode_extended_name(charset: str, encoded: str) -> str:
+    raw = urllib.parse.unquote_to_bytes(encoded)
+    try:
+        return raw.decode(charset or "utf-8")
+    except (LookupError, UnicodeDecodeError):
+        return raw.decode("utf-8", "replace")
+
+
+def _disposition_names(header: str) -> Iterator[str]:
+    """Yield the names in a Content-Disposition header, the best one first."""
+    if extended := _NAME_EXTENDED_RE.search(header):
+        yield _decode_extended_name(extended[1], extended[2])
+    if quoted := _NAME_QUOTED_RE.search(header):
+        name = re.sub(r"\\(.)", r"\1", quoted[1])
+    elif bare := _NAME_BARE_RE.search(header):
+        name = bare[1]
+    else:
+        return
+    if "=?" in name:
+        try:
+            name = str(make_header(decode_header(name)))
+        except (HeaderParseError, LookupError, UnicodeDecodeError):
+            return
+    yield name
+
+
 def extract_filename_from_disposition(header_value: str | None) -> str | None:
     """Safely extract and sanitize a filename from an HTTP Content-Disposition header."""
     if not header_value:
         return None
+    header = _CONTROL_CHARS_RE.sub("", _repair_header_text(header_value))
+    for name in _disposition_names(header):
+        if cleaned := sanitize_filename(name, fallback=""):
+            return cleaned
+    return None
 
-    clean_header = _CONTROL_CHARS_RE.sub("", header_value).strip()
-    if not clean_header:
-        return None
 
-    raw_filename: str | None = None
-    try:
-        msg = EmailMessage()
-        msg["Content-Disposition"] = clean_header
-        candidate = msg.get_filename()
-        if isinstance(candidate, str) and candidate.strip():
-            raw_filename = candidate.strip()
-    except ValueError:
-        raw_filename = None
-
-    if not raw_filename:
-        match = _DISPOSITION_FALLBACK_RE.search(clean_header)
-        if match:
-            candidate = match.group(1) or match.group(2)
-            if candidate:
-                if "''" in candidate:
-                    candidate = candidate.split("''", 1)[1]
-                raw_filename = candidate.strip()
-
-    if not raw_filename:
-        return None
-
-    return sanitize_filename(raw_filename)
+def complete_url(raw_url: str) -> str:
+    """Add https:// to an address like example.com/file.zip; anything else stays as it is."""
+    cleaned = raw_url.lstrip("\ufeff").strip()
+    return f"https://{cleaned}" if _BARE_ADDRESS_RE.fullmatch(cleaned) else raw_url
 
 
 def ensure_path_within_base(

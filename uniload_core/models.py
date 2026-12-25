@@ -166,6 +166,8 @@ class BatchSummary:
     failed: int = 0
     # Playlists among them where some of the videos could not be downloaded
     partial: int = 0
+    # Files among them whose size the server did not tell
+    unverified: int = 0
     cancelled: bool = False
 
     @property

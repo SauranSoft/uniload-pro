@@ -82,6 +82,7 @@ MESSAGES: Final[dict[str, str]] = {
         "it; finished files are not downloaded twice."
     ),
     "main.playlist.partial": "Done, but part of the playlist was not downloaded",
+    "main.batch.unverified": "Files that cannot be checked for completeness: {count}",
     "main.batch.partial": "Playlists downloaded only in part: {count}",
     "main.recovery.title": "Download history restored",
     "main.recovery.from_backup": (
@@ -366,6 +367,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.assembly_cancelled": "Merging cancelled by the user.",
     "core.turbo.size_mismatch": (
         "File integrity check failed: received {actual} bytes instead of {expected}."
+    ),
+    "core.turbo.size_unknown": (
+        "The server did not tell the size of the file, so the program cannot check that all of "
+        "it has arrived."
     ),
     "core.turbo.checksum_mismatch": "The server checksum ({algo}) does not match.",
     "core.turbo.already_exists": "The file already exists (skipped): {name}",

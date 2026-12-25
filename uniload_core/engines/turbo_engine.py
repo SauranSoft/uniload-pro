@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from curl_cffi import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
 
 from uniload_core.config import (
@@ -84,6 +85,8 @@ from uniload_core.system_proxy import as_curl_proxies, proxy_for
 
 logger = logging.getLogger(__name__)
 
+# What a server answers if an address was good only once or for a short time
+_EXPIRED_STATUSES: Final[frozenset[int]] = frozenset({401, 403, 404, 410})
 _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 # Unknown-size streams re-check free disk space after every this many bytes
 _DISK_RECHECK_BYTES: Final[int] = 64 * 1024 * 1024
@@ -327,6 +330,8 @@ class _Job:
     item_index: int = 1
     item_count: int = 1
     supports_ranges: bool = False
+    source_url: str | None = None  # The link itself, if it leads to `url` by redirects
+    is_unverified: bool = False  # Nothing tells whether the file came to its end
     in_one_piece: bool = False
     checksum: tuple[str | None, str | None] = (None, None)
     received: tuple[int, int] = (0, 1)  # Bytes and connections in the last report
@@ -557,6 +562,7 @@ class TurboEngine:
             item_index=item_index,
             item_count=item_count,
             supports_ranges=probe.supports_ranges and not in_one_piece,
+            source_url=probe.source_url if probe.source_url != probe.final_url else None,
             in_one_piece=in_one_piece,
             checksum=(probe.server_checksum_algo, probe.server_checksum_value),
         )
@@ -800,7 +806,7 @@ class TurboEngine:
         task.downloaded_bytes = final_location.stat().st_size
         task.total_bytes = task.downloaded_bytes
         task.status = TaskStatus.COMPLETED
-        task.error_message = None
+        task.error_message = tr("core.turbo.size_unknown") if job.is_unverified else None
         job.emit(
             TaskStatus.COMPLETED,
             tr("core.downloaded", name=final_location.name),
@@ -962,6 +968,7 @@ class TurboEngine:
         headers = _build_session_headers(context)
         if byte_range is not None:
             headers["Range"] = f"bytes={byte_range}"
+        start_url, original_headers, redirects = url, dict(headers), 0
         connect_sec, read_sec = self._config.connect_timeout_sec, self._config.sock_read_timeout_sec
         if job.supports_ranges:
             # curl_cffi allows a silence as long as both together
@@ -987,6 +994,16 @@ class TurboEngine:
                     next_url = await self._follow_redirect(url, location, proxy)
                     headers = strip_credentials_on_redirect(headers, url, next_url)
                     url = next_url
+                    redirects += 1
+                    continue
+                is_direct = not redirects and job.source_url not in {None, start_url}
+                if status in _EXPIRED_STATUSES and is_direct:
+                    # File hosts give addresses for one use, which the check has used up. The
+                    # link itself leads to a new address every time.
+                    logger.info("The direct address does not work; following the link again.")
+                    url = job.url = start_url = str(job.source_url)
+                    headers = dict(original_headers)
+                    apply_scoped_cookies(session, url, context.cookies)
                     continue
                 self._raise_for_status(status, resp.headers)
                 yield status, resp
@@ -1172,6 +1189,14 @@ class TurboEngine:
     async def _save_stream(self, job: _Job, resp: Any, *, append: bool) -> None:
         """Write the body of a reply to the payload."""
         total = job.marks.size
+        is_chunked = "chunked" in str(resp.headers.get("transfer-encoding") or "").lower()
+        # Otherwise the end of the connection is the only sign of the end of the file
+        job.is_unverified = (
+            total is None
+            and not is_chunked
+            and not resp.headers.get("content-length")
+            and resp.http_version in {CurlHttpVersion.V1_0, CurlHttpVersion.V1_1}
+        )
         async with PartWriter(job.staging.payload, job.controller, append=append) as writer:
             next_disk_check = writer.size + _DISK_RECHECK_BYTES
             async for chunk in resp.aiter_content():

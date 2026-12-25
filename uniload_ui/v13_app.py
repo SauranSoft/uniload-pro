@@ -57,6 +57,7 @@ from uniload_core.manager import DownloadManager, load_urls_from_text_file
 from uniload_core.models import (
     BatchSummary,
     DownloadTask,
+    EngineKind,
     MediaCategory,
     ProgressSnapshot,
     SavedData,
@@ -845,6 +846,12 @@ class UniLoadV13Window(QMainWindow):
         if task is None:
             return
         if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+            if task.error_message and task.engine is EngineKind.TURBO:
+                play_ui_sound("success")
+                self._show_status_message(
+                    f"{tr('main.done', name=task.filename)}. {task.error_message}"
+                )
+                return
             if task.error_message:
                 play_ui_sound("error")
                 self._show_status_message(tr("main.playlist.partial"))
@@ -890,6 +897,8 @@ class UniLoadV13Window(QMainWindow):
         )
         if summary_obj.partial > 0:
             report += "\n" + tr("main.batch.partial", count=summary_obj.partial)
+        if summary_obj.unverified > 0:
+            report += "\n" + tr("main.batch.unverified", count=summary_obj.unverified)
         if summary_obj.failed > 0 or summary_obj.partial > 0:
             play_ui_sound("error")
             messages.warning(self, tr("main.batch.with_errors"), report)

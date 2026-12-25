@@ -25,7 +25,7 @@ from uniload_core.engines.media_engine import (
     build_ytdlp_http_headers,
 )
 from uniload_core.error_text import describe_error, describe_media_error, error_chain
-from uniload_core.file_marks import FileMarks, is_html, parse_server_checksum
+from uniload_core.file_marks import FileMarks, is_html, mime_type, parse_server_checksum
 from uniload_core.i18n import tr
 from uniload_core.models import (
     EngineKind,
@@ -36,6 +36,7 @@ from uniload_core.models import (
 )
 from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
 from uniload_core.security import (
+    complete_url,
     extract_filename_from_disposition,
     host_matches_any,
     is_attachment,
@@ -61,12 +62,14 @@ _MIME_EXTENSIONS: Final[dict[str, str]] = {
     "application/gzip": ".gz",
     "application/java-archive": ".jar",
     "application/vnd.android.package-archive": ".apk",
+    "application/vnd.apple.mpegurl": ".m3u8",
     "application/vnd.microsoft.portable-executable": ".exe",
     "application/vnd.rar": ".rar",
     "application/x-7z-compressed": ".7z",
     "application/x-bittorrent": ".torrent",
     "application/x-gzip": ".gz",
     "application/x-iso9660-image": ".iso",
+    "application/x-mpegurl": ".m3u8",
     "application/x-msdownload": ".exe",
     "application/x-msi": ".msi",
     "application/x-rar-compressed": ".rar",
@@ -87,6 +90,14 @@ _MIME_EXTENSIONS: Final[dict[str, str]] = {
 # Sent for anything the server does not recognise, e.g. LICENSE or Makefile
 _VAGUE_MIME_TYPES: Final[frozenset[str]] = frozenset(
     {"", "application/octet-stream", "binary/octet-stream", "text/plain"}
+)
+# Playlists of pieces, which only yt-dlp can put together
+_HLS_TYPES: Final[frozenset[str]] = frozenset(
+    {"application/vnd.apple.mpegurl", "application/x-mpegurl"}
+)
+# Extensions of programs on the server: what they send is described by its type
+_SCRIPT_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".php", ".asp", ".aspx", ".ashx", ".jsp", ".cgi", ".do", ".action"}
 )
 _AUDIO_FIRST_HOSTS: Final[frozenset[str]] = frozenset(
     {"soundcloud.com", "music.youtube.com"}
@@ -149,9 +160,11 @@ def _extension_for(content_type: str | None) -> str | None:
 
 def _with_extension(filename: str, content_type: str | None) -> str:
     """Add an extension to a name without one: Windows cannot open "photo", only "photo.jpg"."""
-    if Path(filename).suffix:
+    path, extension = Path(filename), _extension_for(content_type)
+    if path.suffix.lower() in _SCRIPT_SUFFIXES and extension and not is_html(content_type):
+        return sanitize_filename(f"{path.stem}{extension}")
+    if path.suffix:
         return filename
-    extension = _extension_for(content_type)
     return sanitize_filename(f"{filename}{extension}") if extension else filename
 
 
@@ -170,6 +183,17 @@ def _derive_filename(
     if url_basename:
         return _with_extension(sanitize_filename(url_basename), content_type)
     return sanitize_filename(f"download{_extension_for(content_type) or '.bin'}")
+
+
+def _is_hls(probe: ProbeResult) -> bool:
+    """True for the playlist of an HLS video, but not for a .m3u list of radio stations."""
+    suffixes = {
+        Path(name).suffix.lower()
+        for name in (probe.filename, urllib.parse.urlsplit(probe.final_url).path)
+    }
+    if ".m3u" in suffixes:
+        return False
+    return ".m3u8" in suffixes or mime_type(probe.content_type) in _HLS_TYPES
 
 
 def _build_request_headers(
@@ -298,6 +322,7 @@ class LinkInspector:
         instead of the video it embeds.
         """
         ctx = context or RequestContext(impersonate=self._config.impersonate_profile)
+        raw_url = complete_url(raw_url)
         validated_url = await run_detached(
             validate_url,
             raw_url,
@@ -323,6 +348,13 @@ class LinkInspector:
                 ctx,
                 requested_mode=requested_mode,
             )
+        if _is_hls(http_result):
+            try:
+                return await self._probe_media_on_page(
+                    http_result.final_url, ctx, requested_mode=requested_mode
+                )
+            except WebPageError as exc:
+                raise InspectionError(str(exc.__cause__ or exc)) from exc
         return http_result
 
     async def _probe_direct_http(

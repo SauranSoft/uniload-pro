@@ -55,7 +55,12 @@ from uniload_core.models import (
     SavedData,
     TaskStatus,
 )
-from uniload_core.security import SecurityError, sanitize_log_text, sanitize_url_for_log
+from uniload_core.security import (
+    SecurityError,
+    complete_url,
+    sanitize_log_text,
+    sanitize_url_for_log,
+)
 from uniload_core.settings import AppSettings, load_settings, save_settings
 from uniload_core.storage import (
     AppPaths,
@@ -339,7 +344,7 @@ class DownloadManager:
         """
         active_controller = controller or DownloadController()
         ctx = context or RequestContext(impersonate=self._config.impersonate_profile)
-        link = raw_url.strip()
+        link = complete_url(raw_url.strip())
         task = DownloadTask(
             url=link,
             requested_mode=requested_mode,
@@ -637,7 +642,9 @@ class DownloadManager:
                 break
             if task.status == TaskStatus.COMPLETED:
                 summary.success += 1
-                summary.partial += bool(task.error_message)
+                is_file = task.engine is EngineKind.TURBO
+                summary.partial += bool(task.error_message) and not is_file
+                summary.unverified += bool(task.error_message) and is_file
             elif task.status == TaskStatus.SKIPPED:
                 summary.skipped += 1
                 summary.partial += bool(task.error_message)
