@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -177,7 +178,11 @@ def _scan_security_ast(py_file: Path, tree: ast.AST, source_text: str) -> list[s
     for bad_mod in sorted(FORBIDDEN_LEGACY_IMPORTS & imports):
         problems.append(f"{rel}: найден устаревший модуль '{bad_mod}'")
 
-    if "urllib.request" in imports:
+    # The only module allowed to ask urllib for something: the proxy settings of the system
+    is_proxy_reader = rel == "uniload_core/system_proxy.py" and not re.search(
+        r"urllib\.request\.(?!getproxies\(|proxy_bypass\()", source_text
+    )
+    if "urllib.request" in imports and not is_proxy_reader:
         problems.append(f"{rel}: найден разрозненный HTTP-клиент 'urllib.request'")
 
     if "nocheckcertificate" in source_text:
@@ -283,8 +288,8 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.2.1":
-        errors.append(f"Ожидалась версия 15.2.1, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "15.2.2":
+        errors.append(f"Ожидалась версия 15.2.2, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:

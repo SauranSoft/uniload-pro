@@ -105,6 +105,7 @@ class ProbeResult:
     is_playlist: bool = False
     playlist_count: int | None = None
     requires_single_thread: bool = False
+    is_attachment: bool = False  # The server asks to save the reply, even if it is a page
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +123,8 @@ class ProgressSnapshot:
     active_threads: int = 1
     item_index: int = 1
     item_count: int = 1
+    # The download goes on by itself when the computer is online again
+    is_offline: bool = False
     # An event the user has to hear about even though the download goes on
     notice: str | None = None
 
@@ -163,6 +166,8 @@ class BatchSummary:
     failed: int = 0
     # Playlists among them where some of the videos could not be downloaded
     partial: int = 0
+    # Files among them whose size the server did not tell
+    unverified: int = 0
     cancelled: bool = False
 
     @property

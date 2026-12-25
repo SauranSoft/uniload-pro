@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import http.cookiejar
 import logging
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
 import yt_dlp
-from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.networking.exceptions import RequestError
 
-from uniload_core.components import ComponentManager
+from uniload_core.child_processes import ProcessGroup
+from uniload_core.components import ComponentError, ComponentManager
 from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
 from uniload_core.engines.base import (
     DownloadController,
@@ -23,7 +25,12 @@ from uniload_core.engines.base import (
     ProgressCallback,
     ProgressThrottler,
 )
-from uniload_core.error_text import describe_media_error
+from uniload_core.engines.connection import (
+    is_network_error,
+    pause_before_next_check,
+    wait_for_internet,
+)
+from uniload_core.error_text import describe_media_error, error_chain
 from uniload_core.file_marks import MAX_FILE_BYTES
 from uniload_core.i18n import tr
 from uniload_core.models import (
@@ -41,17 +48,23 @@ from uniload_core.security import (
     sanitize_url_for_log,
     validate_media_info_urls,
     validate_url,
-    write_zone_identifier,
 )
 from uniload_core.storage import (
     AppPaths,
     InsufficientDiskSpaceError,
+    cleanup_staging_dir,
+    create_staging_dir,
     ensure_category_root_dir,
     ensure_disk_space,
+    ensure_folder_writable,
+    is_same_volume,
     max_name_length_for_dir,
+    promote_staging_file,
+    staging_dir_for,
 )
+from uniload_core.system_proxy import proxy_for
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
-from uniload_core.ytdlp_guard import PlaylistStoppedError, open_youtube_dl
+from uniload_core.ytdlp_guard import LiveStreamError, PlaylistStoppedError, open_youtube_dl
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +72,8 @@ logger = logging.getLogger(__name__)
 _MEDIA_LOCK: Final = threading.Lock()
 # Room for the "<extractor_key>/" folder yt-dlp creates under the category root
 _EXTRACTOR_DIR_RESERVE: Final[int] = 32
+# Pauses of 2, 4, 8, 8... seconds: a piece that the server has lost must not take minutes
+_MAX_PAUSE_DOUBLINGS: Final[int] = 2
 # How often free disk space is re-checked while yt-dlp writes data
 _DISK_RECHECK_INTERVAL_SEC: Final[float] = 5.0
 # After this many entries in a row without a connection the playlist is stopped
@@ -126,22 +141,6 @@ def apply_context_cookies(
         )
         installed += 1
     return installed
-
-
-def _error_chain(exc: BaseException) -> Iterator[BaseException]:
-    """Yield an error and everything that led to it, including what yt-dlp keeps aside."""
-    queue: list[object] = [exc]
-    seen: set[int] = set()
-    while queue:
-        item = queue.pop(0)
-        if not isinstance(item, BaseException) or id(item) in seen:
-            continue
-        seen.add(id(item))
-        yield item
-        exc_info = getattr(item, "exc_info", None)
-        if isinstance(exc_info, tuple) and len(exc_info) > 1:
-            queue.append(exc_info[1])
-        queue += [getattr(item, "cause", None), item.__cause__, item.__context__]
 
 
 def _playlist_report(failed_entries: list[str]) -> str:
@@ -244,8 +243,11 @@ class MediaEngine:
         while not _MEDIA_LOCK.acquire(timeout=0.1):
             if controller.is_cancelled:
                 raise EngineCancelledError(tr("core.cancelled_by_user"))
+        # Unlike the other engine, this one leaves a part here after an error: "Download again"
+        # goes on with it, and the cleanup at a later start removes what nobody asked for
+        keep = True
         try:
-            return self._download_locked(
+            result = self._download_locked(
                 task,
                 probe,
                 controller,
@@ -253,7 +255,14 @@ class MediaEngine:
                 item_index=item_index,
                 item_count=item_count,
             )
+            keep = False
+            return result
+        except EngineCancelledError:
+            keep = not controller.wipe_on_cancel
+            raise
         finally:
+            if not keep:
+                cleanup_staging_dir(self._paths, staging_dir_for(self._paths, task.task_id))
             _MEDIA_LOCK.release()
 
     def _download_locked(
@@ -267,10 +276,12 @@ class MediaEngine:
         item_count: int = 1,
     ) -> DownloadTask:
         """The download itself; see download_sync."""
+        url = probe.final_url or task.url
         validated_url = validate_url(
-            probe.final_url or task.url,
+            url,
             allow_private_ips=self._config.allow_private_ips,
             resolve_dns=True,
+            via_proxy=proxy_for(url, task.context.proxy) is not None,
         )
 
         throttler = ProgressThrottler(
@@ -285,7 +296,35 @@ class MediaEngine:
         task.final_url = validated_url
 
         root_dir = ensure_category_root_dir(self._paths, category)
-        ensure_disk_space(root_dir, min_free_mb=self._config.min_disk_space_mb)
+        ensure_folder_writable(root_dir)
+        staging_dir = create_staging_dir(self._paths, task.task_id)
+        for folder in (root_dir, staging_dir):
+            ensure_disk_space(folder, min_free_mb=self._config.min_disk_space_mb)
+
+        last_shown = ProgressSnapshot(
+            task_id=task.task_id,
+            status=TaskStatus.DOWNLOADING,
+            message="",
+            item_index=item_index,
+            item_count=item_count,
+        )
+        has_told_offline = False
+
+        def _tell_offline() -> None:
+            nonlocal has_told_offline
+            text = tr("core.progress.offline")
+            throttler.emit(
+                dataclasses.replace(
+                    last_shown,
+                    message=text,
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                    is_offline=True,
+                    notice=None if has_told_offline else text,
+                ),
+                force=True,
+            )
+            has_told_offline = True
 
         # Ensure verified FFmpeg and FFprobe binaries are available
         status_snapshot = self._components.inspect_status()
@@ -318,10 +357,15 @@ class MediaEngine:
             monitor = TransferMonitor(
                 on_percent=_on_ffmpeg_percent, should_cancel=lambda: controller.is_cancelled
             )
-            try:
-                ffmpeg_path, _ = self._components.ensure_ffmpeg(monitor)
-            except TransferCancelledError as exc:
-                raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+            while True:
+                try:
+                    ffmpeg_path, _ = self._components.ensure_ffmpeg(monitor)
+                    break
+                except TransferCancelledError as exc:
+                    raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+                except ComponentError as exc:
+                    if not wait_for_internet(exc, controller, _tell_offline):
+                        raise
             ffmpeg_location = str(ffmpeg_path.parent)
 
         if status_snapshot.deno_path is None:
@@ -338,13 +382,14 @@ class MediaEngine:
         offline_entries = 0
         last_disk_check = time.monotonic()
         final_files: list[Path] = []
-        partial_candidates: set[Path] = set()
         check_urls = not (self._config.allow_private_ips or task.context.proxy)
 
         def _ssrf_match_filter(info: dict[str, Any], *, incomplete: bool = False) -> None:
             """Block yt-dlp from fetching formats/manifests hosted on private networks."""
             nonlocal blocked_reason
             del incomplete
+            if info.get("is_live") or info.get("live_status") == "is_live":
+                raise LiveStreamError
             if not check_urls:
                 return None
             try:
@@ -373,24 +418,33 @@ class MediaEngine:
             nonlocal last_error_text
             last_error_text = msg
 
-        def _on_entry_error(index: int | None, title: str, exc: Exception) -> None:
+        def _wait_for_internet(exc: Exception | None) -> bool:
+            try:
+                return wait_for_internet(exc, controller, _tell_offline)
+            except EngineCancelledError as cancelled:
+                raise yt_dlp.utils.DownloadCancelled(str(cancelled)) from cancelled
+
+        def _on_entry_error(index: int | None, title: str, exc: Exception) -> bool:
             nonlocal blocked_reason, stop_reason, offline_entries
             _stop_if_cancelled()
-            chain = list(_error_chain(exc))
+            chain = list(error_chain(exc))
             if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
                 stop_reason = tr("core.disk.full")
                 raise PlaylistStoppedError(stop_reason) from exc
+            if blocked_reason is None and _wait_for_internet(exc):
+                return True
             reason = blocked_reason or describe_media_error(str(exc))
             blocked_reason = None
             name = sanitize_log_text(title) or tr("core.media.untitled")
             label = f"{index}. {name}" if index else name
             failed_entries.append(f"{label}: {reason}")
             logger.warning("Playlist entry skipped: %s", failed_entries[-1])
-            offline = any(isinstance(e, TransportError) for e in chain)
+            offline = is_network_error(exc)
             offline_entries = offline_entries + 1 if offline else 0
             if offline_entries >= _MAX_OFFLINE_ENTRIES:
                 stop_reason = tr("core.media.playlist_interrupted", reason=reason)
                 raise PlaylistStoppedError(stop_reason) from exc
+            return False
 
         def _stop_if_cancelled() -> None:
             # yt-dlp logs every retry, so a silent server cannot outlast Cancel for long
@@ -404,23 +458,20 @@ class MediaEngine:
                 return
             last_disk_check = now
             try:
-                ensure_disk_space(root_dir, min_free_mb=self._config.min_disk_space_mb)
+                ensure_disk_space(staging_dir, min_free_mb=self._config.min_disk_space_mb)
             except InsufficientDiskSpaceError as exc:
                 disk_full_reason = str(exc)
                 raise yt_dlp.utils.DownloadCancelled(disk_full_reason) from exc
 
         def _progress_hook(data: dict[str, Any]) -> None:
             nonlocal finished_downloads, offline_entries, playlist_title
+            nonlocal last_shown, has_told_offline
             if controller.is_cancelled:
                 raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
             while controller.is_paused:
                 if controller.is_cancelled:
                     raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
                 time.sleep(0.2)
-
-            tmp_name = data.get("tmpfilename") or data.get("filename")
-            if isinstance(tmp_name, str) and tmp_name:
-                partial_candidates.add(Path(tmp_name))
 
             status_str = str(data.get("status") or "")
             if status_str == "downloading":
@@ -452,32 +503,27 @@ class MediaEngine:
                 if total_int:
                     task.total_bytes = total_int
 
-                throttler.emit(
-                    ProgressSnapshot(
-                        task_id=task.task_id,
-                        status=TaskStatus.DOWNLOADING,
-                        message=f"[{pl_idx}/{pl_cnt}] {short_title}",
-                        percent=percent,
-                        downloaded_bytes=downloaded,
-                        total_bytes=total_int,
-                        speed_bps=speed_bps,
-                        eta_seconds=eta_sec,
-                        active_threads=min(self._config.threads, MAX_MEDIA_FRAGMENT_THREADS),
-                        item_index=int(pl_idx) if isinstance(pl_idx, int) else item_index,
-                        item_count=int(pl_cnt) if isinstance(pl_cnt, int) else item_count,
-                    )
+                last_shown = ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.DOWNLOADING,
+                    message=f"[{pl_idx}/{pl_cnt}] {short_title}",
+                    percent=percent,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total_int,
+                    speed_bps=speed_bps,
+                    eta_seconds=eta_sec,
+                    active_threads=min(self._config.threads, MAX_MEDIA_FRAGMENT_THREADS),
+                    item_index=int(pl_idx) if isinstance(pl_idx, int) else item_index,
+                    item_count=int(pl_cnt) if isinstance(pl_cnt, int) else item_count,
                 )
+                has_told_offline = False
+                throttler.emit(last_shown)
             elif status_str == "finished":
                 finished_downloads += 1
                 if not playlist_title:
                     info_dict = data.get("info_dict") or {}
                     playlist_title = sanitize_log_text(str(info_dict.get("playlist_title") or ""))
                 offline_entries = 0
-                fname = data.get("filename")
-                if isinstance(fname, str) and fname:
-                    fpath = Path(fname)
-                    if fpath.is_file() and fpath not in final_files:
-                        final_files.append(fpath)
                 throttler.emit(
                     ProgressSnapshot(
                         task_id=task.task_id,
@@ -493,22 +539,68 @@ class MediaEngine:
         def _postprocessor_hook(data: dict[str, Any]) -> None:
             if controller.is_cancelled:
                 raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
-            if data.get("status") == "finished":
-                info_dict = data.get("info_dict") or {}
-                filepath = info_dict.get("filepath") or info_dict.get("_filename")
-                if isinstance(filepath, str) and filepath:
-                    fpath = Path(filepath)
-                    if fpath.is_file() and fpath not in final_files:
-                        final_files.append(fpath)
 
-        output_tmpl = str(root_dir / "%(extractor_key)s" / "%(title)s [%(id)s].%(ext)s")
-        # Keep "<root>/<extractor>/<name>" under MAX_PATH; ".part"/".f137" need extra room
+        def _move_file(source: Path, target: Path) -> Path:
+            def tell_about_waiting() -> None:
+                text = tr("core.turbo.file_busy", name=target.name)
+                throttler.emit(
+                    ProgressSnapshot(
+                        task_id=task.task_id,
+                        status=TaskStatus.ASSEMBLING,
+                        message=text,
+                        percent=100,
+                        item_index=item_index,
+                        item_count=item_count,
+                        notice=text,
+                    ),
+                    force=True,
+                )
+
+            if not is_same_volume(source, root_dir):
+                ensure_disk_space(root_dir, source.stat().st_size)
+            moved = promote_staging_file(
+                source,
+                target,
+                validated_url,
+                referrer_url=task.context.referer,
+                note_dir=staging_dir,
+                on_wait=tell_about_waiting,
+                check=_stop_if_cancelled,
+            )
+            final_files.append(moved)
+            return moved
+
+        def _sleep(seconds: float) -> None:
+            """Wait instead of yt-dlp, which would not notice Cancel meanwhile."""
+            deadline = time.monotonic() + seconds
+            while (left := deadline - time.monotonic()) > 0:
+                _stop_if_cancelled()
+                time.sleep(min(left, 0.1))
+
+        def _pause_before_retry(n: int) -> float:
+            if _wait_for_internet(None):
+                return 0.0
+            # The old speed must not stay on the screen
+            throttler.emit(dataclasses.replace(last_shown, speed_bps=0.0, eta_seconds=None))
+            delay = min(
+                self._config.base_retry_delay_sec * 2 ** min(n, _MAX_PAUSE_DOUBLINGS),
+                self._config.max_retry_delay_sec,
+            )
+            _sleep(delay)
+            return 0.0
+
+        # Keep "<folder>/<extractor>/<name>" under MAX_PATH; ".part"/".f137" need extra room
         trim_length = max(
             40,
-            min(180, max_name_length_for_dir(root_dir) - _EXTRACTOR_DIR_RESERVE),
+            min(
+                180,
+                min(map(max_name_length_for_dir, (root_dir, staging_dir)))
+                - _EXTRACTOR_DIR_RESERVE,
+            ),
         )
         ydl_opts: dict[str, Any] = {
-            "outtmpl": output_tmpl,
+            "outtmpl": str(Path("%(extractor_key)s") / "%(title)s [%(id)s].%(ext)s"),
+            "paths": {"home": str(root_dir), "temp": str(staging_dir)},
             "ffmpeg_location": ffmpeg_location,
             "progress_hooks": [_progress_hook],
             "postprocessor_hooks": [_postprocessor_hook],
@@ -527,6 +619,9 @@ class MediaEngine:
             "socket_timeout": self._config.connect_timeout_sec,
             "retries": self._config.max_retries,
             "fragment_retries": self._config.max_retries,
+            "retry_sleep_functions": dict.fromkeys(("http", "fragment"), _pause_before_retry),
+            # Without a piece the video is damaged; with True yt-dlp also hides the real reason
+            "skip_unavailable_fragments": False,
             "concurrent_fragment_downloads": min(
                 self._config.threads, MAX_MEDIA_FRAGMENT_THREADS
             ),
@@ -572,33 +667,52 @@ class MediaEngine:
             force=True,
         )
 
+        processes = ProcessGroup()
         try:
-            with open_youtube_dl(
-                ydl_opts,
-                enforce_ssrf=check_urls,
-                proxy=task.context.proxy,
-                on_entry_error=_on_entry_error,
-            ) as ydl:
-                if task.context.cookies:
-                    apply_context_cookies(ydl.cookiejar, validated_url, task.context.cookies)
-                ydl.download([validated_url])
+            failures = 0
+            while True:
+                try:
+                    with controller.on_cancel(processes.stop), open_youtube_dl(
+                        ydl_opts,
+                        enforce_ssrf=check_urls,
+                        proxy=task.context.proxy,
+                        on_entry_error=_on_entry_error,
+                        move_file=_move_file,
+                        sleep=_sleep,
+                        processes=processes,
+                    ) as ydl:
+                        if task.context.cookies:
+                            apply_context_cookies(
+                                ydl.cookiejar, validated_url, task.context.cookies
+                            )
+                        ydl.download([validated_url])
+                    break
+                except (yt_dlp.utils.DownloadError, RequestError) as exc:
+                    if stop_reason or blocked_reason:
+                        raise
+                    if _wait_for_internet(exc):
+                        failures = 0
+                        continue
+                    if last_shown.message:
+                        raise  # yt-dlp has already tried to go on with the data
+                    failures += 1
+                    pause = pause_before_next_check(exc, failures, self._config)
+                    if pause is None:
+                        raise
+                    logger.info("The site failed, next try in %.0f s: %s", pause, exc)
+                _sleep(pause)
         except yt_dlp.utils.DownloadCancelled as exc:
             if disk_full_reason is not None and not controller.is_cancelled:
                 task.status = TaskStatus.FAILED
                 task.error_message = disk_full_reason
-                self._cleanup_partial_files(partial_candidates)
                 raise EngineError(disk_full_reason) from exc
             task.status = TaskStatus.CANCELLED
             task.error_message = tr("core.operation_cancelled")
-            if controller.wipe_on_cancel:
-                self._cleanup_partial_files(partial_candidates)
             raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
-        except yt_dlp.utils.DownloadError as exc:
+        except (yt_dlp.utils.DownloadError, RequestError) as exc:
             if controller.is_cancelled:
                 task.status = TaskStatus.CANCELLED
                 task.error_message = tr("core.operation_cancelled")
-                if controller.wipe_on_cancel:
-                    self._cleanup_partial_files(partial_candidates)
                 raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
             task.status = TaskStatus.FAILED
             task.error_message = (
@@ -614,12 +728,6 @@ class MediaEngine:
             raise EngineError(task.error_message) from exc
 
         existing_outputs = [p for p in final_files if p.is_file()]
-        for output_file in existing_outputs:
-            write_zone_identifier(
-                output_file,
-                validated_url,
-                referrer_url=task.context.referer,
-            )
 
         report = _playlist_report(failed_entries) if failed_entries else None
         if existing_outputs:
@@ -678,25 +786,3 @@ class MediaEngine:
             force=True,
         )
         return task
-
-    @staticmethod
-    def _cleanup_partial_files(candidates: set[Path]) -> None:
-        """Delete temporary .part and .ytdl files left behind by cancelled yt-dlp runs."""
-        for candidate in candidates:
-            variants = (
-                candidate,
-                Path(f"{candidate}.part"),
-                Path(f"{candidate}.ytdl"),
-            )
-            for path_obj in variants:
-                if path_obj.is_file() and (
-                    path_obj.suffix in {".part", ".ytdl"} or ".part" in path_obj.name
-                ):
-                    try:
-                        path_obj.unlink()
-                    except OSError as exc:
-                        logger.debug(
-                            "yt-dlp partial cleanup warning for %s: %s",
-                            path_obj.name,
-                            exc,
-                        )

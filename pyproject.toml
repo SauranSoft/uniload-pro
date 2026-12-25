@@ -1,6 +1,6 @@
 [project]
 name = "uniload-pro"
-version = "15.2.1"
+version = "15.2.2"
 description = "UniLoad Pro hybrid multi-threaded file and media downloader"
 requires-python = ">=3.15,<3.16"
 # Exact, hash-verified versions for builds live in requirements.txt (the lock file).

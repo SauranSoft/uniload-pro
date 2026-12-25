@@ -24,9 +24,9 @@ from uniload_core import ytdlp_guard
 from uniload_core.app_update import is_newer
 from uniload_core.config import CoreConfig
 from uniload_core.database import DatabaseRecovery, TaskDatabase
-from uniload_core.engines import DownloadController, EngineError, MediaEngine, media_engine
+from uniload_core.engines import DownloadController, EngineError, MediaEngine
 from uniload_core.engines.base import ProgressThrottler
-from uniload_core.error_text import describe_error, describe_media_error
+from uniload_core.error_text import describe_error, describe_media_error, error_chain
 from uniload_core.i18n import active_language, set_language, tr
 from uniload_core.inspector import _derive_filename, _media_site_key
 from uniload_core.manager import DownloadManager, load_urls_from_text_file
@@ -390,7 +390,12 @@ def test_batch_counts_playlists_with_gaps(
 ) -> None:
     async def fake(_self: DownloadManager, url: str, **_kwargs: object) -> DownloadTask:
         note = "report" if url == "partial" else None
-        return DownloadTask(url=url, status=TaskStatus.COMPLETED, error_message=note)
+        return DownloadTask(
+            url=url,
+            engine=EngineKind.MEDIA,
+            status=TaskStatus.COMPLETED,
+            error_message=note,
+        )
 
     monkeypatch.setattr(DownloadManager, "download_single", fake)
     with DownloadManager(base_data_dir=tmp_path) as manager:
@@ -583,4 +588,4 @@ def test_beta_testers_are_offered_the_final_release() -> None:
 def test_error_chain_survives_a_loop() -> None:
     first, second = ValueError("a"), ValueError("b")
     first.__cause__, second.__cause__ = second, first
-    assert list(media_engine._error_chain(first)) == [first, second]
+    assert list(error_chain(first)) == [first, second]

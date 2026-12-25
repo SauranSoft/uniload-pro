@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
+from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QWidget
 
 StandardButton = QMessageBox.StandardButton
 Icon = QMessageBox.Icon
+
+
+def run_dialog(dialog: QDialog) -> int:
+    """Show a modal window and free its memory after it is closed.
+
+    A window with a parent would otherwise stay in memory until the program ends. Qt deletes
+    it when the caller returns to the event loop, so its result can still be read.
+    """
+    try:
+        return dialog.exec()
+    finally:
+        dialog.deleteLater()
 
 
 def show_message(
@@ -30,7 +42,7 @@ def show_message(
     box.setStandardButtons(buttons)
     if default != StandardButton.NoButton:
         box.setDefaultButton(default)
-    result = box.exec()
+    result = run_dialog(box)
     return StandardButton(result)
 
 
@@ -92,7 +104,7 @@ def confirm_destructive(
     keep = box.addButton(keep_label, QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(keep)
     box.setEscapeButton(keep)
-    box.exec()
+    run_dialog(box)
     return box.clickedButton() is confirm
 
 

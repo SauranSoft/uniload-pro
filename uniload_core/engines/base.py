@@ -5,11 +5,18 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Final
 
 from uniload_core.config import PROGRESS_THROTTLE_SEC
 from uniload_core.i18n import tr
 from uniload_core.models import ProgressSnapshot
+
+# The speed shown is that of the last seconds: after a break it must not keep its old value
+_SPEED_WINDOW_SEC: Final[float] = 10.0
+_SPEED_SAMPLE_SEC: Final[float] = 0.5
 
 ProgressCallback = Callable[[ProgressSnapshot], None]
 
@@ -20,6 +27,10 @@ class EngineError(RuntimeError):
 
 class EngineCancelledError(EngineError):
     """Raised internally when a user cancels an active download."""
+
+
+class ConnectionLostError(EngineError):
+    """The connection ended before all data came."""
 
 
 class RemoteFileChangedError(EngineError):
@@ -42,6 +53,20 @@ class DownloadController:
         self._wipe_on_cancel = False
         self._pause_started_at: float | None = None
         self._total_paused_seconds = 0.0
+        self._cancel_actions: list[Callable[[], None]] = []
+
+    @contextmanager
+    def on_cancel(self, action: Callable[[], None]) -> Iterator[None]:
+        """Run an action as soon as Cancel is pressed inside this block, from any thread."""
+        with self._lock:
+            self._cancel_actions.append(action)
+        if self.is_cancelled:
+            action()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._cancel_actions.remove(action)
 
     @property
     def is_cancelled(self) -> bool:
@@ -66,8 +91,15 @@ class DownloadController:
             if self._pause_started_at is not None:
                 self._total_paused_seconds += max(0.0, time.monotonic() - self._pause_started_at)
                 self._pause_started_at = None
+            actions = list(self._cancel_actions)
         self._cancel_event.set()
         self._run_event.set()
+        for action in actions:
+            action()
+
+    def wait_for_cancel(self, timeout: float) -> bool:
+        """Sleep, but not longer than until Cancel is pressed; True if it was."""
+        return self._cancel_event.wait(timeout)
 
     def pause(self) -> None:
         """Pause active download workers."""
@@ -146,23 +178,21 @@ class ProgressThrottler:
         self._callback = callback
         self._controller = controller
         self._min_interval_sec = min_interval_sec
-        self._started_at = time.monotonic()
-        self._paused_baseline = controller.paused_duration_seconds()
         self._last_emit_at = 0.0
-        self._resumed_from = 0
+        self.start_from(0)
 
     def reset_clock(self) -> None:
         """Reset speed/ETA timers when starting a new file."""
-        self._started_at = time.monotonic()
-        self._paused_baseline = self._controller.paused_duration_seconds()
         self._last_emit_at = 0.0
-        self._resumed_from = 0
+        self.start_from(0)
 
     def start_from(self, bytes_on_disk: int) -> None:
         """Measure speed from here: bytes of an earlier run did not arrive just now."""
-        self._started_at = time.monotonic()
         self._paused_baseline = self._controller.paused_duration_seconds()
+        self._started_at = time.monotonic()
         self._resumed_from = bytes_on_disk
+        # Active seconds since the start and the bytes on the disk at that moment
+        self._samples: deque[tuple[float, int]] = deque([(0.0, bytes_on_disk)])
 
     def compute_metrics(
         self,
@@ -177,8 +207,14 @@ class ProgressThrottler:
             0.0,
             self._controller.paused_duration_seconds() - self._paused_baseline,
         )
-        active_elapsed = max(0.001, wall_elapsed - paused_since_start)
-        speed_bps = (downloaded_bytes - self._resumed_from) / active_elapsed
+        now = max(0.001, wall_elapsed - paused_since_start)
+        samples = self._samples
+        while len(samples) > 1 and samples[1][0] <= now - _SPEED_WINDOW_SEC:
+            samples.popleft()
+        since, bytes_then = samples[0]
+        speed_bps = max(0, downloaded_bytes - bytes_then) / max(0.001, now - since)
+        if now - samples[-1][0] >= _SPEED_SAMPLE_SEC:
+            samples.append((now, downloaded_bytes))
 
         if total_bytes and total_bytes > 0:
             percent = max(0, min(100, int((downloaded_bytes * 100) / total_bytes)))

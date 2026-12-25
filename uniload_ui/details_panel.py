@@ -275,7 +275,9 @@ class DetailsPanel(QFrame):
         self._set_bar_status(snapshot.status)
         self.lbl_summary.setText(snapshot.message)
 
-        if snapshot.status == TaskStatus.DOWNLOADING:
+        if snapshot.is_offline and snapshot.status != TaskStatus.PAUSED:
+            self.lbl_metrics.setText(tr("table.offline"))
+        elif snapshot.status == TaskStatus.DOWNLOADING:
             speed_str = format_speed(snapshot.speed_bps)
             eta_str = format_eta(snapshot.eta_seconds)
             threads = (

@@ -35,7 +35,7 @@ def qapp() -> QApplication:
 
 
 def test_launcher_delegates_to_v13_and_legacy_ui_removed() -> None:
-    assert APP_VERSION_NUMBER == "15.2.1"
+    assert APP_VERSION_NUMBER == "15.2.2"
     assert hasattr(uniload, "main")
     assert not hasattr(uniload, "MainWindow")
     assert not hasattr(uniload, "STYLESHEET")

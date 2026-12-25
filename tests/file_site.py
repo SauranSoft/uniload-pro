@@ -44,7 +44,9 @@ class Site:
         self.mime: str | None = "application/octet-stream"
         self.can_resume = True
         self.piece = 0  # Bytes of each reply before the connection breaks; 0: never breaks
+        self.stall_after = 0  # Bytes of a reply before nothing more comes; 0: never
         self.on_request: Callable[[int], Answer | None] | None = None
+        self.is_down = False  # Connections are closed without an answer
         self.ranges: list[str | None] = []
         self.paths: list[str] = []
         self.sent = 0
@@ -72,6 +74,9 @@ class _Handler(BaseHTTPRequestHandler):
             number = len(site.ranges)
             site.ranges.append(wanted)
             site.paths.append(self.path)
+            if site.is_down:
+                self.close_connection = True
+                return
             answer = site.on_request(number) if site.on_request else None
             body = site.body
             headers = {
@@ -106,6 +111,12 @@ class _Handler(BaseHTTPRequestHandler):
         if piece and len(body) > piece:
             body = body[:piece]
             self.close_connection = True
+        stall_after = site.stall_after
+        if stall_after and len(body) > stall_after:
+            self.wfile.write(body[:stall_after])
+            self.close_connection = True
+            time.sleep(4)
+            return
         with site.lock:
             site.sent += len(body)
         self.wfile.write(body)

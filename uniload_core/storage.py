@@ -551,6 +551,7 @@ def promote_staging_file(
     source_url: str,
     *,
     referrer_url: str | None = None,
+    note_dir: Path | None = None,
     on_wait: Callable[[], None] | None = None,
     check: Callable[[], None] | None = None,
 ) -> Path:
@@ -560,6 +561,7 @@ def promote_staging_file(
     parallel task), the next free " (N)" name is used and returned instead. A file kept open
     by another program is tried again for a while (on_wait tells that). `check` is called often
     and stops the move by raising an error. The staged file stays in its place if it fails.
+    note_dir is the staging folder of the task if the file is in a folder inside it.
     """
     if not staged_file.is_file():
         raise StorageError(tr("storage.error.part_missing", name=staged_file.name))
@@ -585,7 +587,7 @@ def promote_staging_file(
                 raise
 
         # Cross-volume safe move: copy to sibling temp file, attach MotW ADS, then rename
-        staging_dir = staged_file.parent
+        staging_dir = note_dir or staged_file.parent
         _remove_unfinished_copy(staging_dir)
         sibling_tmp = target_path.parent / f"{_COPY_PREFIX}{uuid.uuid4().hex}"
         _copies_in_progress.add(sibling_tmp)

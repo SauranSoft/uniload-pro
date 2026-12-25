@@ -68,6 +68,11 @@ MESSAGES: Final[dict[str, str]] = {
     "media.error.not_started": "the live stream or premiere has not started yet",
     "media.error.drm": "the video is copy-protected (DRM)",
     "media.error.login": "the site shows this video only after signing in",
+    "media.error.live": (
+        "this is a live stream, and the program downloads only finished recordings. Try again "
+        "when the stream is over and the site has saved it"
+    ),
+    "media.error.transport": "the site sends this video in a way that the program does not support",
     "media.error.unsupported": "no video that can be downloaded was found on this page",
     "media.error.no_format": "the site did not offer the video in the chosen quality",
     "media.error.unavailable": "the video is unavailable",
@@ -78,6 +83,7 @@ MESSAGES: Final[dict[str, str]] = {
         "it; finished files are not downloaded twice."
     ),
     "main.playlist.partial": "Done, but part of the playlist was not downloaded",
+    "main.batch.unverified": "Files that cannot be checked for completeness: {count}",
     "main.batch.partial": "Playlists downloaded only in part: {count}",
     "main.recovery.title": "Download history restored",
     "main.recovery.from_backup": (
@@ -222,6 +228,21 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
+        "15.2.2\n"
+        "• Without internet a file, a video and a list of links do not fail. The program "
+        "shows Waiting for the internet and goes on by itself when the connection is back.\n"
+        "• A video survives short breaks. Its temporary files no longer appear in your "
+        "folder.\n"
+        "• Cancel stops the conversion to MP3 and the joining of a video at once, and so does "
+        "closing the program.\n"
+        "• A live stream gets a clear refusal: only finished recordings are downloaded.\n"
+        "• VPN programs that set a proxy in Windows work.\n"
+        "• A web page without a video is not saved in place of a file, and the program names "
+        "the reason.\n"
+        "• Links of file hosts that work only once are downloaded.\n"
+        "• An address can be typed without https://, and a link to .m3u8 gives a video.\n"
+        "• File names in Cyrillic and names with spaces are kept whole.\n"
+        "\n"
         "15.2.1\n"
         "• If the file on the server is replaced, the program downloads the new version from the "
         "start and tells you. Before, parts of two versions could be joined.\n"
@@ -306,10 +327,20 @@ MESSAGES: Final[dict[str, str]] = {
     "core.inspect.audio_format": "Audio {bitrate} ({ext})",
     "core.inspect.http_rejected": "The server rejected the inspection request (HTTP {status}).",
     "core.too_many_redirects": "Too many redirects.",
+    "core.inspect.page_without_video": (
+        "The link opens a web page, and no video was found on it. A direct link to the file is "
+        "needed."
+    ),
+    "core.inspect.page_video_failed": (
+        "The link opens a web page, and its video could not be reached: {reason}"
+    ),
     "core.inspect.media_network_error": "Network error while analyzing the media link: {error}",
     "core.import.not_found": "File not found: {path}",
     "core.import.too_large": "The link list file is too large (maximum {max_mb} MB).",
     "core.cancelled_by_user": "Download cancelled by the user.",
+    "core.progress.offline": (
+        "Waiting for the internet. The download will go on by itself when it is back."
+    ),
     "core.progress.inspecting": "[{index}/{count}] Inspecting the link...",
     "core.operation_cancelled": "Operation cancelled by the user.",
     "core.internal_error": "Internal error: {error_type}: {error}",
@@ -352,6 +383,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.assembly_cancelled": "Merging cancelled by the user.",
     "core.turbo.size_mismatch": (
         "File integrity check failed: received {actual} bytes instead of {expected}."
+    ),
+    "core.turbo.size_unknown": (
+        "The server did not tell the size of the file, so the program cannot check that all of "
+        "it has arrived."
     ),
     "core.turbo.checksum_mismatch": "The server checksum ({algo}) does not match.",
     "core.turbo.already_exists": "The file already exists (skipped): {name}",
@@ -600,6 +635,7 @@ MESSAGES: Final[dict[str, str]] = {
         "opens the context menu."
     ),
     "table.threads_short": " ({threads} thr.)",
+    "table.offline": "Waiting for the internet",
     "table.paused": "Paused",
     "table.assembling": "Merging / SHA-256",
     "table.empty.all": (

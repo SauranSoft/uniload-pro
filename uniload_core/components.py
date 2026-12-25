@@ -39,14 +39,15 @@ from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
     SecurityError,
-    build_resolve_pins,
     ensure_path_within_base,
+    prepare_request_target,
     validate_redirect,
     validate_url,
     verify_file_checksum,
     which_without_cwd,
 )
 from uniload_core.storage import AppPaths, ensure_disk_space
+from uniload_core.system_proxy import as_curl_proxies, system_proxy
 from uniload_core.transfer import TransferMonitor
 
 logger = logging.getLogger(__name__)
@@ -143,11 +144,6 @@ def find_ffmpeg_pair(bin_dir: Path) -> tuple[Path, Path] | None:
     return None
 
 
-def _pin_session(session: Session, url: str, allow_private_ips: bool) -> None:
-    """Pin the session's DNS for url to the SSRF-verified addresses."""
-    apply_resolve_pins(session, build_resolve_pins(url, allow_private_ips=allow_private_ips))
-
-
 def _stream_download_verified(
     session: Session,
     url: str,
@@ -160,18 +156,23 @@ def _stream_download_verified(
     monitor: TransferMonitor | None = None,
 ) -> int:
     """Download a binary artifact with strict redirect validation and size ceiling."""
-    current_url = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=True)
+    current_url = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=False)
 
     for _ in range(max_redirects + 1):
         if monitor is not None:
             monitor.check()
-        _pin_session(session, current_url, allow_private_ips)
+        proxy = system_proxy(current_url)
+        current_url, pins = prepare_request_target(
+            current_url, allow_private_ips=allow_private_ips, via_proxy=proxy is not None
+        )
+        apply_resolve_pins(session, pins)
         with session.stream(
             "GET",
             current_url,
             allow_redirects=False,
             timeout=timeout,
             verify=True,
+            proxies=as_curl_proxies(proxy),
         ) as resp:
             if resp.status_code in _REDIRECT_STATUSES:
                 location = resp.headers.get("location")
@@ -181,6 +182,7 @@ def _stream_download_verified(
                     current_url,
                     location,
                     allow_private_ips=allow_private_ips,
+                    via_proxy=proxy is not None,
                 )
                 continue
 
@@ -400,7 +402,9 @@ class ComponentManager:
                             logger.debug("Temp ZIP cleanup warning: %s", cleanup_exc)
 
         reason = describe_error(last_error) if last_error else tr("main.unknown")
-        raise ComponentError(tr("core.component.install_failed", name=name, error=reason))
+        raise ComponentError(
+            tr("core.component.install_failed", name=name, error=reason)
+        ) from last_error
 
     def _extract_deno(self, zip_path: Path) -> Path:
         """Extract deno.exe atomically into bin_dir."""

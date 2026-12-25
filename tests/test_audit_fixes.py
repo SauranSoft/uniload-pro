@@ -22,8 +22,8 @@ from curl_cffi.requests import AsyncSession
 from uniload_core.config import CoreConfig
 from uniload_core.database import TaskDatabase
 from uniload_core.engines import DownloadController, TurboEngine
+from uniload_core.engines.connection import parse_retry_after
 from uniload_core.engines.media_engine import apply_context_cookies
-from uniload_core.engines.turbo_engine import _parse_retry_after
 from uniload_core.inspector import LinkInspector
 from uniload_core.manager import DownloadManager
 from uniload_core.models import (
@@ -291,15 +291,14 @@ async def test_html_page_offered_to_ytdlp_even_without_format_fetch(
     inspector = LinkInspector(config=_lan_config())
     calls: list[str] = []
 
-    async def _fake_fallback(url: str, context: object, *, requested_mode: str) -> None:
-        del context, requested_mode
+    def _found(url: str, _context: object) -> dict[str, object]:
         calls.append(url)
-        return None
+        return {"title": "Clip", "extractor_key": "Generic", "url": f"{base}/clip.mp4"}
 
-    monkeypatch.setattr(inspector, "_try_probe_media_fallback", _fake_fallback)
+    monkeypatch.setattr(inspector, "_extract_ytdlp_info_sync", _found)
     result = await inspector.inspect(f"{base}/page.html", fetch_media_formats=False)
-    assert calls, "yt-dlp fallback must be attempted for HTML pages"
-    assert result.engine == EngineKind.TURBO
+    assert calls, "yt-dlp must be asked about HTML pages"
+    assert result.engine == EngineKind.MEDIA
 
 
 # --- Engines -----------------------------------------------------------------------
@@ -307,9 +306,9 @@ async def test_html_page_offered_to_ytdlp_even_without_format_fetch(
 
 def test_retry_after_accepts_http_date() -> None:
     future = format_datetime(datetime.now(UTC) + timedelta(seconds=10), usegmt=True)
-    assert 5.0 <= _parse_retry_after(future, 2.0, 30.0) <= 11.0
-    assert _parse_retry_after("3", 2.0, 30.0) == 3.0
-    assert _parse_retry_after("garbage", 2.0, 30.0) == 2.0
+    assert 5.0 <= parse_retry_after(future, 2.0, 30.0) <= 11.0
+    assert parse_retry_after("3", 2.0, 30.0) == 3.0
+    assert parse_retry_after("garbage", 2.0, 30.0) == 2.0
 
 
 async def test_single_stream_rejects_misaligned_resume(

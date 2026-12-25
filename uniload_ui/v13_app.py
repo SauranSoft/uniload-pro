@@ -40,6 +40,7 @@ from uniload_core.app_update import (
     AppUpdater,
     known_newer_version,
     remember_check,
+    remove_old_installers,
     start_check_due,
     updates_available,
 )
@@ -57,6 +58,7 @@ from uniload_core.manager import DownloadManager, load_urls_from_text_file
 from uniload_core.models import (
     BatchSummary,
     DownloadTask,
+    EngineKind,
     MediaCategory,
     ProgressSnapshot,
     SavedData,
@@ -645,7 +647,7 @@ class UniLoadV13Window(QMainWindow):
             auto_inspect=auto_inspect,
             parent=self,
         )
-        if dialog.exec() == AddDownloadDialog.DialogCode.Accepted:
+        if messages.run_dialog(dialog) == AddDownloadDialog.DialogCode.Accepted:
             request = dialog.download_request
             if request is not None:
                 self.quick_url_input.clear()
@@ -845,6 +847,12 @@ class UniLoadV13Window(QMainWindow):
         if task is None:
             return
         if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+            if task.error_message and task.engine is EngineKind.TURBO:
+                play_ui_sound("success")
+                self._show_status_message(
+                    f"{tr('main.done', name=task.filename)}. {task.error_message}"
+                )
+                return
             if task.error_message:
                 play_ui_sound("error")
                 self._show_status_message(tr("main.playlist.partial"))
@@ -890,6 +898,8 @@ class UniLoadV13Window(QMainWindow):
         )
         if summary_obj.partial > 0:
             report += "\n" + tr("main.batch.partial", count=summary_obj.partial)
+        if summary_obj.unverified > 0:
+            report += "\n" + tr("main.batch.unverified", count=summary_obj.unverified)
         if summary_obj.failed > 0 or summary_obj.partial > 0:
             play_ui_sound("error")
             messages.warning(self, tr("main.batch.with_errors"), report)
@@ -917,7 +927,7 @@ class UniLoadV13Window(QMainWindow):
             default_paths=self.manager.default_paths,
             parent=self,
         )
-        if dialog.exec() != SettingsDialog.DialogCode.Accepted:
+        if messages.run_dialog(dialog) != SettingsDialog.DialogCode.Accepted:
             return
         new_settings = dialog.result_settings
         # A download may have started from the quick bar while the dialog was open
@@ -952,7 +962,7 @@ class UniLoadV13Window(QMainWindow):
             messages.info(self, tr("settings.busy_title"), tr("components.busy_text"))
             return
         dialog = ComponentsDialog(self.manager, self)
-        dialog.exec()
+        messages.run_dialog(dialog)
         self._refresh_environment_status()
         if dialog.restart_requested:
             self.restart_requested = True
@@ -1029,7 +1039,7 @@ class UniLoadV13Window(QMainWindow):
             return
         # The command and the button both ask for a check, so it starts at once
         dialog = AppUpdateDialog(self.manager.config, self, check_now=True)
-        dialog.exec()
+        messages.run_dialog(dialog)
         if dialog.checked:
             remember_check(self.manager.db, dialog.found_version, datetime.now(UTC))
             if dialog.found_version is None:
@@ -1044,7 +1054,7 @@ class UniLoadV13Window(QMainWindow):
 
     def open_about(self) -> None:
         """Show the About window."""
-        AboutDialog(self).exec()
+        messages.run_dialog(AboutDialog(self))
 
     def _on_tree_filter_changed(self, raw_key: str) -> None:
         try:
@@ -1134,7 +1144,7 @@ class UniLoadV13Window(QMainWindow):
         if self.is_downloading or task is None:
             return
         dialog = NewLinkDialog(task, self.manager.saved_bytes(task_id), parent=self)
-        if dialog.exec() == NewLinkDialog.DialogCode.Accepted:
+        if messages.run_dialog(dialog) == NewLinkDialog.DialogCode.Accepted:
             self._continue_task(task, link=dialog.link)
 
     def save_task_elsewhere(self, task_id: str) -> None:
@@ -1405,6 +1415,7 @@ def run_v13_ui() -> int:
             install_qt_translator(app, language)
             window = UniLoadV13Window(manager, owns_manager=False)
             window.show()
+            threading.Thread(target=remove_old_installers, daemon=True).start()
             QTimer.singleShot(0, window.report_history_recovery)
             QTimer.singleShot(0, window.report_ytdlp_update_failure)
             # A little later, so that a screen reader has finished with the new window

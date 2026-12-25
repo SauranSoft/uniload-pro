@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Iterator
 from typing import Final
 
 from curl_cffi.curl import CurlError
@@ -53,8 +54,9 @@ _MEDIA_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
          "media.error.removed"),
         (r"premieres in|live event will begin", "media.error.not_started"),
         (r"\bDRM\b", "media.error.drm"),
-        (r"login required|log in|logged[- ]in|sign in|--cookies", "media.error.login"),
-        (r"unsupported url", "media.error.unsupported"),
+        (r"\blogin required|\blog in\b|\blogged[- ]in\b|\bsign in\b|--cookies",
+         "media.error.login"),
+        (r"unsupported url|no connection adapters", "media.error.unsupported"),
         (r"requested format is not available|no video formats found", "media.error.no_format"),
         (r"video (is )?(unavailable|not available)|video is unavailable",
          "media.error.unavailable"),
@@ -70,6 +72,22 @@ _MEDIA_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
 _HTTP_STATUS_RE: Final = re.compile(r"HTTP Error (\d{3})", re.IGNORECASE)
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-9;]*m")
 _YTDLP_PREFIX_RE: Final = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]\s]+\]\s*(?:[\w-]+:\s+)?)?")
+
+
+def error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield an error and everything that led to it, including what yt-dlp keeps aside."""
+    queue: list[object] = [exc]
+    seen: set[int] = set()
+    while queue:
+        item = queue.pop(0)
+        if not isinstance(item, BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        yield item
+        exc_info = getattr(item, "exc_info", None)
+        if isinstance(exc_info, tuple) and len(exc_info) > 1:
+            queue.append(exc_info[1])
+        queue += [getattr(item, "cause", None), item.__cause__, item.__context__]
 
 
 def describe_error(exc: BaseException) -> str:

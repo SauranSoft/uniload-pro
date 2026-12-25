@@ -106,6 +106,8 @@ def _take_over(task: DownloadTask, snapshot: ProgressSnapshot) -> None:
 
 def _live_text(snapshot: ProgressSnapshot) -> str:
     """Describe a running download in the speed column."""
+    if snapshot.is_offline and snapshot.status is not TaskStatus.PAUSED:
+        return tr("table.offline")
     if snapshot.status is TaskStatus.DOWNLOADING:
         threads = (
             tr("table.threads_short", threads=snapshot.active_threads)

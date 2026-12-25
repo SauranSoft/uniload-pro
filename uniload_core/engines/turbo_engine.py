@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from curl_cffi import CurlHttpVersion
 from curl_cffi.requests import AsyncSession
 
 from uniload_core.config import (
@@ -24,6 +25,7 @@ from uniload_core.config import (
     CoreConfig,
 )
 from uniload_core.engines.base import (
+    ConnectionLostError,
     DownloadController,
     EngineCancelledError,
     EngineError,
@@ -32,6 +34,7 @@ from uniload_core.engines.base import (
     RemoteFileChangedError,
 )
 from uniload_core.engines.cancellation import run_detached, until_cancelled
+from uniload_core.engines.connection import parse_retry_after, wait_for_internet_async
 from uniload_core.engines.staging import PartFile, PartWriter, StagingFolder
 from uniload_core.error_text import describe_error
 from uniload_core.file_marks import (
@@ -78,9 +81,12 @@ from uniload_core.storage import (
     retry_while_busy,
     staging_dir_for,
 )
+from uniload_core.system_proxy import as_curl_proxies, proxy_for
 
 logger = logging.getLogger(__name__)
 
+# What a server answers if an address was good only once or for a short time
+_EXPIRED_STATUSES: Final[frozenset[int]] = frozenset({401, 403, 404, 410})
 _REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
 # Unknown-size streams re-check free disk space after every this many bytes
 _DISK_RECHECK_BYTES: Final[int] = 64 * 1024 * 1024
@@ -91,6 +97,8 @@ _SAMPLE_BYTES: Final[int] = 64 * 1024
 # Replies in a row about another version of the file before it is believed: behind one address
 # there can be several servers, and the next connection may reach the right one again
 _MAX_STRANGE_REPLIES: Final[int] = 3
+# How often the window hears of a download that brings no data
+_SILENCE_REPORT_SEC: Final[float] = 1.0
 
 
 class _RangeRejectedError(EngineError):
@@ -147,6 +155,10 @@ class _Patience:
         self._max_refusals = max_refusals or max(1, config.max_retries - 1)
         self._refusals = 0
         self._strange_replies = 0
+
+    def start_over(self, size: int) -> None:
+        """Forget the failures: it was the internet that was missing."""
+        self._budget = _RetryBudget(self._config.max_retries, size)
 
     def delay_after(self, exc: Exception, size: int) -> float:
         """Return the pause before the next attempt, or raise the error that ends them."""
@@ -242,20 +254,6 @@ def _build_session_headers(context: RequestContext) -> dict[str, str]:
     return headers
 
 
-def _parse_retry_after(raw_value: str | None, default_delay: float, max_delay: float) -> float:
-    """Parse Retry-After (delta-seconds or HTTP-date, RFC 9110) within bounded limits."""
-    if not raw_value:
-        return min(default_delay, max_delay)
-    try:
-        parsed = float(raw_value.strip())
-    except ValueError:
-        when = parse_http_date(raw_value)
-        if when is None:
-            return min(default_delay, max_delay)
-        parsed = when - time.time()
-    return max(1.0, min(parsed, max_delay))
-
-
 def _build_existing_file_verifier(probe: ProbeResult) -> Callable[[Path], bool]:
     """Return a callback deciding if an existing same-size file is really this download.
 
@@ -332,8 +330,13 @@ class _Job:
     item_index: int = 1
     item_count: int = 1
     supports_ranges: bool = False
+    source_url: str | None = None  # The link itself, if it leads to `url` by redirects
+    is_unverified: bool = False  # Nothing tells whether the file came to its end
     in_one_piece: bool = False
     checksum: tuple[str | None, str | None] = (None, None)
+    received: tuple[int, int] = (0, 1)  # Bytes and connections in the last report
+    offline_connections: int = 0  # How many wait for the internet
+    has_told_offline: bool = False
 
     def emit(
         self, status: TaskStatus, message: str, *, force: bool = True, **details: Any
@@ -353,6 +356,9 @@ class _Job:
 
     def report(self, downloaded: int, threads: int) -> None:
         """Show the progress; the throttler keeps it from coming too often."""
+        if downloaded != self.received[0] and not self.offline_connections:
+            self.has_told_offline = False
+        self.received = (downloaded, threads)
         self.task.downloaded_bytes = downloaded
         percent, speed_bps, eta_sec = self.throttler.compute_metrics(downloaded, self.marks.size)
         self.emit(
@@ -366,6 +372,52 @@ class _Job:
             eta_seconds=eta_sec,
             active_threads=threads,
         )
+
+    def show_offline(self) -> None:
+        """Show that the download waits for the internet; the user hears it once."""
+        text = tr("core.progress.offline")
+        downloaded, _threads = self.received
+        size = self.marks.size
+        self.emit(
+            TaskStatus.DOWNLOADING,
+            text,
+            percent=min(100, downloaded * 100 // size) if size else 0,
+            downloaded_bytes=downloaded,
+            total_bytes=size,
+            is_offline=True,
+            notice=None if self.has_told_offline else text,
+        )
+        self.has_told_offline = True
+
+    async def report_silence(self) -> None:
+        """Keep the speed on the screen true while no data comes."""
+        while True:
+            await asyncio.sleep(_SILENCE_REPORT_SEC)
+            if self.controller.is_paused:
+                continue
+            if self.offline_connections:
+                self.show_offline()
+            else:
+                self.report(*self.received)
+
+    async def wait_for_internet(self, exc: Exception) -> bool:
+        """After a break, wait if the computer is offline; True if the failure does not count."""
+        loop = asyncio.get_running_loop()
+        is_waiting = False
+
+        def start() -> None:
+            nonlocal is_waiting
+            is_waiting = True
+            self.offline_connections += 1
+            self.show_offline()
+
+        def tell() -> None:
+            loop.call_soon_threadsafe(start)
+
+        try:
+            return await wait_for_internet_async(exc, self.controller, tell)
+        finally:
+            self.offline_connections -= is_waiting
 
 
 def _short_name(task: DownloadTask, limit: int) -> str:
@@ -510,6 +562,7 @@ class TurboEngine:
             item_index=item_index,
             item_count=item_count,
             supports_ranges=probe.supports_ranges and not in_one_piece,
+            source_url=probe.source_url if probe.source_url != probe.final_url else None,
             in_one_piece=in_one_piece,
             checksum=(probe.server_checksum_algo, probe.server_checksum_value),
         )
@@ -541,7 +594,11 @@ class TurboEngine:
             active_threads=threads,
         )
 
-        await until_cancelled(self._fetch(job, segments), job.controller)
+        ticker = asyncio.create_task(job.report_silence())
+        try:
+            await until_cancelled(self._fetch(job, segments), job.controller)
+        finally:
+            ticker.cancel()
         if job.controller.is_cancelled:
             raise EngineCancelledError(tr("core.cancelled_by_user"))
 
@@ -638,7 +695,7 @@ class TurboEngine:
                         if len(received) > len(saved):
                             break
                 if len(received) < len(saved):
-                    raise EngineError(tr("net.dropped"))
+                    raise ConnectionLostError(tr("net.dropped"))
                 if received != saved:
                     return False
         return True
@@ -749,7 +806,7 @@ class TurboEngine:
         task.downloaded_bytes = final_location.stat().st_size
         task.total_bytes = task.downloaded_bytes
         task.status = TaskStatus.COMPLETED
-        task.error_message = None
+        task.error_message = tr("core.turbo.size_unknown") if job.is_unverified else None
         job.emit(
             TaskStatus.COMPLETED,
             tr("core.downloaded", name=final_location.name),
@@ -877,12 +934,7 @@ class TurboEngine:
 
     # --- Requests -----------------------------------------------------------------------
 
-    async def _prepare_request(
-        self,
-        session: AsyncSession,
-        url: str,
-        context: RequestContext,
-    ) -> str:
+    async def _prepare_request(self, session: AsyncSession, url: str, proxy: str | None) -> str:
         """Validate a URL against SSRF and pin the session's DNS to the verified addresses.
 
         DNS work runs in a worker thread so it never blocks the event loop. With a proxy
@@ -892,18 +944,19 @@ class TurboEngine:
             prepare_request_target,
             url,
             allow_private_ips=self._config.allow_private_ips,
-            via_proxy=bool(context.proxy),
+            via_proxy=proxy is not None,
         )
         apply_resolve_pins(session, pins)
         return validated
 
-    async def _follow_redirect(self, current_url: str, location: str) -> str:
+    async def _follow_redirect(self, current_url: str, location: str, proxy: str | None) -> str:
         """Validate a redirect hop (SSRF + HTTPS downgrade) off the event loop."""
         return await run_detached(
             validate_redirect,
             current_url,
             location,
             allow_private_ips=self._config.allow_private_ips,
+            via_proxy=proxy is not None,
         )
 
     @asynccontextmanager
@@ -915,25 +968,42 @@ class TurboEngine:
         headers = _build_session_headers(context)
         if byte_range is not None:
             headers["Range"] = f"bytes={byte_range}"
+        start_url, original_headers, redirects = url, dict(headers), 0
+        connect_sec, read_sec = self._config.connect_timeout_sec, self._config.sock_read_timeout_sec
+        if job.supports_ranges:
+            # curl_cffi allows a silence as long as both together
+            read_sec = max(0.0, self._config.stall_timeout_sec - connect_sec)
         for _ in range(self._config.max_redirects + 1):
             await job.controller.wait_if_paused_async()
-            url = await self._prepare_request(session, url, context)
+            proxy = proxy_for(url, context.proxy)
+            url = await self._prepare_request(session, url, proxy)
             async with session.stream(
                 "GET",
                 url,
                 headers=headers,
                 allow_redirects=False,
-                timeout=(self._config.connect_timeout_sec, self._config.sock_read_timeout_sec),
+                timeout=(connect_sec, read_sec),
                 verify=True,
+                proxies=as_curl_proxies(proxy),
             ) as resp:
                 status = int(resp.status_code)
                 if status in _REDIRECT_STATUSES:
                     location = resp.headers.get("location")
                     if not location:
                         raise EngineError(tr("core.turbo.bad_redirect"))
-                    next_url = await self._follow_redirect(url, location)
+                    next_url = await self._follow_redirect(url, location, proxy)
                     headers = strip_credentials_on_redirect(headers, url, next_url)
                     url = next_url
+                    redirects += 1
+                    continue
+                is_direct = not redirects and job.source_url not in {None, start_url}
+                if status in _EXPIRED_STATUSES and is_direct:
+                    # File hosts give addresses for one use, which the check has used up. The
+                    # link itself leads to a new address every time.
+                    logger.info("The direct address does not work; following the link again.")
+                    url = job.url = start_url = str(job.source_url)
+                    headers = dict(original_headers)
+                    apply_scoped_cookies(session, url, context.cookies)
                     continue
                 self._raise_for_status(status, resp.headers)
                 yield status, resp
@@ -943,7 +1013,7 @@ class TurboEngine:
     def _raise_for_status(self, status: int, headers: Mapping[str, Any]) -> None:
         """Turn everything but a reply with data into an error."""
         if status in RATE_LIMIT_HTTP_CODES:
-            retry_after = _parse_retry_after(
+            retry_after = parse_retry_after(
                 headers.get("retry-after"),
                 self._config.base_retry_delay_sec * 2,
                 self._config.max_retry_delay_sec,
@@ -956,12 +1026,10 @@ class TurboEngine:
 
     @asynccontextmanager
     async def _open_session(self, job: _Job) -> AsyncIterator[AsyncSession]:
-        """Open a session that looks like a browser, with the cookies and proxy of the task."""
+        """Open a session that looks like a browser, with the cookies of the task."""
         context = job.task.context
-        proxies: Any = {"http": context.proxy, "https": context.proxy} if context.proxy else None
         async with AsyncSession(
             impersonate=context.impersonate or self._config.impersonate_profile,
-            proxies=proxies,
         ) as session:
             apply_scoped_cookies(session, job.url, context.cookies)
             yield session
@@ -991,6 +1059,7 @@ class TurboEngine:
         joined = job.staging.payload.size
         limiter = _AdaptiveLimiter.create(min(self._config.threads, len(segments)))
         job.throttler.start_from(joined + sum(sizes.values()))
+        job.received = (joined + sum(sizes.values()), limiter.current_limit)
         # With nothing to lose, a server that cannot send parts is not asked for long
         max_refusals = None if joined or any(sizes.values()) else 2
 
@@ -1012,7 +1081,10 @@ class TurboEngine:
                 except (EngineError, SecurityError, OSError) as exc:
                     if isinstance(exc, (_RateLimitedError, _RangeRejectedError)):
                         await limiter.reduce_concurrency()
-                    await asyncio.sleep(patience.delay_after(exc, segment.part.size))
+                    if await job.wait_for_internet(exc):
+                        patience.start_over(segment.part.size)
+                    else:
+                        await asyncio.sleep(patience.delay_after(exc, segment.part.size))
                 finally:
                     await limiter.release()
 
@@ -1076,7 +1148,7 @@ class TurboEngine:
                     missing -= len(chunk)
                     report(segment, writer.size)
         if missing:
-            raise EngineError(tr("net.dropped"))
+            raise ConnectionLostError(tr("net.dropped"))
 
     # --- One connection -----------------------------------------------------------------
 
@@ -1085,6 +1157,7 @@ class TurboEngine:
         payload = job.staging.payload
         patience = _Patience(self._config, payload.size)
         job.throttler.start_from(payload.size)
+        job.received = (payload.size, 1)
         while job.marks.size is None or payload.size < job.marks.size:
             saved = payload.size
             resuming = saved > 0 and job.supports_ranges
@@ -1102,6 +1175,9 @@ class TurboEngine:
             except EngineCancelledError:
                 raise
             except (EngineError, SecurityError, OSError) as exc:
+                if await job.wait_for_internet(exc):
+                    patience.start_over(payload.size)
+                    continue
                 try:
                     delay = patience.delay_after(exc, payload.size)
                 except _RangeRejectedError:
@@ -1113,6 +1189,14 @@ class TurboEngine:
     async def _save_stream(self, job: _Job, resp: Any, *, append: bool) -> None:
         """Write the body of a reply to the payload."""
         total = job.marks.size
+        is_chunked = "chunked" in str(resp.headers.get("transfer-encoding") or "").lower()
+        # Otherwise the end of the connection is the only sign of the end of the file
+        job.is_unverified = (
+            total is None
+            and not is_chunked
+            and not resp.headers.get("content-length")
+            and resp.http_version in {CurlHttpVersion.V1_0, CurlHttpVersion.V1_1}
+        )
         async with PartWriter(job.staging.payload, job.controller, append=append) as writer:
             next_disk_check = writer.size + _DISK_RECHECK_BYTES
             async for chunk in resp.aiter_content():
@@ -1131,4 +1215,4 @@ class TurboEngine:
                 job.report(writer.size, 1)
         if total is not None and writer.size < total:
             # Connection closed early: retry, resuming from the partial file
-            raise EngineError(tr("net.dropped"))
+            raise ConnectionLostError(tr("net.dropped"))
