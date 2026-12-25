@@ -321,6 +321,9 @@ MESSAGES: Final[dict[str, str]] = {
     "core.import.not_found": "File not found: {path}",
     "core.import.too_large": "The link list file is too large (maximum {max_mb} MB).",
     "core.cancelled_by_user": "Download cancelled by the user.",
+    "core.progress.offline": (
+        "Waiting for the internet. The download will go on by itself when it is back."
+    ),
     "core.progress.inspecting": "[{index}/{count}] Inspecting the link...",
     "core.operation_cancelled": "Operation cancelled by the user.",
     "core.internal_error": "Internal error: {error_type}: {error}",
@@ -611,6 +614,7 @@ MESSAGES: Final[dict[str, str]] = {
         "opens the context menu."
     ),
     "table.threads_short": " ({threads} thr.)",
+    "table.offline": "Waiting for the internet",
     "table.paused": "Paused",
     "table.assembling": "Merging / SHA-256",
     "table.empty.all": (

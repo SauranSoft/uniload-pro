@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import http.cookiejar
 import logging
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
 
 import yt_dlp
-from yt_dlp.networking.exceptions import RequestError, TransportError
+from yt_dlp.networking.exceptions import RequestError
 
 from uniload_core.child_processes import ProcessGroup
-from uniload_core.components import ComponentManager
+from uniload_core.components import ComponentError, ComponentManager
 from uniload_core.config import DEFAULT_CONFIG, MAX_MEDIA_FRAGMENT_THREADS, CoreConfig
 from uniload_core.engines.base import (
     DownloadController,
@@ -24,7 +25,12 @@ from uniload_core.engines.base import (
     ProgressCallback,
     ProgressThrottler,
 )
-from uniload_core.error_text import describe_media_error
+from uniload_core.engines.connection import (
+    is_network_error,
+    pause_before_next_check,
+    wait_for_internet,
+)
+from uniload_core.error_text import describe_media_error, error_chain
 from uniload_core.file_marks import MAX_FILE_BYTES
 from uniload_core.i18n import tr
 from uniload_core.models import (
@@ -135,22 +141,6 @@ def apply_context_cookies(
         )
         installed += 1
     return installed
-
-
-def error_chain(exc: BaseException) -> Iterator[BaseException]:
-    """Yield an error and everything that led to it, including what yt-dlp keeps aside."""
-    queue: list[object] = [exc]
-    seen: set[int] = set()
-    while queue:
-        item = queue.pop(0)
-        if not isinstance(item, BaseException) or id(item) in seen:
-            continue
-        seen.add(id(item))
-        yield item
-        exc_info = getattr(item, "exc_info", None)
-        if isinstance(exc_info, tuple) and len(exc_info) > 1:
-            queue.append(exc_info[1])
-        queue += [getattr(item, "cause", None), item.__cause__, item.__context__]
 
 
 def _playlist_report(failed_entries: list[str]) -> str:
@@ -311,6 +301,31 @@ class MediaEngine:
         for folder in (root_dir, staging_dir):
             ensure_disk_space(folder, min_free_mb=self._config.min_disk_space_mb)
 
+        last_shown = ProgressSnapshot(
+            task_id=task.task_id,
+            status=TaskStatus.DOWNLOADING,
+            message="",
+            item_index=item_index,
+            item_count=item_count,
+        )
+        has_told_offline = False
+
+        def _tell_offline() -> None:
+            nonlocal has_told_offline
+            text = tr("core.progress.offline")
+            throttler.emit(
+                dataclasses.replace(
+                    last_shown,
+                    message=text,
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                    is_offline=True,
+                    notice=None if has_told_offline else text,
+                ),
+                force=True,
+            )
+            has_told_offline = True
+
         # Ensure verified FFmpeg and FFprobe binaries are available
         status_snapshot = self._components.inspect_status()
         if status_snapshot.ffmpeg_path is not None and status_snapshot.ffprobe_path is not None:
@@ -342,10 +357,15 @@ class MediaEngine:
             monitor = TransferMonitor(
                 on_percent=_on_ffmpeg_percent, should_cancel=lambda: controller.is_cancelled
             )
-            try:
-                ffmpeg_path, _ = self._components.ensure_ffmpeg(monitor)
-            except TransferCancelledError as exc:
-                raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+            while True:
+                try:
+                    ffmpeg_path, _ = self._components.ensure_ffmpeg(monitor)
+                    break
+                except TransferCancelledError as exc:
+                    raise EngineCancelledError(tr("core.cancelled_by_user")) from exc
+                except ComponentError as exc:
+                    if not wait_for_internet(exc, controller, _tell_offline):
+                        raise
             ffmpeg_location = str(ffmpeg_path.parent)
 
         if status_snapshot.deno_path is None:
@@ -398,24 +418,33 @@ class MediaEngine:
             nonlocal last_error_text
             last_error_text = msg
 
-        def _on_entry_error(index: int | None, title: str, exc: Exception) -> None:
+        def _wait_for_internet(exc: Exception | None) -> bool:
+            try:
+                return wait_for_internet(exc, controller, _tell_offline)
+            except EngineCancelledError as cancelled:
+                raise yt_dlp.utils.DownloadCancelled(str(cancelled)) from cancelled
+
+        def _on_entry_error(index: int | None, title: str, exc: Exception) -> bool:
             nonlocal blocked_reason, stop_reason, offline_entries
             _stop_if_cancelled()
             chain = list(error_chain(exc))
             if any(isinstance(e, OSError) and e.errno == errno.ENOSPC for e in chain):
                 stop_reason = tr("core.disk.full")
                 raise PlaylistStoppedError(stop_reason) from exc
+            if blocked_reason is None and _wait_for_internet(exc):
+                return True
             reason = blocked_reason or describe_media_error(str(exc))
             blocked_reason = None
             name = sanitize_log_text(title) or tr("core.media.untitled")
             label = f"{index}. {name}" if index else name
             failed_entries.append(f"{label}: {reason}")
             logger.warning("Playlist entry skipped: %s", failed_entries[-1])
-            offline = any(isinstance(e, TransportError) for e in chain)
+            offline = is_network_error(exc)
             offline_entries = offline_entries + 1 if offline else 0
             if offline_entries >= _MAX_OFFLINE_ENTRIES:
                 stop_reason = tr("core.media.playlist_interrupted", reason=reason)
                 raise PlaylistStoppedError(stop_reason) from exc
+            return False
 
         def _stop_if_cancelled() -> None:
             # yt-dlp logs every retry, so a silent server cannot outlast Cancel for long
@@ -436,6 +465,7 @@ class MediaEngine:
 
         def _progress_hook(data: dict[str, Any]) -> None:
             nonlocal finished_downloads, offline_entries, playlist_title
+            nonlocal last_shown, has_told_offline
             if controller.is_cancelled:
                 raise yt_dlp.utils.DownloadCancelled(tr("core.cancelled_by_user"))
             while controller.is_paused:
@@ -473,21 +503,21 @@ class MediaEngine:
                 if total_int:
                     task.total_bytes = total_int
 
-                throttler.emit(
-                    ProgressSnapshot(
-                        task_id=task.task_id,
-                        status=TaskStatus.DOWNLOADING,
-                        message=f"[{pl_idx}/{pl_cnt}] {short_title}",
-                        percent=percent,
-                        downloaded_bytes=downloaded,
-                        total_bytes=total_int,
-                        speed_bps=speed_bps,
-                        eta_seconds=eta_sec,
-                        active_threads=min(self._config.threads, MAX_MEDIA_FRAGMENT_THREADS),
-                        item_index=int(pl_idx) if isinstance(pl_idx, int) else item_index,
-                        item_count=int(pl_cnt) if isinstance(pl_cnt, int) else item_count,
-                    )
+                last_shown = ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.DOWNLOADING,
+                    message=f"[{pl_idx}/{pl_cnt}] {short_title}",
+                    percent=percent,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total_int,
+                    speed_bps=speed_bps,
+                    eta_seconds=eta_sec,
+                    active_threads=min(self._config.threads, MAX_MEDIA_FRAGMENT_THREADS),
+                    item_index=int(pl_idx) if isinstance(pl_idx, int) else item_index,
+                    item_count=int(pl_cnt) if isinstance(pl_cnt, int) else item_count,
                 )
+                has_told_offline = False
+                throttler.emit(last_shown)
             elif status_str == "finished":
                 finished_downloads += 1
                 if not playlist_title:
@@ -548,6 +578,10 @@ class MediaEngine:
                 time.sleep(min(left, 0.1))
 
         def _pause_before_retry(n: int) -> float:
+            if _wait_for_internet(None):
+                return 0.0
+            # The old speed must not stay on the screen
+            throttler.emit(dataclasses.replace(last_shown, speed_bps=0.0, eta_seconds=None))
             delay = min(
                 self._config.base_retry_delay_sec * 2 ** min(n, _MAX_PAUSE_DOUBLINGS),
                 self._config.max_retry_delay_sec,
@@ -635,18 +669,38 @@ class MediaEngine:
 
         processes = ProcessGroup()
         try:
-            with controller.on_cancel(processes.stop), open_youtube_dl(
-                ydl_opts,
-                enforce_ssrf=check_urls,
-                proxy=task.context.proxy,
-                on_entry_error=_on_entry_error,
-                move_file=_move_file,
-                sleep=_sleep,
-                processes=processes,
-            ) as ydl:
-                if task.context.cookies:
-                    apply_context_cookies(ydl.cookiejar, validated_url, task.context.cookies)
-                ydl.download([validated_url])
+            failures = 0
+            while True:
+                try:
+                    with controller.on_cancel(processes.stop), open_youtube_dl(
+                        ydl_opts,
+                        enforce_ssrf=check_urls,
+                        proxy=task.context.proxy,
+                        on_entry_error=_on_entry_error,
+                        move_file=_move_file,
+                        sleep=_sleep,
+                        processes=processes,
+                    ) as ydl:
+                        if task.context.cookies:
+                            apply_context_cookies(
+                                ydl.cookiejar, validated_url, task.context.cookies
+                            )
+                        ydl.download([validated_url])
+                    break
+                except (yt_dlp.utils.DownloadError, RequestError) as exc:
+                    if stop_reason or blocked_reason:
+                        raise
+                    if _wait_for_internet(exc):
+                        failures = 0
+                        continue
+                    if last_shown.message:
+                        raise  # yt-dlp has already tried to go on with the data
+                    failures += 1
+                    pause = pause_before_next_check(exc, failures, self._config)
+                    if pause is None:
+                        raise
+                    logger.info("The site failed, next try in %.0f s: %s", pause, exc)
+                _sleep(pause)
         except yt_dlp.utils.DownloadCancelled as exc:
             if disk_full_reason is not None and not controller.is_cancelled:
                 task.status = TaskStatus.FAILED

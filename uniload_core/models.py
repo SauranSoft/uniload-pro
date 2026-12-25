@@ -123,6 +123,8 @@ class ProgressSnapshot:
     active_threads: int = 1
     item_index: int = 1
     item_count: int = 1
+    # The download goes on by itself when the computer is online again
+    is_offline: bool = False
     # An event the user has to hear about even though the download goes on
     notice: str | None = None
 

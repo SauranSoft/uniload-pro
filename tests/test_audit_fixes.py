@@ -22,8 +22,8 @@ from curl_cffi.requests import AsyncSession
 from uniload_core.config import CoreConfig
 from uniload_core.database import TaskDatabase
 from uniload_core.engines import DownloadController, TurboEngine
+from uniload_core.engines.connection import parse_retry_after
 from uniload_core.engines.media_engine import apply_context_cookies
-from uniload_core.engines.turbo_engine import _parse_retry_after
 from uniload_core.inspector import LinkInspector
 from uniload_core.manager import DownloadManager
 from uniload_core.models import (
@@ -306,9 +306,9 @@ async def test_html_page_offered_to_ytdlp_even_without_format_fetch(
 
 def test_retry_after_accepts_http_date() -> None:
     future = format_datetime(datetime.now(UTC) + timedelta(seconds=10), usegmt=True)
-    assert 5.0 <= _parse_retry_after(future, 2.0, 30.0) <= 11.0
-    assert _parse_retry_after("3", 2.0, 30.0) == 3.0
-    assert _parse_retry_after("garbage", 2.0, 30.0) == 2.0
+    assert 5.0 <= parse_retry_after(future, 2.0, 30.0) <= 11.0
+    assert parse_retry_after("3", 2.0, 30.0) == 3.0
+    assert parse_retry_after("garbage", 2.0, 30.0) == 2.0
 
 
 async def test_single_stream_rejects_misaligned_resume(

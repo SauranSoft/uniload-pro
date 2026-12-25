@@ -419,8 +419,8 @@ class LiveStreamError(yt_dlp.utils.DownloadError):
         super().__init__(tr("media.error.live"))
 
 
-# (position in the playlist, title or address, error)
-EntryErrorHandler = Callable[[int | None, str, Exception], None]
+# (position in the playlist, title or address, error) -> whether to try this video again
+EntryErrorHandler = Callable[[int | None, str, Exception], bool]
 # (finished file in the temporary folder, wanted place) -> where it is now
 FileMover = Callable[[Path, Path], Path]
 
@@ -465,13 +465,14 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         handler = self._uniload_on_entry_error
         if handler is None or not extra_info or "playlist_index" not in extra_info:
             return super().process_ie_result(ie_result, download, extra_info)
-        try:
-            return super().process_ie_result(ie_result, download, extra_info)
-        except PlaylistStoppedError:
-            raise
-        except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
-            handler(extra_info.get("playlist_index"), entry_label(ie_result), exc)
-            return None
+        while True:
+            try:
+                return super().process_ie_result(ie_result, download, extra_info)
+            except PlaylistStoppedError:
+                raise
+            except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
+                if not handler(extra_info.get("playlist_index"), entry_label(ie_result), exc):
+                    return None
 
     def dl(self, name: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
         """Remember which session downloads, for the check of the playlist."""

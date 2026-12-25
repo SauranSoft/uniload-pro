@@ -458,3 +458,17 @@ def test_the_next_row_is_selected_after_deleting(window: UniLoadV13Window) -> No
     assert names(window.downloads_table).count("file3.zip") == 0
     assert window.downloads_table.selected_task_id == "t2"
     assert window.focusWidget() is window.downloads_table
+
+
+def test_a_row_says_that_it_waits_for_the_internet(table: DownloadsTable) -> None:
+    running = replace(rows(1)[0], status=TaskStatus.DOWNLOADING)
+    table.set_tasks([running])
+    snapshot = ProgressSnapshot(
+        task_id=running.task_id,
+        status=TaskStatus.DOWNLOADING,
+        message="",
+        downloaded_bytes=5,
+        is_offline=True,
+    )
+    table.apply_live_snapshot(snapshot, running)
+    assert table.item(0, COL_SPEED).text() == i18n.tr("table.offline")

@@ -330,6 +330,7 @@ MESSAGES: Final[dict[str, str]] = {
     "core.import.not_found": "Файл табылмады: {path}",
     "core.import.too_large": "Тізім файлы тым үлкен (ең көбі {max_mb} МБ).",
     "core.cancelled_by_user": "Жүктеуден пайдаланушы бас тартты.",
+    "core.progress.offline": "Интернетті күтіп тұрмын. Ол қосылғанда, жүктеу өзі жалғасады.",
     "core.progress.inspecting": "[{index}/{count}] Сілтеме тексерілуде...",
     "core.operation_cancelled": "Әрекеттен пайдаланушы бас тартты.",
     "core.internal_error": "Ішкі қате: {error_type}: {error}",
@@ -619,6 +620,7 @@ MESSAGES: Final[dict[str, str]] = {
         "Shift+F10 — мәтінмәндік мәзір."
     ),
     "table.threads_short": " ({threads} ағын)",
+    "table.offline": "Интернетті күту",
     "table.paused": "Үзіліс",
     "table.assembling": "Жинау / SHA-256",
     "table.empty.all": (

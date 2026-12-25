@@ -36,7 +36,7 @@ from uniload_core import ytdlp_guard
 from uniload_core.child_processes import ProcessGroup
 from uniload_core.components import ComponentManager
 from uniload_core.config import CoreConfig
-from uniload_core.engines import DownloadController
+from uniload_core.engines import DownloadController, connection
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import TaskStatus
@@ -451,3 +451,50 @@ def test_a_playlist_without_an_end_is_live_only_if_it_grows(
     else:
         assert task.error_message is None
         assert len(pieces) == 2
+
+
+# --- Waiting for the internet (В1) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("breaks_at", ["page", "data"])
+def test_a_video_waits_for_the_internet(
+    videos: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch, breaks_at: str
+) -> None:
+    answers: list[bool] = []
+
+    def is_online() -> bool:
+        answers.append(len(answers) >= 12)
+        site.is_down = not answers[-1]
+        if answers[-1]:
+            site.piece = 0
+        return answers[-1]
+
+    monkeypatch.setattr(connection, "is_online", is_online)
+    monkeypatch.setattr(connection, "_MAX_PAUSE_SEC", 0.05)
+    site.is_down = breaks_at == "page"
+    site.piece = 300_000
+    seen: list[Any] = []
+    task = download(videos, site.url, seen)
+    assert content_of(task) == OLD
+    assert len(answers) > 12
+    assert [snapshot.notice for snapshot in seen if snapshot.notice] == [
+        tr("core.progress.offline")
+    ]
+
+
+def test_a_site_that_stumbles_is_asked_again(
+    videos: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    original = _VideoIE._real_extract
+
+    def extract(self: _VideoIE, url: str) -> dict[str, Any]:
+        calls.append(1)
+        if len(calls) < 3:
+            self._download_webpage(url, "one")
+        return original(self, url)
+
+    monkeypatch.setattr(_VideoIE, "_real_extract", extract)
+    site.on_request = lambda number: (503, {}, b"") if number < 2 else None
+    assert content_of(download(videos, site.url)) == OLD
+    assert len(calls) == 3

@@ -23,9 +23,8 @@ from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import (
     apply_context_cookies,
     build_ytdlp_http_headers,
-    error_chain,
 )
-from uniload_core.error_text import describe_error, describe_media_error
+from uniload_core.error_text import describe_error, describe_media_error, error_chain
 from uniload_core.file_marks import FileMarks, is_html, parse_server_checksum
 from uniload_core.i18n import tr
 from uniload_core.models import (
@@ -96,6 +95,15 @@ _AUDIO_FIRST_HOSTS: Final[frozenset[str]] = frozenset(
 
 class InspectionError(RuntimeError):
     """Raised when a URL cannot be inspected safely."""
+
+
+class RefusedError(InspectionError):
+    """The server answers the check of a link with an error."""
+
+    def __init__(self, status: int, retry_after: str | None) -> None:
+        super().__init__(tr("core.inspect.http_rejected", status=status))
+        self.status = status
+        self.retry_after = retry_after
 
 
 class WebPageError(InspectionError):
@@ -346,10 +354,10 @@ class LinkInspector:
                     own_proxy=context.proxy,
                 )
 
-        if status_code >= 400:
-            raise InspectionError(tr("core.inspect.http_rejected", status=status_code))
-
         lowered = {k.lower(): v for k, v in resp_headers.items()}
+        if status_code >= 400:
+            raise RefusedError(status_code, lowered.get("retry-after"))
+
         content_type = lowered.get("content-type")
         content_disposition = lowered.get("content-disposition")
         marks = FileMarks.of_reply(status_code, lowered)

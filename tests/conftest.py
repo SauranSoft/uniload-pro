@@ -8,10 +8,12 @@ import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from uniload_core import storage
+from uniload_core.engines import connection
 from uniload_core.models import MediaCategory
 
 # The windows of the tests must not flash on the screen, where somebody may be working
@@ -43,6 +45,15 @@ def no_system_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
     monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
+
+
+@pytest.fixture(autouse=True)
+def internet(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Tests never look for the real internet; one that needs an outage sets is_online."""
+    state = SimpleNamespace(is_online=True)
+    monkeypatch.setattr(connection, "is_online", lambda: state.is_online)
+    monkeypatch.setattr(connection, "_FIRST_PAUSE_SEC", 0.05)
+    return state
 
 
 @pytest.fixture(autouse=True)

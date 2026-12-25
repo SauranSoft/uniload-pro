@@ -314,6 +314,7 @@ MESSAGES: Final[dict[str, str]] = {
     "core.import.not_found": "Файл не найден: {path}",
     "core.import.too_large": "Файл списка слишком большой (максимум {max_mb} МБ).",
     "core.cancelled_by_user": "Загрузка отменена пользователем.",
+    "core.progress.offline": "Жду интернет. Загрузка продолжится сама, когда он появится.",
     "core.progress.inspecting": "[{index}/{count}] Проверка ссылки...",
     "core.operation_cancelled": "Операция отменена пользователем.",
     "core.internal_error": "Внутренняя ошибка: {error_type}: {error}",
@@ -599,6 +600,7 @@ MESSAGES: Final[dict[str, str]] = {
         "Shift+F10 — контекстное меню."
     ),
     "table.threads_short": " ({threads} пот.)",
+    "table.offline": "Жду интернет",
     "table.paused": "Пауза",
     "table.assembling": "Сборка / SHA-256",
     "table.empty.all": (

@@ -402,7 +402,9 @@ class ComponentManager:
                             logger.debug("Temp ZIP cleanup warning: %s", cleanup_exc)
 
         reason = describe_error(last_error) if last_error else tr("main.unknown")
-        raise ComponentError(tr("core.component.install_failed", name=name, error=reason))
+        raise ComponentError(
+            tr("core.component.install_failed", name=name, error=reason)
+        ) from last_error
 
     def _extract_deno(self, zip_path: Path) -> Path:
         """Extract deno.exe atomically into bin_dir."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import dataclasses
 import logging
@@ -39,6 +40,7 @@ from uniload_core.engines.cancellation import (
     run_detached,
     until_cancelled,
 )
+from uniload_core.engines.connection import pause_before_next_check, wait_for_internet_async
 from uniload_core.error_text import describe_error
 from uniload_core.i18n import set_language, tr
 from uniload_core.inspector import InspectionError, LinkInspector, WebPageError
@@ -380,7 +382,9 @@ class DownloadManager:
                         item_count=item_count,
                     )
                 )
-                probe = await self._check_link(link, task, active_controller)
+                probe = await self._check_link(
+                    link, task, active_controller, _emit, item_index, item_count
+                )
 
             if probe.engine == EngineKind.MEDIA and self.saved_bytes(task.task_id):
                 raise EngineError(tr("core.turbo.page_instead"))
@@ -453,24 +457,60 @@ class DownloadManager:
             )
 
     async def _check_link(
-        self, link: str, task: DownloadTask, controller: DownloadController
+        self,
+        link: str,
+        task: DownloadTask,
+        controller: DownloadController,
+        emit: ProgressCallback,
+        item_index: int,
+        item_count: int,
     ) -> ProbeResult:
-        """Ask the server what the link leads to; Cancel does not wait for the answer."""
-        try:
-            return await until_cancelled(
-                self._inspector.inspect(
-                    link,
-                    context=task.context,
-                    requested_mode=task.requested_mode,
-                    fetch_media_formats=False,
-                ),
-                controller,
+        """Ask the server what the link leads to; Cancel does not wait for the answer.
+
+        Waits for the internet, and gives a busy server several chances.
+        """
+
+        def tell_offline() -> None:
+            text = tr("core.progress.offline")
+            emit(
+                ProgressSnapshot(
+                    task_id=task.task_id,
+                    status=TaskStatus.INSPECTING,
+                    message=text,
+                    downloaded_bytes=task.downloaded_bytes,
+                    total_bytes=task.total_bytes,
+                    item_index=item_index,
+                    item_count=item_count,
+                    is_offline=True,
+                    notice=text if is_news else None,
+                )
             )
-        except WebPageError as exc:
-            if not self.saved_bytes(task.task_id):
-                raise
-            # It used to be a file, so this is more likely the login page of a network
-            raise EngineError(tr("core.turbo.page_instead")) from exc
+
+        failures, is_news = 0, True
+        while True:
+            try:
+                return await until_cancelled(
+                    self._inspector.inspect(
+                        link,
+                        context=task.context,
+                        requested_mode=task.requested_mode,
+                        fetch_media_formats=False,
+                    ),
+                    controller,
+                )
+            except (InspectionError, SecurityError, OSError) as exc:
+                if await wait_for_internet_async(exc, controller, tell_offline):
+                    failures, is_news = 0, False
+                    continue
+                failures += 1
+                pause = pause_before_next_check(exc, failures, self._config)
+                if pause is None:
+                    if isinstance(exc, WebPageError) and self.saved_bytes(task.task_id):
+                        # It used to be a file: more likely the login page of a network
+                        raise EngineError(tr("core.turbo.page_instead")) from exc
+                    raise
+                logger.info("The check of the link failed, next try in %.0f s: %s", pause, exc)
+            await until_cancelled(asyncio.sleep(pause), controller)
 
     def _apply_probe(self, task: DownloadTask, probe: ProbeResult) -> None:
         """Write to the row what the server said about the link."""
@@ -513,7 +553,14 @@ class DownloadManager:
                     raise
             changes += 1
             logger.info("The file changed on the server; checking the link again.")
-            probe = await self._check_link(task.url, task, controller)
+            probe = await self._check_link(
+                task.url,
+                task,
+                controller,
+                progress_callback or (lambda _snapshot: None),
+                item_index,
+                item_count,
+            )
             if probe.engine != EngineKind.TURBO:
                 raise EngineError(tr("core.turbo.page_instead"))
             self._apply_probe(task, probe)
