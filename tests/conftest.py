@@ -68,3 +68,17 @@ def explorer_folders(
 
     monkeypatch.setattr(storage, "get_explorer_folder", folder)
     return root
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logfinish() -> None:
+    """Delete the windows that a test has left in memory: each makes the next tests slower."""
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    app = widgets.QApplication.instance() if widgets else None
+    if app is None:
+        return
+    core = sys.modules["PySide6.QtCore"]
+    for window in app.topLevelWidgets():
+        if window.parent() is None:
+            window.deleteLater()
+    core.QCoreApplication.sendPostedEvents(None, core.QEvent.Type.DeferredDelete.value)

@@ -23,6 +23,7 @@ import sqlite3
 # Starts the verified installer with fixed arguments and no shell
 import subprocess  # nosec B404
 import sys
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -63,6 +64,10 @@ _NOTE_LANGUAGES: Final[tuple[str, ...]] = ("ru", "kk", "en")
 _MAX_NOTE_CHARS: Final[int] = 4000
 # The manifest is a few kilobytes: a site that is silent for this long is not reachable
 _CHECK_TIMEOUT_SEC: Final[float] = 20.0
+_INSTALLER_PATTERN: Final[str] = "UniLoadPro_v*_Setup.exe"
+# How long the installer that has just started this version may still be running
+_DELETE_PATIENCE_SEC: Final[float] = 60.0
+_DELETE_POLL_SEC: Final[float] = 2.0
 _START_CHECK_INTERVAL: Final[timedelta] = timedelta(days=1)
 
 ProgressCallback = Callable[[str], None]
@@ -200,7 +205,7 @@ def _validate(data: Any) -> AppUpdateInfo:
             and _SHA256_RE.fullmatch(info.installer_sha256) is not None
             and 0 < info.installer_size <= MAX_APP_INSTALLER_BYTES
         )
-    except (KeyError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise AppUpdateError(tr("core.app_update.bad_manifest")) from exc
     if not valid:
         raise AppUpdateError(tr("core.app_update.bad_manifest"))
@@ -330,9 +335,36 @@ class AppUpdater:
         return target
 
     def _prune(self, *, keep: Path) -> None:
-        for old in self._folder.glob("UniLoadPro_v*_Setup.exe"):
+        for old in self._folder.glob(_INSTALLER_PATTERN):
             if old != keep:
                 old.unlink(missing_ok=True)
+
+
+def remove_old_installers(data_dir: Path | None = None) -> None:
+    """Delete the installers of earlier updates; every update downloads its own.
+
+    After an update the installer starts the new version and is itself still running for a
+    moment, so this waits. What cannot be deleted now is deleted at the next start.
+    """
+    folder = (data_dir or get_local_data_dir()) / "updates"
+    # Listed once: an update that the user starts meanwhile is not touched
+    left = [*folder.glob(_INSTALLER_PATTERN), *folder.glob(f".{_INSTALLER_PATTERN}.*.part")]
+    deadline = time.monotonic() + _DELETE_PATIENCE_SEC
+    while True:
+        left = [path for path in left if not _delete(path)]
+        if not left or time.monotonic() >= deadline:
+            return
+        time.sleep(_DELETE_POLL_SEC)
+
+
+def _delete(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("Old installer is still in use: %s", exc)
+        return False
+    logger.info("Old installer deleted: %s", path.name)
+    return True
 
 
 def installer_command(installer: Path, language: str) -> list[str]:

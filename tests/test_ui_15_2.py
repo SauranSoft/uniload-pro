@@ -10,8 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QToolButton
 
 import uniload_ui.v13_app as app_module
 from uniload_core import i18n
@@ -20,6 +21,7 @@ from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import BatchSummary, DownloadTask, EngineKind, TaskStatus
 from uniload_core.settings import AppSettings
+from uniload_ui import messages
 from uniload_ui.theme import THEME_DARK, apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
 from uniload_ui.workers import DownloadRequest
@@ -280,3 +282,20 @@ def test_a_file_of_unknown_size_is_no_error(
     window._on_batch_finished(BatchSummary(success=1, unverified=1))
     assert [title for title, _text in shown] == [tr("main.batch.done")]
     assert shown[0][1].endswith(tr("main.batch.unverified", count=1))
+
+
+def test_closed_windows_leave_the_memory(
+    window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(QDialog, "exec", lambda _self: 0)
+    monkeypatch.setattr(QMessageBox, "exec", lambda _self: 0)
+    before = set(map(id, window.findChildren(QDialog)))
+    window.open_about()
+    window.open_settings()
+    window.open_components()
+    window._launch_add_dialog(initial_url="", auto_inspect=False)
+    messages.show_message(window, QMessageBox.Icon.Information, "title", "text")
+    messages.confirm_destructive(window, "title", "text", confirm_label="a", keep_label="b")
+    assert len(window.findChildren(QDialog)) >= 6
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    assert set(map(id, window.findChildren(QDialog))) <= before

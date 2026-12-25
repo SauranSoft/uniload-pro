@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from uniload_core.i18n import FALLBACK_LANGUAGE, active_language, tr
 from uniload_ui import messages
@@ -333,9 +334,9 @@ def open_help(parent: QWidget, topic_id: str = TOPIC_START) -> None:
         dialog = HelpWindow(topics, parent)
         dialog.show_topic(topic_id)
         dialog.content.setFocus()
-        dialog.exec()
+        messages.run_dialog(dialog)
         return
-    if _window is None or _window.parent() is not parent:
+    if _window is None or not isValid(_window) or _window.parent() is not parent:
         _window = HelpWindow(topics, parent)
     _window.show_topic(topic_id)
     _window.show()

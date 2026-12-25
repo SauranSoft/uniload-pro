@@ -19,6 +19,7 @@ from uniload_core.app_update import (
     installer_command,
     is_newer,
     parse_signed_manifest,
+    remove_old_installers,
 )
 from uniload_core.config import APP_VERSION_NUMBER, UPDATE_SITE_BASE
 from uniload_core.trust_keys import SAURANSOFT_UPDATE_KEY
@@ -367,3 +368,33 @@ def test_release_ships_the_pinned_deno_and_not_the_one_on_this_computer(
     monkeypatch.setattr(components, "_stream_download_verified", fake_download)
     with pytest.raises(components.ComponentError):
         build._fetch_pinned_deno()  # noqa: SLF001
+
+
+def test_a_manifest_that_is_a_list_is_refused(key: ECC.EccKey) -> None:
+    with pytest.raises(AppUpdateError):
+        parse_signed_manifest(b"[]", _sign(key, b"[]"), _public(key))
+
+
+def test_old_installers_are_deleted_even_if_one_is_still_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "updates"
+    folder.mkdir()
+    running = folder / "UniLoadPro_v15.2.2_Setup.exe"
+    old = [running, folder / "UniLoadPro_v15.2.1_Setup.exe", folder / f".{running.name}.ab.part"]
+    other = folder / "notes.txt"
+    for path in [*old, other]:
+        path.write_bytes(b"x")
+    monkeypatch.setattr(app_update, "_DELETE_POLL_SEC", 0.01)
+    refusals = [PermissionError("in use")] * 3
+    unlink = Path.unlink
+
+    def refuse_at_first(path: Path, missing_ok: bool = False) -> None:
+        if path == running and refusals:
+            raise refusals.pop()
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse_at_first)
+    remove_old_installers(tmp_path)
+    assert list(folder.iterdir()) == [other]
+    remove_old_installers(tmp_path / "nothing")
