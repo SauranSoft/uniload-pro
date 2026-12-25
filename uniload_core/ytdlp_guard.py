@@ -33,6 +33,7 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Final
 
@@ -204,13 +205,63 @@ def _watch_processes() -> None:
         return
 
     @functools.wraps(original)
-    def started(self: subprocess.Popen[Any], *args: Any, **kwargs: Any) -> None:
-        original(self, *args, **kwargs)
+    def started(self: subprocess.Popen[Any], args: Any, *rest: Any, **kwargs: Any) -> None:
+        original(self, _only_local_files(args), *rest, **kwargs)
         group: ProcessGroup = getattr(_current, "processes", None) or ProcessGroup()
         group.add(self)
 
     started.__uniload_guard__ = True  # type: ignore[attr-defined]
     yt_dlp.utils.Popen.__init__ = started
+
+
+def _only_local_files(command: Any) -> Any:
+    """Forbid FFmpeg every protocol but files: its connections would not be checked by anybody.
+
+    A file from the Internet can itself be a list of addresses, so it is not given to FFmpeg.
+    """
+    if not isinstance(command, list) or not command:
+        return command
+    program = Path(str(command[0])).stem.lower()
+    if program not in {"ffmpeg", "ffprobe"}:
+        return command
+    # The list of parts that yt-dlp itself has written is read with "-f concat"
+    if "concat" not in command:
+        for name in map(str, command[1:]):
+            if name.startswith("file:") and _is_list_of_addresses(Path(name[5:])):
+                raise yt_dlp.utils.DownloadError(tr("media.error.transport"))
+    protocols = ["-protocol_whitelist", "file,pipe"]
+    if program == "ffprobe":
+        return [command[0], *protocols, *command[1:]]
+    result: list[Any] = []
+    for argument in command:
+        result += [*protocols, argument] if argument == "-i" else [argument]
+    return result
+
+
+def _is_list_of_addresses(path: Path) -> bool:
+    try:
+        with path.open("rb") as file:
+            start = file.read(4096).lstrip(b"\xef\xbb\xbf \t\r\n")
+    except OSError:
+        return False  # The result, which does not exist yet
+    return start.startswith((b"#EXTM3U", b"ffconcat")) or b"<MPD" in start
+
+
+def _forbid_other_downloaders() -> None:
+    """Refuse what yt-dlp would leave to FFmpeg and other programs with their own connections."""
+    from yt_dlp.downloader.external import ExternalFD  # noqa: PLC0415
+
+    def refuse(*_args: Any, **_options: Any) -> None:
+        raise yt_dlp.utils.DownloadError(tr("media.error.transport"))
+
+    ExternalFD.real_download = refuse
+    # yt-dlp drops old ways of downloading from time to time: what is gone needs no refusal
+    for module, name in (("rtmp", "RtmpFD"), ("rtsp", "RtspFD")):
+        try:
+            downloader = getattr(import_module(f"yt_dlp.downloader.{module}"), name)
+        except (ModuleNotFoundError, AttributeError):
+            continue
+        downloader.real_download = refuse
 
 
 def _watch_playlists() -> None:
@@ -274,6 +325,7 @@ def install_guard() -> None:
             )
             _watch_processes()
             _watch_playlists()
+            _forbid_other_downloaders()
             _installed = True
         except (ImportError, AttributeError) as exc:
             _install_error = str(exc)

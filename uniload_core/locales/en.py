@@ -72,6 +72,7 @@ MESSAGES: Final[dict[str, str]] = {
         "this is a live stream, and the program downloads only finished recordings. Try again "
         "when the stream is over and the site has saved it"
     ),
+    "media.error.transport": "the site sends this video in a way that the program does not support",
     "media.error.unsupported": "no video that can be downloaded was found on this page",
     "media.error.no_format": "the site did not offer the video in the chosen quality",
     "media.error.unavailable": "the video is unavailable",
