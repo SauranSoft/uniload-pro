@@ -5,16 +5,33 @@ from __future__ import annotations
 import http.server
 import socket
 import threading
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from yt_dlp.extractor.common import InfoExtractor
 
-from tests.file_site import OLD, content_of, download, login_page, open_manager, running_site
+from tests.file_site import (
+    OLD,
+    Folder,
+    Site,
+    busy_error,
+    content_of,
+    download,
+    login_page,
+    open_manager,
+    running_site,
+)
 from uniload_core import ytdlp_guard
+from uniload_core.components import ComponentManager
+from uniload_core.config import CoreConfig
+from uniload_core.engines import DownloadController
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import TaskStatus
@@ -193,3 +210,147 @@ def test_a_page_that_the_site_offers_as_a_file_is_saved(tmp_path: Path) -> None:
     with running_site() as site, open_manager(tmp_path) as manager:
         site.on_request = lambda _number: (200, headers, page)
         assert content_of(download(manager, site.url)) == page
+
+
+# --- Interrupted videos (В2, В12) ----------------------------------------------------
+
+
+class _VideoIE(InfoExtractor):  # type: ignore[misc]
+    """Finds a video at every address of the test server; `extra` changes what it says."""
+
+    IE_NAME = "test:video"
+    _VALID_URL = r"https?://127\.0\.0\.1:\d+/(?P<id>\w+)"
+    extra: dict[str, Any] = {}  # noqa: RUF012
+
+    def _real_extract(self, url: str) -> dict[str, Any]:
+        return {"id": "one", "title": "Clip", "url": url, "ext": "mp4", **self.extra}
+
+
+@pytest.fixture
+def site() -> Iterator[Site]:
+    with running_site() as running:
+        yield running
+
+
+@pytest.fixture
+def videos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[DownloadManager]:
+    """A manager that takes every page of the test server for one with a video."""
+
+    def prepare(ydl: Any, *args: Any, **kwargs: Any) -> None:
+        original(ydl, *args, **kwargs)
+        ydl._ies = {}
+        ydl.add_info_extractor(_VideoIE())
+
+    original = ytdlp_guard.GuardedYoutubeDL.__init__
+    monkeypatch.setattr(ytdlp_guard.GuardedYoutubeDL, "__init__", prepare)
+    monkeypatch.setattr("uniload_core.engines.media_engine._DISK_RECHECK_INTERVAL_SEC", 0.0)
+    monkeypatch.setattr(_VideoIE, "extra", {})
+    tool = tmp_path / "ffmpeg.exe"
+    status = SimpleNamespace(ffmpeg_path=tool, ffprobe_path=tool, deno_path=None)
+    monkeypatch.setattr(ComponentManager, "inspect_status", lambda _self: status)
+    videos_dir = tmp_path / "videos"
+    monkeypatch.setattr("uniload_core.inspector.MEDIA_SITE_DOMAINS", frozenset({"127.0.0.1"}))
+    with open_manager(tmp_path) as opened:
+        opened.apply_settings(
+            type(opened.settings)(threads=4, video_dir=videos_dir, files_dir=tmp_path / "files")
+        )
+        yield opened
+
+
+def _files_in(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.rglob("*") if path.is_file())
+
+
+def test_a_video_goes_on_after_a_break(videos: DownloadManager, site: Site) -> None:
+    site.piece = 400_000
+    task = download(videos, site.url)
+    assert content_of(task) == OLD
+    assert _files_in(videos.paths.staging_dir) == []
+    assert _files_in(videos.paths.videos_dir) == [task.target_path]
+
+
+def test_pauses_between_tries_grow(videos: DownloadManager, site: Site) -> None:
+    site.on_request = lambda _number: (500, {}, b"")
+    started = time.monotonic()
+    assert download(videos, site.url).status == TaskStatus.FAILED
+    # 0.02 seconds, then no more than 0.05: the limits of the test configuration
+    assert time.monotonic() - started > 0.02 + 0.04 + 0.05
+
+
+def test_a_part_of_a_video_is_kept_away_from_the_user(
+    videos: DownloadManager, site: Site
+) -> None:
+    site.piece = 400_000
+    site.on_request = lambda number: (500, {}, b"") if number else None
+    failed = download(videos, site.url)
+    assert failed.status == TaskStatus.FAILED
+    assert failed.error_message == tr("core.turbo.http_error", status=500)
+    assert _files_in(videos.paths.videos_dir) == []
+    (part,) = _files_in(videos.paths.staging_dir)
+    kept = part.stat().st_size
+    assert kept > 0
+
+    site.on_request, site.piece, site.sent = None, 0, 0
+    assert content_of(download(videos, site.url, task_id=failed.task_id)) == OLD
+    assert site.sent == len(OLD) - kept
+
+
+def test_cancel_removes_the_part_and_does_not_wait_for_the_pause(
+    videos: DownloadManager, site: Site
+) -> None:
+    # Pauses as long as in the real program
+    videos._media._config = CoreConfig(allow_private_ips=True, min_disk_space_mb=1)
+    controller = DownloadController()
+
+    def cancel_soon(_number: int) -> None:
+        threading.Timer(0.3, controller.request_cancel).start()
+
+    site.piece, site.on_request = 400_000, cancel_soon
+    started = time.monotonic()
+    task = download(videos, site.url, controller=controller)
+    assert task.status == TaskStatus.CANCELLED
+    assert time.monotonic() - started < 1.5
+    assert _files_in(videos.paths.videos_dir) == _files_in(videos.paths.staging_dir) == []
+
+
+def test_a_missing_piece_is_named_as_the_reason(
+    videos: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pieces = "".join(f"#EXTINF:2,\n/{n}.ts\n" for n in range(12))
+    playlist = f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n{pieces}#EXT-X-ENDLIST\n".encode()
+
+    def answer(_number: int) -> tuple[int, dict[str, str], bytes]:
+        path = site.paths[-1]
+        if path == "/7.ts":
+            return 404, {}, b""
+        return 200, {}, b"x" * 1000 if path.endswith(".ts") else playlist
+
+    monkeypatch.setattr(_VideoIE, "extra", {"protocol": "m3u8_native"})
+    site.on_request = answer
+    task = download(videos, site.url)
+    assert task.status == TaskStatus.FAILED
+    assert task.error_message == tr("core.turbo.http_error", status=404)
+    assert _files_in(videos.paths.videos_dir) == []
+
+
+def test_a_finished_video_waits_for_a_busy_folder(
+    videos: DownloadManager, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Folder(monkeypatch)
+    folder.answers = [busy_error(), busy_error()]
+    seen: list[Any] = []
+    assert content_of(download(videos, site.url, seen)) == OLD
+    assert folder.tries == 3
+    assert [shown.notice for shown in seen if shown.notice] == [
+        tr("core.turbo.file_busy", name="Clip [one].mp4")
+    ]
+
+
+def test_a_video_never_replaces_another_file(videos: DownloadManager, site: Site) -> None:
+    first = download(videos, site.url)
+    assert first.target_path is not None
+    first.target_path.write_bytes(b"changed by the user")
+    assert download(videos, site.url).status == TaskStatus.SKIPPED
+    assert first.target_path.read_bytes() == b"changed by the user"

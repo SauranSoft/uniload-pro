@@ -39,6 +39,7 @@ import requests
 import yt_dlp
 from curl_cffi.requests.errors import RequestsError
 from yt_dlp.networking.exceptions import TransportError
+from yt_dlp.postprocessor.movefilesafterdownload import MoveFilesAfterDownloadPP
 
 from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
@@ -363,6 +364,8 @@ def entry_label(entry: Any) -> str:
 
 # (position in the playlist, title or address, error)
 EntryErrorHandler = Callable[[int | None, str, Exception], None]
+# (finished file in the temporary folder, wanted place) -> where it is now
+FileMover = Callable[[Path, Path], Path]
 
 
 class GuardedYoutubeDL(yt_dlp.YoutubeDL):
@@ -374,8 +377,10 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         *,
         enforce_ssrf: bool,
         on_entry_error: EntryErrorHandler | None = None,
+        move_file: FileMover | None = None,
     ) -> None:
         self._uniload_enforce = enforce_ssrf
+        self._uniload_move_file = move_file
         self._uniload_on_entry_error = on_entry_error
         super().__init__(params)
 
@@ -409,6 +414,21 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
             handler(extra_info.get("playlist_index"), entry_label(ie_result), exc)
             return None
 
+    def run_pp(self, pp: Any, infodict: Any) -> Any:
+        """Let the program itself move a finished file out of the temporary folder.
+
+        yt-dlp gives up if another program has the file open, and leaves half of a copy behind
+        if it is stopped on the way to another disk.
+        """
+        if self._uniload_move_file is not None and isinstance(pp, MoveFilesAfterDownloadPP):
+            source = Path(infodict["filepath"])
+            folder = Path(infodict.get("__finaldir") or source.parent)
+            if folder != source.parent:
+                moved = self._uniload_move_file(source, folder / source.name)
+                infodict["filepath"] = str(moved)
+                infodict["__finaldir"] = str(moved.parent)
+        return super().run_pp(pp, infodict)
+
     def process_video_result(self, info_dict: Any, download: bool = True) -> Any:
         """Repair a title that the site has cut in the middle of an emoji.
 
@@ -439,6 +459,7 @@ def open_youtube_dl(
     enforce_ssrf: bool,
     proxy: str | None = None,
     on_entry_error: EntryErrorHandler | None = None,
+    move_file: FileMover | None = None,
 ) -> Iterator[GuardedYoutubeDL]:
     """Open a YoutubeDL whose every connection obeys the SSRF policy while it is open."""
     if enforce_ssrf and not guard_is_available():
@@ -448,6 +469,6 @@ def open_youtube_dl(
     if _deno_path is not None and "js_runtimes" not in params:
         params = {**params, "js_runtimes": {"deno": {"path": _deno_path}}}
     with _enforcement(enforce_ssrf, proxy), GuardedYoutubeDL(
-        params, enforce_ssrf=enforce_ssrf, on_entry_error=on_entry_error
+        params, enforce_ssrf=enforce_ssrf, on_entry_error=on_entry_error, move_file=move_file
     ) as ydl:
         yield ydl
