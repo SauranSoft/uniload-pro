@@ -63,7 +63,7 @@ The file must have:
 - UTF-8 (Notepad's default), UTF-16 or Windows-1251 encoding;
 - no more than 5,000 links and 5 MB.
 
-Files are downloaded one after another. At the end the program shows a report: how many were downloaded, how many were skipped (they were already on disk), and how many failed.
+All links appear in the table at once as Waiting and are downloaded one after another. If another download is running, the list waits behind it. At the end the program shows a report: how many were downloaded, how many were skipped (they were already on disk), and how many failed.
 
 ## Managing downloads
 <!-- id: manage -->
@@ -71,13 +71,15 @@ Files are downloaded one after another. At the end the program shows a report: h
 The buttons under the link field and the Download menu act on the current download:
 
 - **Pause / Resume** — stop the download without losing what has been downloaded, and continue from the same place. Space does the same in the table.
-- **Cancel** — stop the download and delete its temporary files.
+- **Cancel** — stop the current download and delete its temporary files. The queue goes on.
 - **Start over** — delete what has been downloaded and start the current download from the beginning.
-- **Clear** — remove finished, cancelled and failed entries from the list. Downloaded files stay on disk; the parts of unfinished downloads are deleted, and the program first tells their size.
+- **Clear** — remove finished, cancelled and failed entries from the list. The queue stays. Downloaded files stay on disk; the parts of unfinished downloads are deleted, and the program first tells their size.
 
 If 50 MB or more has been downloaded, the program asks before Cancel and Start over. Keep downloading is the default button, so Enter and Esc delete nothing.
 
-One download, or one list of links, runs at a time.
+**The queue.** Files are downloaded one at a time. You can add a link or a list at any moment; it goes to the end of the queue. Download again also puts an entry into the queue while a download is running. Remove from list (Delete) takes out a single Waiting entry. Download → Cancel all waiting… stops everything that has not started, and the current file is downloaded to the end. Pause holds the queue too.
+
+The queue is kept when you exit and after a crash. At the next start the program asks whether to continue and tells the number of links. If you answer No, the links stay in the table and the Resume button starts them later.
 
 **Was a download interrupted** by a lost connection, a refusal by the server or closing the program? Nothing that was downloaded is lost: see [If a download was interrupted](#resume).
 
@@ -92,7 +94,7 @@ One download, or one list of links, runs at a time.
 - Copy link;
 - Remove from list (Delete) — the entry leaves the history; the file stays on disk. An unfinished download is removed together with its downloaded parts.
 
-Commands that start a download or a move are unavailable while another download is running.
+Use a new link… and Save to another folder… are unavailable while another download is running.
 
 On temporary server errors the program retries up to 5 times with pauses. If the server asks to reduce the load (errors 429 and 503), the program lowers the number of threads by itself.
 
@@ -101,9 +103,9 @@ On temporary server errors the program retries up to 5 times with pauses. If the
 
 **No internet.** The program shows Waiting for the internet and waits as long as it takes. When the connection is back, the download goes on by itself; a video and a list of links wait in the same way. If there is internet but the site does not answer, the program reports the error and goes on with the next link of the list.
 
-A lost connection, a refusal by the server, a shutdown or closing the program does not erase what has been downloaded. The program keeps the parts of the file for 7 days.
+A lost connection, a refusal by the server, a shutdown or closing the program does not erase what has been downloaded. The program keeps the parts of the file for 7 days, or longer while the entry waits in the queue.
 
-**Continue the download.** Select the entry in the table and choose Download → Download again. The program asks the server whether it is still the same file and continues from where it stopped. If the file was replaced on the server in the meantime, the program says so and downloads the new one from the beginning: parts of two versions are never mixed.
+**Continue the download.** After an exit or a crash the program itself offers to continue at the next start. Otherwise select the entry in the table and choose Download → Download again. The program asks the server whether it is still the same file and continues from where it stopped. If the file was replaced on the server in the meantime, the program says so and downloads the new one from the beginning: parts of two versions are never mixed.
 
 **The link no longer works.** File hosts often give a link for a few hours only. Get a new link to the same file on the site, select the interrupted download in the table and choose Download → Use a new link…. The program compares the size and samples of the downloaded data with the file behind the new link. If another file is there, the earlier download stays as it was.
 
@@ -145,7 +147,11 @@ The Download folders section shows where files are saved. Double-click a folder 
 | Cancelled | The download was cancelled |
 | Error | The download failed; the reason is on the details panel |
 
-You can read the list in peace during a download: when it ends, the focus and the selected row stay where they are. If the focus was on Pause, Cancel or Start over, it moves to the link field, because these buttons are switched off then.
+**Sorting.** Click a column header: the first click sorts in ascending order, the second in descending order, the third brings back the order of adding. View → Sort does the same from the keyboard. A screen reader names the column and the order. The list cannot be sorted by speed.
+
+You can read the list in peace during a download: when it ends, the focus and the selected row stay where they are. If the focus was on Pause, Cancel or Start over, it moves to the link field, because these buttons are switched off then. While files are left in the queue, the focus stays on the buttons.
+
+The program remembers the size and the place of the window. Its taskbar button shows the progress and flashes when everything is done and you are in another program.
 
 **At the bottom is the details panel** for the selected or current download. Details (Ctrl+I) shows the engine, size, path on disk, link and SHA-256.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
@@ -15,6 +16,8 @@ from uniload_core.models import DownloadTask, MediaCategory, TaskStatus
 from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui.icons import icon
 from uniload_ui.theme import scaled, theme_notifier
+
+logger = logging.getLogger(__name__)
 
 _ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
     {
@@ -92,9 +95,19 @@ def task_matches_filter(task: DownloadTask, filter_key: TreeFilterKey) -> bool:
     return True
 
 
-def open_folder_in_explorer(folder_path: Path) -> bool:
-    """Open an existing local folder in Windows Explorer safely without shell execution."""
-    folder_path.mkdir(parents=True, exist_ok=True)
+def open_folder_in_explorer(folder_path: Path, *, create: bool = False) -> bool:
+    """Open a folder in Windows Explorer safely, without a shell; False if it is not there.
+
+    Only the program's own download folders are created: they may not have been used yet.
+    """
+    try:
+        if create:
+            folder_path.mkdir(parents=True, exist_ok=True)
+        if not folder_path.is_dir():
+            return False
+    except OSError as exc:
+        logger.info("The folder cannot be opened: %s", exc)
+        return False
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder_path.resolve())))
 
 
@@ -103,6 +116,7 @@ class ExplorerTree(QTreeWidget):
 
     filter_changed = Signal(str)
     folder_opened = Signal(str)
+    folder_missing = Signal(str)
 
     def __init__(self, paths: AppPaths, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -250,8 +264,8 @@ class ExplorerTree(QTreeWidget):
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         del column
         folder = self._folder_for_item(item)
-        if folder is not None and open_folder_in_explorer(folder):
-            self.folder_opened.emit(str(folder))
+        if folder is not None:
+            self._open_and_emit(folder)
 
     def _on_context_menu(self, pos: QPoint) -> None:
         item = self.itemAt(pos)
@@ -269,5 +283,5 @@ class ExplorerTree(QTreeWidget):
         menu.exec(global_pos)
 
     def _open_and_emit(self, folder: Path) -> None:
-        if open_folder_in_explorer(folder):
-            self.folder_opened.emit(str(folder))
+        is_open = open_folder_in_explorer(folder, create=True)
+        (self.folder_opened if is_open else self.folder_missing).emit(str(folder))

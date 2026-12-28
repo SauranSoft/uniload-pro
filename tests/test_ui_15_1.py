@@ -410,12 +410,12 @@ def test_entry_commands_are_in_the_menu_bar(
     window._sync_menu_actions()  # noqa: SLF001
     assert all(action.isEnabled() for action in commands)
 
-    # A second download cannot start while one is running, so the command says so
+    # While one is running, another download can wait in the queue
     window._active_worker = _FakeWorker()  # type: ignore[assignment]  # noqa: SLF001
     window._update_command_buttons()  # noqa: SLF001
     window._sync_menu_actions()  # noqa: SLF001
     assert window.downloads_table.busy
-    assert not window.action_retry.isEnabled()
+    assert window.action_retry.isEnabled()
     assert window.action_delete.isEnabled()
 
 
@@ -457,7 +457,7 @@ def test_closing_while_downloading_keeps_the_downloaded_part(
 
     monkeypatch.setattr(app_module.messages, "confirm_destructive", fake_confirm)
     assert window.close() is False
-    assert worker.cancelled == [] and "7 дней" in texts[0]
+    assert worker.cancelled == [] and "продолжить ли загрузку" in texts[0]
     answer["value"] = True
     assert window.close() is True
     assert worker.cancelled == [False]  # wipe=False: the part stays on the disk

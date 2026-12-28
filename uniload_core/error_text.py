@@ -23,6 +23,7 @@ _CURL_CODES: Final[dict[int, str]] = {
     97: "net.proxy",
     6: "net.dns",
     7: "net.connect",
+    8: "net.bad_reply",
     28: "net.timeout",
     35: "net.tls",
     51: "net.tls",

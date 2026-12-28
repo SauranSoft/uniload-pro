@@ -175,7 +175,9 @@ def test_commands_fit_what_is_downloaded(
 
     window.downloads_table.busy = True
     shown = table_menu(window, monkeypatch)
-    assert {name for name in ours & shown.keys() if shown[name]} == set()
+    # Only this one can wait in the queue: it needs neither a folder nor a link
+    assert {name for name in ours & shown.keys() if shown[name]} <= {AGAIN, MOVE}
+    assert shown[MOVE if left == "finished" else AGAIN]
 
 
 def test_the_text_of_the_error_names_the_commands(

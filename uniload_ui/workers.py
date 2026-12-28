@@ -188,10 +188,15 @@ class SingleDownloadWorker(BackgroundWorker):
         self,
         manager: DownloadManager,
         request: DownloadRequest,
+        *,
+        item_index: int = 1,
+        item_count: int = 1,
     ) -> None:
         super().__init__()
         self._manager = manager
         self._request = request
+        self._item_index = item_index
+        self._item_count = item_count
         self.controller = DownloadController()
 
     @property
@@ -225,68 +230,14 @@ class SingleDownloadWorker(BackgroundWorker):
                     probe=self._request.probe,
                     task_id=self._request.task_id,
                     folder=self._request.folder,
+                    item_index=self._item_index,
+                    item_count=self._item_count,
                 )
             )
             self.task_finished.emit(task)
         except Exception as exc:
             logger.exception("Unhandled error in SingleDownloadWorker")
             self.worker_failed.emit(tr("worker.download_failed", error=exc))
-
-
-class BatchDownloadWorker(BackgroundWorker):
-    """Background worker executing a batch of imported URLs via DownloadManager.download_batch."""
-
-    progress_updated = Signal(object)
-    batch_finished = Signal(object)
-    worker_failed = Signal(str)
-
-    def __init__(
-        self,
-        manager: DownloadManager,
-        urls: list[str],
-        *,
-        requested_mode: str = "video",
-        quality_label: str = QUALITY_BEST,
-    ) -> None:
-        super().__init__()
-        self._manager = manager
-        self._urls = urls
-        self._requested_mode = requested_mode
-        self._quality_label = quality_label
-        self.controller = DownloadController()
-
-    @property
-    def is_paused(self) -> bool:
-        """Return True while the batch is paused."""
-        return self.controller.is_paused
-
-    def toggle_pause(self) -> bool:
-        """Toggle pause state and return True if now paused."""
-        return self.controller.toggle_pause()
-
-    def cancel(self, *, wipe: bool = True) -> None:
-        """Cancel the active batch download."""
-        self.controller.request_cancel(wipe=wipe)
-
-    def _on_snapshot(self, snapshot: ProgressSnapshot) -> None:
-        self.progress_updated.emit(snapshot)
-
-    def run(self) -> None:
-        """Run batch download inside a SelectorEventLoop."""
-        try:
-            summary = _run_async_coro(
-                self._manager.download_batch(
-                    self._urls,
-                    requested_mode=self._requested_mode,
-                    quality_label=self._quality_label,
-                    controller=self.controller,
-                    progress_callback=self._on_snapshot,
-                )
-            )
-            self.batch_finished.emit(summary)
-        except Exception as exc:
-            logger.exception("Unhandled error in BatchDownloadWorker")
-            self.worker_failed.emit(tr("worker.batch_failed", error=exc))
 
 
 # Workers whose action had to be left behind; there are never more than a few

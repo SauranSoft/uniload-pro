@@ -58,6 +58,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "net.proxy": "The proxy server refused the connection.",
     "net.dropped": "The connection to the server was lost.",
+    "net.bad_reply": (
+        "The server sent a faulty reply, so the file cannot be downloaded. Try again later or use "
+        "another link."
+    ),
     "net.other": "Network error (curl code {code}).",
     "media.error.private": "private video, only the owner and invited people can watch it",
     "media.error.members": "the video is for paying channel members only",
@@ -83,8 +87,8 @@ MESSAGES: Final[dict[str, str]] = {
         "it; finished files are not downloaded twice."
     ),
     "main.playlist.partial": "Done, but part of the playlist was not downloaded",
-    "main.batch.unverified": "Files that cannot be checked for completeness: {count}",
-    "main.batch.partial": "Playlists downloaded only in part: {count}",
+    "main.queue.unverified": "Files that cannot be checked for completeness: {count}",
+    "main.queue.partial": "Playlists downloaded only in part: {count}",
     "main.recovery.title": "Download history restored",
     "main.recovery.from_backup": (
         "The history file was damaged. The program restored the history and settings from the "
@@ -118,6 +122,7 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.download.resume": "Resume",
     "menu.download.cancel": "Cancel download…",
     "menu.download.restart": "Start over…",
+    "menu.download.cancel_waiting": "Cancel all waiting…",
     "menu.download.reveal": "Show in File Explorer\tCtrl+Shift+O",
     "menu.download.copy_sha": "Copy SHA-256",
     "menu.download.copy_url": "Copy link",
@@ -125,6 +130,9 @@ MESSAGES: Final[dict[str, str]] = {
     "menu.view": "&View",
     "menu.view.details": "Details panel\tCtrl+I",
     "menu.view.refresh": "Refresh list\tF5",
+    "menu.view.sort": "Sort",
+    "menu.view.sort.ascending": "Ascending",
+    "menu.view.sort.descending": "Descending",
     # Settings window
     "settings.title": "Settings",
     "settings.sections.accessible": "Settings sections",
@@ -228,56 +236,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "15.2.2\n"
-        "• Without internet a file, a video and a list of links do not fail. The program "
-        "shows Waiting for the internet and goes on by itself when the connection is back.\n"
-        "• A video survives short breaks. Its temporary files no longer appear in your "
-        "folder.\n"
-        "• Cancel stops the conversion to MP3 and the joining of a video at once, and so does "
-        "closing the program.\n"
-        "• A live stream gets a clear refusal: only finished recordings are downloaded.\n"
-        "• VPN programs that set a proxy in Windows work.\n"
-        "• A web page without a video is not saved in place of a file, and the program names "
-        "the reason.\n"
-        "• Links of file hosts that work only once are downloaded.\n"
-        "• An address can be typed without https://, and a link to .m3u8 gives a video.\n"
-        "• File names in Cyrillic and names with spaces are kept whole.\n"
-        "\n"
-        "15.2.1\n"
-        "• If the file on the server is replaced, the program downloads the new version from the "
-        "start and tells you. Before, parts of two versions could be joined.\n"
-        "• A Wi-Fi sign-in page no longer ends up inside a downloaded file.\n"
-        "• After a dropped connection, a refusal of the server or a power failure the downloaded "
-        "part stays. Use a new link… in the Download menu continues from another link.\n"
-        "• A finished file that could not be put in its folder stays on the computer. Move again "
-        "and Save to another folder… put it in place.\n"
-        "• The history and settings are restored from the backup copy even if their file is "
-        "empty or missing.\n"
-        "• The list of downloads refreshes at once; the focus and the selected row stay where "
-        "they are.\n"
-        "• The question before opening a risky file covers 161 file types instead of 55.\n"
-        "\n"
-        "15.2.0\n"
-        "• A playlist downloads to the end: private and removed videos are skipped and listed "
-        "when it is done.\n"
-        "• A long download over a weak connection does not give up: the count of attempts "
-        "starts again when the file moves forward.\n"
-        "• A damaged download history is restored from a backup copy.\n"
-        "• Network and site errors are shown in the program language.\n"
-        "• A file without an extension gets one from its content type: photo.jpg instead of "
-        "photo.\n"
-        "• Enter in the link field only checks the link, so you can choose the quality "
-        "before the download starts.\n"
-        "• With large Windows text (up to 225 %) windows fit the screen and scroll.\n"
-        "• Program and component updates show progress and can be cancelled.\n"
-        "• Tab leaves the downloads table, and screen readers speak completion and error "
-        "messages.\n"
-        "• Files that the server compresses in transit download without an error.\n"
-        "• Cancel works at once, even if the server does not answer.\n"
-        "• The program tells you about a new version at startup.\n"
-        "• Enter opens a drop-down list and does not start the download.\n"
-        "• Downloads from home network addresses are always blocked; the switch is gone.\n"
-        "• The Download menu now has Open file, Download again and Remove from list."
+        "15.3.0\n"
+        "• Queue: links and lists can be added during a download. Cancel and Start over act on the "
+        "current file only.\n"
+        "• The queue outlives an exit and a crash: at the start the program asks whether to "
+        "go on.\n"
+        "• The whole history is shown and can be sorted: click a column header or use View → "
+        "Sort.\n"
+        "• The window remembers its size and place, and the taskbar button shows the progress.\n"
+        "• Show in File Explorer tells you if the folder is gone. An unreachable network disk no "
+        "longer stops the window.\n"
+        "• Deno is updated to 2.9.10."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -384,6 +353,10 @@ MESSAGES: Final[dict[str, str]] = {
     "core.turbo.size_mismatch": (
         "File integrity check failed: received {actual} bytes instead of {expected}."
     ),
+    "core.turbo.short_file": (
+        "The server announced {expected} bytes but sent only {actual}, twice. The file on the "
+        "server is incomplete."
+    ),
     "core.turbo.size_unknown": (
         "The server did not tell the size of the file, so the program cannot check that all of "
         "it has arrived."
@@ -485,9 +458,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.update.later": "Later",
     "main.status.ready": "Ready",
     "main.status.disk_free": "Free: {free}  |  ",
-    "main.wait_or_cancel": "Wait for the current download to finish or cancel it.",
     "main.busy_title": "Download in progress",
-    "main.busy_text": "Wait for the current download to finish or stop it first.",
     "main.starting": "Starting download...",
     "main.moving": "Moving the finished file...",
     "main.save_elsewhere_title": "Where to save {name}",
@@ -496,7 +467,20 @@ MESSAGES: Final[dict[str, str]] = {
     "main.import.error_title": "Import error",
     "main.import.empty_title": "Empty list",
     "main.import.empty_text": "No links were found in the selected file.",
-    "main.batch.starting": "Batch download, links: {count}...",
+    "main.queue.added": "Added to the queue. Waiting: {count}",
+    "main.queue.starting": "Starting the queue, links: {count}...",
+    "main.sorted": "Sorting: {order}",
+    "main.continue.title": "Unfinished downloads",
+    "main.continue.text": "Continue downloading, links: {count}?",
+    "main.continue.later": "Links waiting: {count}. To start them, press Resume.",
+    "main.cancel_waiting.title": "Cancel all waiting downloads?",
+    "main.cancel_waiting.text": (
+        "The waiting downloads will not start, links: {count}. They stay in the list as "
+        "cancelled. The current download goes on."
+    ),
+    "main.cancel_waiting.yes": "Cancel waiting",
+    "main.cancel_waiting.keep": "Keep in the queue",
+    "main.cancel_waiting.done": "Waiting downloads cancelled: {count}",
     "main.paused_snapshot": "Download paused",
     "main.resuming_snapshot": "Resuming download...",
     "main.paused": "Download paused",
@@ -507,14 +491,19 @@ MESSAGES: Final[dict[str, str]] = {
     "main.cancelled": "Download cancelled",
     "main.failed": "Download error: {reason}",
     "main.unknown": "unknown",
-    "main.batch.cancelled": "Batch download cancelled",
-    "main.batch.report": (
+    "main.queue.report": (
         "Total links: {total}\nDownloaded: {success}\nSkipped: {skipped}\nErrors: {failed}"
     ),
-    "main.batch.with_errors": "Batch finished with issues",
-    "main.batch.done": "Batch download complete",
+    "main.queue.cancelled": "Cancelled: {count}",
+    "main.queue.with_errors": "Queue finished with issues",
+    "main.queue.done": "Queue finished",
     "main.worker_failed_title": "Download failed",
     "main.folder_opened": "Folder opened: {path}",
+    "main.folder_missing_title": "Folder not found",
+    "main.folder_missing_text": (
+        "The folder was moved or deleted, or its disk is not connecte"
+        "d:\n{path}"
+    ),
     "main.file_missing_title": "File not found",
     "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
     "main.risky_title": "Open this file?",
@@ -549,8 +538,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.cleared": "History entries cleared: {count}",
     "main.close_busy_yes": "Stop and exit",
     "main.close_busy_text": (
-        "A file is still being downloaded. If you exit, the downloaded part is kept for "
-        "7 days. To continue, select this entry in the list and choose Download again."
+        "A file is still being downloaded. If you exit, the downloaded part and the queue are "
+        "kept. At the next start the program will ask whether to go on."
     ),
     "main.closing": "Finishing the active download...",
     "main.start_failed": (
@@ -621,7 +610,6 @@ MESSAGES: Final[dict[str, str]] = {
     # Background workers
     "worker.inspect_failed": "Link check error: {error}",
     "worker.download_failed": "Download failure: {error}",
-    "worker.batch_failed": "Batch download failure: {error}",
     # Downloads table
     "table.col.name": "File name",
     "table.col.status": "Status",
@@ -629,6 +617,9 @@ MESSAGES: Final[dict[str, str]] = {
     "table.col.size": "Size",
     "table.col.speed": "Speed / Remaining",
     "table.col.source": "Source",
+    "table.sort.added": "in the order of adding, newest first",
+    "table.sort.ascending": "ascending",
+    "table.sort.descending": "descending",
     "table.accessible": "Download list",
     "table.description": (
         "Table of active and finished files. Enter opens a file, Space pauses, Shift+F10 "

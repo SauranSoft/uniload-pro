@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from curl_cffi import CurlHttpVersion
+from curl_cffi import CurlECode, CurlHttpVersion
+from curl_cffi.curl import CurlError
 from curl_cffi.requests import AsyncSession
 
 from uniload_core.config import (
@@ -418,6 +419,13 @@ class _Job:
             return await wait_for_internet_async(exc, self.controller, tell)
         finally:
             self.offline_connections -= is_waiting
+
+
+def _ended_early(exc: Exception) -> bool:
+    """Tell if the reply came to its end before the announced size."""
+    return isinstance(exc, ConnectionLostError) or (
+        isinstance(exc, CurlError) and exc.code == CurlECode.PARTIAL_FILE
+    )
 
 
 def _short_name(task: DownloadTask, limit: int) -> str:
@@ -1178,6 +1186,12 @@ class TurboEngine:
                 if await job.wait_for_internet(exc):
                     patience.start_over(payload.size)
                     continue
+                is_repeated = not resuming and 0 < payload.size == saved
+                if is_repeated and job.marks.size is not None and _ended_early(exc):
+                    # From the beginning again, and it ended at the very same byte
+                    raise EngineError(
+                        tr("core.turbo.short_file", actual=saved, expected=job.marks.size)
+                    ) from exc
                 try:
                     delay = patience.delay_after(exc, payload.size)
                 except _RangeRejectedError:
