@@ -14,12 +14,15 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import uniload_ui.v13_app as app_module
 from uniload_core import i18n
-from uniload_core.config import CoreConfig
+from uniload_core.config import MAX_IMPORT_URLS, CoreConfig
 from uniload_core.database import TaskDatabase
 from uniload_core.i18n import tr
-from uniload_core.manager import DownloadManager
+from uniload_core.manager import DownloadManager, load_urls_from_text_file
 from uniload_core.models import DownloadTask, TaskStatus
 from uniload_core.settings import AppSettings
+from uniload_core.storage import InsufficientDiskSpaceError, unreachable_folder
+from uniload_ui import keep_awake
+from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import THEME_DARK, apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
 from uniload_ui.workers import DownloadRequest
@@ -327,3 +330,346 @@ def test_a_cancelled_download_does_not_come_back_after_closing(
     window.close()
     _until(lambda: _is_idle(window))
     assert _by_name(window.manager) == {"slow1.zip": TaskStatus.CANCELLED}
+
+
+# --- Links that are added ------------------------------------------------------------------
+
+
+def test_a_link_waits_only_once(window: UniLoadV13Window, site: str) -> None:
+    window.start_batch_download([f"{site}/slow1.zip", f"{site}/a.zip", f" {site}/a.zip "])
+    assert len(_by_name(window.manager)) == len(window.manager.list_history(limit=None)) == 2
+    assert tr("main.import.repeated", count=1) in window.statusBar().currentMessage()
+    window.start_batch_download([f"{site}/a.zip", f"{site}/slow1.zip", f"{site}/b.zip"])
+    assert len(window.manager.list_history(limit=None)) == 3
+    assert tr("main.import.repeated", count=2) in window.statusBar().currentMessage()
+
+
+def test_a_list_without_new_links_is_named(
+    window: UniLoadV13Window, site: str, shown: list[tuple[str, str]]
+) -> None:
+    window.start_batch_download([f"{site}/slow1.zip"])
+    window.start_batch_download([f"{site}/slow1.zip"], ignored=3)
+    ((title, text),) = shown
+    assert title == tr("main.import.nothing_new_title")
+    assert text.split("\n") == [
+        tr("main.import.repeated", count=1),
+        tr("main.import.ignored", count=3),
+    ]
+
+
+def test_links_are_found_in_a_text(tmp_path: Path) -> None:
+    source = tmp_path / "links.txt"
+    source.write_text(
+        "# заметка\n"
+        "Мои ссылки\n"
+        "Конец.\n"
+        "example.com/a.zip\n"
+        "Фильм: https://example.com/b.mp4, скачать\n"
+        "https://example.com/c d.zip\n"
+        "\n"
+        "(https://example.com/e) https://example.com/f\n",
+        encoding="utf-8",
+    )
+    found = load_urls_from_text_file(source)
+    assert found.urls == [
+        "example.com/a.zip",
+        "https://example.com/b.mp4",
+        "https://example.com/c d.zip",
+        "https://example.com/e",
+        "https://example.com/f",
+    ]
+    assert (found.ignored, found.left_out) == (2, 0)
+
+
+def test_the_user_hears_that_a_list_was_cut(
+    window: UniLoadV13Window,
+    tmp_path: Path,
+    shown: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "links.txt"
+    source.write_text(
+        "\n".join(f"https://example.com/{n}" for n in range(MAX_IMPORT_URLS + 7)),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        app_module.QFileDialog, "getOpenFileName", lambda *_args: (str(source), "")
+    )
+    added: list[str] = []
+    monkeypatch.setattr(
+        window, "start_batch_download", lambda urls, *, ignored: added.extend(urls)
+    )
+    window.import_urls_file()
+    assert len(added) == MAX_IMPORT_URLS
+    assert shown == [
+        (
+            tr("main.import.cut_title"),
+            tr("main.import.cut_text", limit=MAX_IMPORT_URLS, count=7),
+        )
+    ]
+
+
+# --- A row that already has its file -------------------------------------------------------
+
+
+def _finished(window: UniLoadV13Window, link: str) -> DownloadTask:
+    window.start_single_download(DownloadRequest(url=link))
+    _until(lambda: _is_idle(window))
+    (task,) = window.manager.list_history(limit=None)
+    assert task.status is TaskStatus.COMPLETED
+    return task
+
+
+def _assert_same_file(window: UniLoadV13Window, known: DownloadTask) -> None:
+    for task in (window.manager.get_task(known.task_id), window._selected_task()):
+        assert task is not None
+        assert (task.status, task.target_path, task.sha256, task.downloaded_bytes) == (
+            TaskStatus.COMPLETED,
+            known.target_path,
+            known.sha256,
+            known.downloaded_bytes,
+        )
+
+
+def test_cancel_of_another_download_keeps_the_file_of_the_row(
+    window: UniLoadV13Window, site: str
+) -> None:
+    known = _finished(window, f"{site}/slow1.zip")
+    window.retry_task_by_id(known.task_id)
+    _until(lambda: window._active_downloaded > 0)
+    window.btn_cancel.click()
+    _until(lambda: _is_idle(window))
+    assert window.statusBar().currentMessage() == tr("main.cancelled")
+    window.downloads_table.select_task(known.task_id)
+    _assert_same_file(window, known)
+
+
+def test_a_waiting_row_with_a_file_is_finished_again(
+    window: UniLoadV13Window, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    known = _finished(window, f"{site}/a.zip")
+    window.start_batch_download([f"{site}/slow1.zip"])
+    window.retry_task_by_id(known.task_id)
+    assert _by_name(window.manager)["a.zip"] is TaskStatus.PENDING
+    _answer(monkeypatch, "confirm_destructive", value=True)
+    window.cancel_waiting_downloads()
+    window.downloads_table.select_task(known.task_id)
+    _assert_same_file(window, known)
+
+
+def test_the_file_of_a_row_is_known_after_an_exit(
+    tmp_path: Path, site: str, shown: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del shown
+    _answer(monkeypatch, "confirm_destructive", value=True)
+    with _open_manager(tmp_path) as manager:
+        view = UniLoadV13Window(manager, owns_manager=False)
+        known = _finished(view, f"{site}/slow1.zip")
+        view.retry_task_by_id(known.task_id)
+        _until(lambda: view._active_downloaded > 0)
+        view.close()
+        _until(lambda: _is_idle(view))
+    with _open_manager(tmp_path) as manager:
+        view = UniLoadV13Window(manager, owns_manager=False)
+        assert _by_name(manager) == {"slow1.zip": TaskStatus.PENDING}
+        view.cancel_waiting_downloads()
+        view.downloads_table.select_task(known.task_id)
+        _assert_same_file(view, known)
+        view.close()
+
+
+# --- The queue stops, ends and waits -------------------------------------------------------
+
+
+def _use_folder(window: UniLoadV13Window, folder: Path) -> None:
+    window.manager.apply_settings(AppSettings(threads=1, files_dir=folder))
+
+
+def test_the_queue_waits_if_the_folder_is_unavailable(
+    window: UniLoadV13Window, site: str, tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.write_bytes(b"a file where the folder should be")
+    _use_folder(window, blocked)
+    window.start_batch_download([f"{site}/{n}.zip" for n in range(5)])
+    _until(lambda: _is_idle(window))
+    assert set(_by_name(window.manager).values()) == {TaskStatus.PENDING}
+    ((title, text),) = shown
+    assert title == tr("main.queue.held")
+    assert str(blocked) in text and tr("main.continue.later", count=5) in text
+    assert window.btn_pause.isEnabled() and window.btn_pause.text() == tr("main.resume")
+
+    blocked.unlink()
+    window.btn_pause.click()
+    _until(lambda: _is_idle(window))
+    assert set(_by_name(window.manager).values()) == {TaskStatus.COMPLETED}
+
+
+@pytest.mark.parametrize("has_room_for_others", [True, False])
+def test_the_queue_waits_only_if_the_disk_is_full_for_all(
+    window: UniLoadV13Window,
+    site: str,
+    monkeypatch: pytest.MonkeyPatch,
+    has_room_for_others: bool,
+) -> None:
+    def no_room(*_args: object, **_kwargs: object) -> None:
+        raise InsufficientDiskSpaceError("full")
+
+    monkeypatch.setattr("uniload_core.engines.turbo_engine.ensure_disk_space", no_room)
+    if not has_room_for_others:
+        monkeypatch.setattr("uniload_core.manager.ensure_disk_space", no_room)
+    window.start_batch_download([f"{site}/{n}.zip" for n in range(3)])
+    _until(lambda: _is_idle(window))
+    expected = TaskStatus.FAILED if has_room_for_others else TaskStatus.PENDING
+    assert set(_by_name(window.manager).values()) == {expected}
+
+
+def test_cancel_of_the_last_file_does_not_hide_the_report(
+    window: UniLoadV13Window, site: str, shown: list[tuple[str, str]]
+) -> None:
+    window.start_batch_download([f"{site}/missing.zip", f"{site}/slow1.zip"])
+    _until(lambda: window._started_count == 2 and window._active_downloaded > 0)
+    window.btn_cancel.click()
+    _until(lambda: _is_idle(window))
+    ((title, text),) = shown
+    assert title == tr("main.queue.with_errors")
+    counts = tr("main.queue.report", total=2, success=0, skipped=0, failed=1)
+    assert text == f"{counts}\n{tr('main.queue.cancelled', count=1)}"
+
+
+def test_a_download_stopped_by_a_crash_waits_after_the_answer_no(
+    tmp_path: Path, site: str, shown: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del shown
+    with _open_manager(tmp_path) as manager:
+        (task,) = manager.enqueue([f"{site}/a.zip"])
+        manager.db.update_status(task.task_id, TaskStatus.DOWNLOADING)
+    asked = _answer(monkeypatch, "ask_yes_no", value=False)
+    for _start in range(2):
+        with _open_manager(tmp_path) as manager:
+            view = UniLoadV13Window(manager, owns_manager=False)
+            view.offer_to_continue()
+            assert view.statusBar().currentMessage() == tr("main.continue.later", count=1)
+            assert view.btn_pause.isEnabled()
+            assert _by_name(manager) == {"a.zip": TaskStatus.PENDING}
+            view.close()
+    assert len(asked) == 2
+
+
+# --- What the window does while a download runs --------------------------------------------
+
+
+def test_the_details_are_those_of_the_selected_row(window: UniLoadV13Window, site: str) -> None:
+    known = _finished(window, f"{site}/a.zip")
+    window.start_batch_download([f"{site}/slow1.zip"])
+    _until(lambda: window._active_downloaded > 0)
+    window.downloads_table.select_task(known.task_id)
+    seen = window._active_downloaded
+    _until(lambda: window._active_downloaded > seen)
+    panel = window.details_panel
+    assert panel.val_path.text() == str(known.target_path)
+    assert panel.val_sha.text() == known.sha256
+    window.refresh_history()
+    assert panel.val_path.text() == str(known.target_path)
+
+    window.toggle_pause_active()
+    assert panel.val_path.text() == str(known.target_path)
+    assert window._active_task_id is not None
+    window.downloads_table.select_task(window._active_task_id)
+    assert "slow1.zip" in panel.val_url_or_error.text()
+    assert panel.lbl_metrics.text() == tr("main.pause")
+    assert 0 < panel.progress_bar.value() < 100
+    window.toggle_pause_active()
+
+
+def test_the_computer_stays_awake_while_a_download_runs(
+    window: UniLoadV13Window, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states: list[int] = []
+    monkeypatch.setattr(keep_awake, "_set_execution_state", states.append)
+    window.start_batch_download([f"{site}/a.zip", f"{site}/slow1.zip"])
+    _until(lambda: window._started_count == 2 and window._active_downloaded > 0)
+    assert states == [0x80000001]
+    window.toggle_pause_active()
+    assert states == [0x80000001, 0x80000000]
+    window.toggle_pause_active()
+    _until(lambda: _is_idle(window))
+    assert states == [0x80000001, 0x80000000] * 2
+
+
+def test_enter_on_a_row_without_a_file_is_answered(
+    window: UniLoadV13Window, tmp_path: Path, shown: list[tuple[str, str]]
+) -> None:
+    planned = tmp_path / "files" / "a.zip"
+    for status, path in (
+        (TaskStatus.CANCELLED, None),
+        (TaskStatus.FAILED, planned),
+        (TaskStatus.PENDING, None),
+    ):
+        task = DownloadTask(url="https://example.com/a.zip", status=status, target_path=path)
+        window.manager.db.upsert_task(task)
+        window.refresh_history()
+        window.statusBar().clearMessage()
+        window.open_task_file(task.task_id)
+        assert window.statusBar().currentMessage() == tr("main.no_file")
+    assert shown == []
+
+
+def test_settings_changed_during_a_download_count_from_the_next(
+    window: UniLoadV13Window, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+
+    def accept(dialog: SettingsDialog) -> int:
+        dialog._result = AppSettings(threads=2, files_dir=other)
+        return int(SettingsDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(app_module.messages, "run_dialog", accept)
+    window.start_batch_download([f"{site}/slow1.zip", f"{site}/a.zip"])
+    _until(lambda: window._active_downloaded > 0)
+    window.open_settings()
+    assert window.is_downloading
+    assert window.statusBar().currentMessage() == tr("settings.saved_for_next")
+    _until(lambda: _is_idle(window))
+    folders = {
+        task.filename: task.target_path is not None and task.target_path.is_relative_to(other)
+        for task in window.manager.list_history(limit=None)
+    }
+    assert folders == {"slow1.zip": False, "a.zip": True}
+
+
+def test_a_new_language_waits_if_the_user_keeps_the_download(
+    window: UniLoadV13Window, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def accept(dialog: SettingsDialog) -> int:
+        dialog._result = AppSettings(threads=1, language="en")
+        return int(SettingsDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(app_module.messages, "run_dialog", accept)
+    _answer(monkeypatch, "ask_yes_no", value=True)
+    _answer(monkeypatch, "confirm_destructive", value=False)
+    window.start_batch_download([f"{site}/slow1.zip"])
+    _until(lambda: window._active_downloaded > 0)
+    window.open_settings()
+    assert window.is_downloading and not window.restart_requested
+
+
+# --- The start of the program --------------------------------------------------------------
+
+
+def test_a_disconnected_disk_is_named_at_the_start(
+    window: UniLoadV13Window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "disk" / "videos"
+    assert unreachable_folder((None, folder)) is None  # Its disk is there
+    monkeypatch.setattr(app_module, "unreachable_folder", lambda _folders: folder)
+    window.report_start()
+    expected = tr("storage.error.folder_unavailable", path=folder)
+    _until(lambda: window.statusBar().currentMessage() == expected)
+
+
+def test_the_disk_of_a_folder_can_be_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "exists", lambda _self: False)
+    assert unreachable_folder((None, tmp_path)) == tmp_path

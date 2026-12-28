@@ -15,6 +15,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.errors import RequestsError
 from yt_dlp.networking.exceptions import RequestError
 
+import uniload_ui.v13_app as app_module
 from uniload_core.components import ComponentError
 from uniload_core.engines.media_engine import build_ytdlp_http_headers
 from uniload_core.manager import DownloadManager
@@ -249,3 +250,22 @@ def test_second_instance_is_refused(
     assert again is not None
     again.unlock()
     del _app
+
+
+@pytest.mark.parametrize("content", [b"", b"\0" * 40])
+def test_a_lock_damaged_by_a_power_cut_does_not_stop_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    monkeypatch.setattr(app_module, "get_local_data_dir", lambda: tmp_path)
+    (tmp_path / "uniload.lock").write_bytes(content)
+    lock = app_module._acquire_single_instance_lock()
+    assert lock is not None
+    lock.unlock()
+
+
+def test_a_closed_data_folder_is_not_taken_for_a_running_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "get_local_data_dir", lambda: tmp_path / "missing")
+    with pytest.raises(OSError, match="missing"):
+        app_module._acquire_single_instance_lock()

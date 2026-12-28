@@ -495,7 +495,7 @@ def test_link_lists_of_every_windows_editor(tmp_path: Path, encoding: str) -> No
             encoding
         )
     )
-    assert load_urls_from_text_file(source) == [
+    assert load_urls_from_text_file(source).urls == [
         "https://example.com/Книга.pdf",
         "https://example.com/b",
     ]

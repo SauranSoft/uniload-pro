@@ -6,6 +6,7 @@ import dataclasses
 import errno
 import http.cookiejar
 import logging
+import re
 import threading
 import time
 from collections.abc import Mapping
@@ -14,6 +15,7 @@ from typing import Any, Final
 
 import yt_dlp
 from yt_dlp.networking.exceptions import RequestError
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
 from uniload_core.child_processes import ProcessGroup
 from uniload_core.components import ComponentError, ComponentManager
@@ -81,6 +83,12 @@ _MAX_OFFLINE_ENTRIES: Final[int] = 3
 # Longer lists are cut in the report; the log has every entry
 _MAX_REPORTED_ENTRIES: Final[int] = 10
 _MAX_TITLE_CHARS: Final[int] = 180
+_QUALITY_RE: Final[re.Pattern[str]] = re.compile(r"\b(\d{3,4})p\b", re.IGNORECASE)
+# Added to the name of a video if the folder has it in another quality
+_QUALITY_FIELD: Final[str] = "uniload_quality"
+_FILE_NAME: Final[str] = f"%(title)s [%(id)s]%({_QUALITY_FIELD}|)s.%(ext)s"
+# Sites round the sizes that they name; the next quality differs by a quarter at least
+_SAME_QUALITY_TOLERANCE: Final[float] = 0.1
 # Credentials go to yt-dlp only through the site-scoped cookie jar, never as global headers
 _CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
     {"authorization", "proxy-authorization", "cookie"}
@@ -184,32 +192,40 @@ class _MediaEngineLogger:
         self._on_error_text(clean)
 
 
-def build_ytdlp_format_selector(
-    mode: str,
-    quality_label: str,
-    selected_format_id: str | None = None,
-) -> str:
-    """Build an accurate yt-dlp format selector string (fixing the 720p bug)."""
-    if selected_format_id:
-        if mode == "audio":
-            return f"{selected_format_id}/bestaudio/best"
-        return f"{selected_format_id}+bestaudio/{selected_format_id}/best"
-
+def build_ytdlp_format_selector(mode: str, selected_format_id: str | None = None) -> str:
+    """Build a yt-dlp format selector; the size limit is a matter of format_sort."""
+    best = "bestaudio/best" if mode == "audio" else "bestvideo+bestaudio/best"
+    if not selected_format_id:
+        return best
     if mode == "audio":
-        return "bestaudio/best"
+        return f"{selected_format_id}/{best}"
+    return f"{selected_format_id}+bestaudio/{selected_format_id}/{best}"
 
-    q_lower = quality_label.lower()
-    if "4k" in q_lower or "2160" in q_lower:
-        return "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best"
-    if "1440" in q_lower or "2k" in q_lower:
-        return "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best"
-    if "1080" in q_lower:
-        return "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-    if "720" in q_lower:
-        return "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
-    if "480" in q_lower:
-        return "bestvideo[height<=480]+bestaudio/best[height<=480]/best"
-    return "bestvideo+bestaudio/best"
+
+def quality_limit(quality_label: str) -> int | None:
+    """Return the short side of the frame that a quality label asks for; None: the best."""
+    if (match := _QUALITY_RE.search(quality_label)) is not None:
+        return int(match[1])
+    return 2160 if "4k" in quality_label.lower() else None
+
+
+def _short_side(width: object, height: object) -> int | None:
+    """Return the "p" of a frame, which for a vertical video is its width."""
+    sides = [int(side) for side in (width, height) if isinstance(side, (int, float)) and side > 0]
+    return min(sides, default=None)
+
+
+def _saved_quality(ydl: yt_dlp.YoutubeDL, path: Path) -> int | None:
+    """Return the short side of the video in a file; None if nobody can tell."""
+    try:
+        streams = FFmpegPostProcessor(ydl).get_metadata_object(str(path))["streams"]
+        video = next(stream for stream in streams if stream.get("codec_type") == "video")
+    except (
+        OSError, ValueError, KeyError, StopIteration, yt_dlp.utils.PostProcessingError
+    ) as exc:
+        logger.info("The quality of %s is unknown: %r", path.name, exc)
+        return None
+    return _short_side(video.get("width"), video.get("height"))
 
 
 class MediaEngine:
@@ -355,7 +371,10 @@ class MediaEngine:
                 )
 
             monitor = TransferMonitor(
-                on_percent=_on_ffmpeg_percent, should_cancel=lambda: controller.is_cancelled
+                on_percent=_on_ffmpeg_percent,
+                should_cancel=lambda: controller.is_cancelled,
+                is_paused=lambda: controller.is_paused,
+                wait_for_internet=lambda exc: wait_for_internet(exc, controller, _tell_offline),
             )
             while True:
                 try:
@@ -382,6 +401,7 @@ class MediaEngine:
         offline_entries = 0
         last_disk_check = time.monotonic()
         final_files: list[Path] = []
+        known_files: list[Path] = []
         check_urls = not (self._config.allow_private_ips or task.context.proxy)
 
         def _ssrf_match_filter(info: dict[str, Any], *, incomplete: bool = False) -> None:
@@ -398,6 +418,20 @@ class MediaEngine:
                 blocked_reason = tr("core.media.internal_blocked", error=exc)
                 raise yt_dlp.utils.DownloadError(blocked_reason) from exc
             return None
+
+        def _before_video(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> None:
+            """Give a video that the folder has in another quality a name of its own."""
+            if category is not MediaCategory.VIDEO:
+                return
+            path = Path(ydl.prepare_filename(info))
+            wanted = _short_side(info.get("width"), info.get("height"))
+            if wanted is not None and path.is_file():
+                saved = _saved_quality(ydl, path)
+                if saved is not None and abs(saved - wanted) > wanted * _SAME_QUALITY_TOLERANCE:
+                    info[_QUALITY_FIELD] = f" {wanted}p"
+                    path = Path(ydl.prepare_filename(info))
+            if path.is_file() and path not in known_files:
+                known_files.append(path)
 
         def _on_skip() -> None:
             nonlocal skipped_count
@@ -599,7 +633,7 @@ class MediaEngine:
             ),
         )
         ydl_opts: dict[str, Any] = {
-            "outtmpl": str(Path("%(extractor_key)s") / "%(title)s [%(id)s].%(ext)s"),
+            "outtmpl": str(Path("%(extractor_key)s") / _FILE_NAME),
             "paths": {"home": str(root_dir), "temp": str(staging_dir)},
             "ffmpeg_location": ffmpeg_location,
             "progress_hooks": [_progress_hook],
@@ -628,9 +662,7 @@ class MediaEngine:
             # Native HLS keeps fragment traffic inside the guarded Python/curl handlers
             "hls_prefer_native": True,
             "format": build_ytdlp_format_selector(
-                task.requested_mode,
-                task.quality_label,
-                task.selected_format_id,
+                task.requested_mode, task.selected_format_id
             ),
         }
 
@@ -642,6 +674,9 @@ class MediaEngine:
 
         if category == MediaCategory.VIDEO:
             ydl_opts["merge_output_format"] = "mp4"
+            if (limit := quality_limit(task.quality_label)) is not None:
+                # The largest size up to the limit, else the next one above it
+                ydl_opts["format_sort"] = [f"res:{limit}"]
         else:
             q_lower = task.quality_label.lower()
             pref_quality = "320" if "320" in q_lower else "192"
@@ -678,6 +713,7 @@ class MediaEngine:
                         proxy=task.context.proxy,
                         on_entry_error=_on_entry_error,
                         move_file=_move_file,
+                        before_video=_before_video,
                         sleep=_sleep,
                         processes=processes,
                     ) as ydl:
@@ -746,6 +782,13 @@ class MediaEngine:
         elif skipped_count > 0:
             task.status = TaskStatus.SKIPPED
             task.error_message = report
+            if known_files:
+                task.target_path = known_files[-1]
+                task.site_key = known_files[-1].parent.name
+                task.downloaded_bytes = sum(p.stat().st_size for p in known_files)
+                task.total_bytes = task.downloaded_bytes
+            if len(known_files) == 1:
+                task.filename = known_files[0].name
         elif finished_downloads > 0:
             # Something was downloaded but post-processing moved it beyond our hooks' view
             task.status = TaskStatus.COMPLETED

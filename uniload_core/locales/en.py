@@ -143,10 +143,8 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.reset_default": "Default",
     "settings.not_saved_title": "The settings were not saved",
     "settings.saved_status": "Settings saved",
+    "settings.saved_for_next": "Settings saved. Folders and threads change from the next file",
     "settings.busy_title": "Download in progress",
-    "settings.busy_text": (
-        "Settings can be changed once the current download finishes or after you cancel it."
-    ),
     "settings.threads.label": "&Threads per file:",
     "settings.threads.accessible": "Number of threads per file, from {min} to {max}",
     "settings.threads.hint": (
@@ -236,17 +234,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "15.3.0\n"
-        "• Queue: links and lists can be added during a download. Cancel and Start over act on the "
-        "current file only.\n"
-        "• The queue outlives an exit and a crash: at the start the program asks whether to "
-        "go on.\n"
-        "• The whole history is shown and can be sorted: click a column header or use View → "
-        "Sort.\n"
-        "• The window remembers its size and place, and the taskbar button shows the progress.\n"
-        "• Show in File Explorer tells you if the folder is gone. An unreachable network disk no "
-        "longer stops the window.\n"
-        "• Deno is updated to 2.9.10."
+        "15.3.1\n"
+        "• Video: the best of the streams of one size is taken, another quality is saved as "
+        "its own file, and vertical videos come in the chosen size.\n"
+        "• Music can always be saved as MP3 320, MP3 192 or WAV.\n"
+        "• The computer does not go to sleep while a download is running.\n"
+        "• If the drive is disconnected or full, the queue stops and waits for the Resume "
+        "button.\n"
+        "• Repeated links in a list are left out, and interrupted downloads are not lost if "
+        "you answer No.\n"
+        "• Settings open during a download, and the details show the selected entry.\n"
+        "• The FFmpeg download goes on after a break and obeys Pause."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -467,6 +465,14 @@ MESSAGES: Final[dict[str, str]] = {
     "main.import.error_title": "Import error",
     "main.import.empty_title": "Empty list",
     "main.import.empty_text": "No links were found in the selected file.",
+    "main.import.repeated": "Repeated links left out: {count}",
+    "main.import.ignored": "Lines without a link: {count}",
+    "main.import.nothing_new_title": "No new links",
+    "main.import.cut_title": "Not all links were added",
+    "main.import.cut_text": (
+        "The program takes the first {limit} links of a file. Not added: {count}. Save the "
+        "other links to another file and add it separately."
+    ),
     "main.queue.added": "Added to the queue. Waiting: {count}",
     "main.queue.starting": "Starting the queue, links: {count}...",
     "main.sorted": "Sorting: {order}",
@@ -497,6 +503,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.queue.cancelled": "Cancelled: {count}",
     "main.queue.with_errors": "Queue finished with issues",
     "main.queue.done": "Queue finished",
+    "main.queue.held": "The queue has stopped",
     "main.worker_failed_title": "Download failed",
     "main.folder_opened": "Folder opened: {path}",
     "main.folder_missing_title": "Folder not found",
@@ -506,6 +513,7 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "main.file_missing_title": "File not found",
     "main.file_missing_text": "The file was moved or deleted from the disk:\n{path}",
+    "main.no_file": "Nothing to open: the file of this row is not downloaded",
     "main.risky_title": "Open this file?",
     "main.risky_text": (
         "“{name}” was downloaded from the internet ({source}). Files of this type can run "
@@ -545,6 +553,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.start_failed": (
         "The program can't open its history and settings, so it did not start.\n\n{reason}"
     ),
+    "main.data_folder_failed": "The program has no access to its data folder: {path}",
     "main.history_failed_title": "The history was not changed",
     "main.crash_title": "Unexpected error",
     "main.crash_text": (
