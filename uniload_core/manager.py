@@ -6,11 +6,12 @@ import asyncio
 import codecs
 import dataclasses
 import logging
+import re
 import sqlite3
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final, Self
+from typing import Final, NamedTuple, Self
 
 from uniload_core.components import (
     ComponentError,
@@ -41,7 +42,7 @@ from uniload_core.engines.cancellation import (
     until_cancelled,
 )
 from uniload_core.engines.connection import pause_before_next_check, wait_for_internet_async
-from uniload_core.error_text import describe_error
+from uniload_core.error_text import describe_error, error_chain
 from uniload_core.i18n import set_language, tr
 from uniload_core.inspector import InspectionError, LinkInspector, WebPageError
 from uniload_core.models import (
@@ -64,12 +65,17 @@ from uniload_core.security import (
 from uniload_core.settings import AppSettings, load_settings, save_settings
 from uniload_core.storage import (
     AppPaths,
+    FolderUnavailableError,
+    InsufficientDiskSpaceError,
     apply_folder_overrides,
     cleanup_orphaned_staging,
     cleanup_staging_dir,
     close_logging,
+    ensure_disk_space,
     folders_with_unfinished_copies,
+    get_category_root_dir,
     initialize_app_paths,
+    is_disk_full,
     remove_unfinished_copies,
     setup_logging,
     staging_dir_for,
@@ -84,9 +90,20 @@ RESUMABLE_STAGING_MAX_AGE_DAYS: Final[int] = 7
 # After the file was replaced on the server this many times during one download, the next try
 # takes it in one piece, which cannot be mixed from two versions
 _MAX_FILE_CHANGES: Final[int] = 2
+_LINK_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+", re.IGNORECASE)
+# What a text puts right after a link
+_AFTER_LINK: Final[str] = ".,;:!?)]}>\"'»"
 
 
-def load_urls_from_text_file(file_path: Path) -> list[str]:
+class LinkList(NamedTuple):
+    """What a text file of links has given."""
+
+    urls: list[str]
+    ignored: int  # Lines without a link
+    left_out: int  # Links beyond the limit
+
+
+def load_urls_from_text_file(file_path: Path) -> LinkList:
     """Read URLs from a text file with size and count safeguards."""
     resolved = file_path.resolve()
     if not resolved.is_file():
@@ -99,15 +116,27 @@ def load_urls_from_text_file(file_path: Path) -> list[str]:
         )
 
     urls: list[str] = []
+    ignored = 0
     for raw_line in _decode_text(resolved.read_bytes()).splitlines():
         cleaned = raw_line.strip()
         if not cleaned or cleaned.startswith("#"):
             continue
-        urls.append(cleaned)
-        if len(urls) >= MAX_IMPORT_URLS:
-            logger.warning("URL import reached safety cap of %d entries.", MAX_IMPORT_URLS)
-            break
-    return urls
+        found = _links_of(cleaned)
+        urls += found
+        ignored += not found
+    left_out = max(0, len(urls) - MAX_IMPORT_URLS)
+    return LinkList(urls[:MAX_IMPORT_URLS], ignored, left_out)
+
+
+def _links_of(line: str) -> list[str]:
+    """Return the links of a line, which can also have other text."""
+    found = _LINK_RE.findall(line)
+    if len(found) == 1 and line.lower().startswith(("http://", "https://")):
+        return [line]  # Some links have spaces
+    if found:
+        return [link.rstrip(_AFTER_LINK) for link in found]
+    is_address = "://" in line or complete_url(line) != line
+    return [line] if is_address else []
 
 
 def _decode_text(data: bytes) -> str:
@@ -134,6 +163,7 @@ def _take_over_row(task: DownloadTask, row: DownloadTask) -> None:
     task.total_bytes = row.total_bytes
     task.last_modified = row.last_modified
     task.queue_order = row.queue_order
+    task.sha256 = row.sha256
     if row.status not in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
         task.downloaded_bytes = row.downloaded_bytes
 
@@ -152,6 +182,8 @@ class DownloadManager:
         setup_logging(self._paths.logs_dir)
         self._db = TaskDatabase(self._paths.db_path)
         self._last_history: list[DownloadTask] = []
+        # Rows that already had their file when they were put into the queue again
+        self._had_file: dict[str, DownloadTask] = {}
 
         self._base_config = config
         self._settings: AppSettings = load_settings(
@@ -232,7 +264,7 @@ class DownloadManager:
     def apply_settings(self, settings: AppSettings) -> None:
         """Save settings and apply them to download folders and engines.
 
-        Call only while no download or inspection is running: engines are rebuilt.
+        A running download keeps its engine; the new folders and threads count from the next.
         Folders must already have passed settings.validate_download_folder. Raises
         sqlite3.Error, and changes nothing, if the settings cannot be saved.
         """
@@ -359,6 +391,10 @@ class DownloadManager:
         existing = self.get_task(task_id) if task_id else None
         if existing is not None:
             _take_over_row(task, existing)
+            if (finished := self._with_file(existing)) is not None:
+                self._had_file[existing.task_id] = finished
+        # The settings can change meanwhile; they count from the next download
+        turbo = self._turbo
         # A row keeps its link until the new one is checked
         is_new_link = task.url != link
         only_move = not is_new_link and self.saved_data(task.task_id) is SavedData.FINISHED
@@ -373,7 +409,7 @@ class DownloadManager:
                 raise EngineCancelledError(tr("core.cancelled_by_user"))
 
             if only_move or folder is not None:
-                task = await self._turbo.move_finished(
+                task = await turbo.move_finished(
                     task, active_controller, folder=folder, progress_callback=progress_callback
                 )
                 self._db.upsert_task(task)
@@ -397,7 +433,7 @@ class DownloadManager:
             if probe.engine == EngineKind.MEDIA and self.saved_bytes(task.task_id):
                 raise EngineError(tr("core.turbo.page_instead"))
             if is_new_link:
-                await self._turbo.check_new_link(task, probe, active_controller)
+                await turbo.check_new_link(task, probe, active_controller)
                 task.url = link
             self._apply_probe(task, probe)
 
@@ -428,6 +464,7 @@ class DownloadManager:
                     abandoned = True
             else:
                 task = await self._download_direct(
+                    turbo,
                     task,
                     probe,
                     active_controller,
@@ -436,21 +473,17 @@ class DownloadManager:
                     item_count=item_count,
                 )
 
+            self._had_file.pop(task.task_id, None)
             self._db.upsert_task(task)
             return task
 
         except EngineCancelledError:
-            task.status = TaskStatus.CANCELLED
-            task.error_message = tr("core.operation_cancelled")
-            self._db.upsert_task(task)
-            return task
+            return self._cancel_task(task, active_controller)
         except (InspectionError, SecurityError, EngineError, ComponentError, OSError) as exc:
             if active_controller.is_cancelled:
-                task.status = TaskStatus.CANCELLED
-                task.error_message = tr("core.operation_cancelled")
-                self._db.upsert_task(task)
-                return task
+                return self._cancel_task(task, active_controller)
             reason = describe_error(exc)
+            task.blocks_queue = self._blocks_queue(exc, task.category)
             return self._fail_task(task, raw_url, reason, _emit, item_index, item_count)
         except Exception as exc:
             # Never leave a history row stuck in an active state on an unexpected error
@@ -534,6 +567,7 @@ class DownloadManager:
 
     async def _download_direct(
         self,
+        turbo: TurboEngine,
         task: DownloadTask,
         probe: ProbeResult,
         controller: DownloadController,
@@ -547,7 +581,7 @@ class DownloadManager:
         while True:
             is_last = changes == _MAX_FILE_CHANGES
             try:
-                return await self._turbo.download(
+                return await turbo.download(
                     task,
                     probe,
                     controller,
@@ -573,6 +607,60 @@ class DownloadManager:
                 raise EngineError(tr("core.turbo.page_instead"))
             self._apply_probe(task, probe)
 
+    def _with_file(self, row: DownloadTask) -> DownloadTask | None:
+        """Return a row as it was when it got its file; None if it has none."""
+        path = row.target_path
+        if path is None or not path.is_file():
+            return None
+        if row.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+            return dataclasses.replace(row)
+        if (known := self._had_file.get(row.task_id)) is not None:
+            return known
+        if row.sha256 is None and row.engine is EngineKind.TURBO:
+            return None  # Only the place that the file was going to have
+        # It was put into the queue again before the last exit
+        size = path.stat().st_size
+        return dataclasses.replace(
+            row,
+            status=TaskStatus.COMPLETED,
+            error_message=None,
+            filename=path.name,
+            downloaded_bytes=size,
+            total_bytes=size,
+        )
+
+    def _cancel_task(
+        self, task: DownloadTask, controller: DownloadController
+    ) -> DownloadTask:
+        """Write that the user has cancelled; a file of an earlier download stays in its row."""
+        task.status = TaskStatus.CANCELLED
+        task.error_message = tr("core.operation_cancelled")
+        finished = self._had_file.get(task.task_id)
+        if finished is not None and controller.wipe_on_cancel:
+            self._db.upsert_task(finished)
+            return task
+        if finished is not None:  # The program is closing; the next start goes on
+            task.target_path, task.sha256 = finished.target_path, finished.sha256
+        self._db.upsert_task(task)
+        return task
+
+    def _blocks_queue(self, exc: BaseException, category: MediaCategory) -> bool:
+        """Tell if the next downloads would fail for the same reason."""
+        chain = list(error_chain(exc))
+        if any(isinstance(cause, FolderUnavailableError) for cause in chain):
+            return True
+        if not any(isinstance(c, InsufficientDiskSpaceError) or is_disk_full(c) for c in chain):
+            return False
+        # One file can be too large although there is room for others
+        try:
+            for folder in (
+                self._paths.staging_dir, get_category_root_dir(self._paths, category)
+            ):
+                ensure_disk_space(folder, min_free_mb=self._config.min_disk_space_mb)
+        except OSError:
+            return True
+        return False
+
     def _fail_task(
         self,
         task: DownloadTask,
@@ -588,6 +676,8 @@ class DownloadManager:
             safe_reason = f"{safe_reason.rstrip(' .')}. {tr('core.part_kept')}"
         task.status = TaskStatus.FAILED
         task.error_message = safe_reason
+        if (finished := self._had_file.get(task.task_id)) is not None:
+            task.target_path, task.sha256 = finished.target_path, finished.sha256
         self._db.upsert_task(task)
         logger.error(
             "Task %s failed for %s: %s",
@@ -674,6 +764,8 @@ class DownloadManager:
         """Put a row of the history at the end of the queue; None if there is no such row."""
         task = self.get_task(task_id)
         if task is not None:
+            if (finished := self._with_file(task)) is not None:
+                self._had_file[task_id] = finished
             if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
                 task.downloaded_bytes = 0
             self._db.enqueue([task])
@@ -683,18 +775,25 @@ class DownloadManager:
         """Let downloads that were stopped half way wait again, in their former places."""
         tasks = [task for task in map(self.get_task, task_ids) if task is not None]
         for task in tasks:
+            if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+                task.downloaded_bytes = 0
             task.status = TaskStatus.PENDING
             task.error_message = None
+        self._interrupted -= {task.task_id for task in tasks}
         self._db.upsert_tasks(tasks)
         return sorted(tasks, key=lambda task: (task.queue_order or 0, task.created_at))
 
     def cancel_waiting(self, task_ids: list[str]) -> list[DownloadTask]:
-        """Take downloads out of the queue; they stay in the history as cancelled."""
+        """Take downloads out of the queue; they stay in the history as cancelled.
+
+        A row that already has a file from an earlier download is finished again.
+        """
         found = (self.get_task(task_id) for task_id in task_ids)
         tasks = [task for task in found if task and task.status is TaskStatus.PENDING]
         for task in tasks:
             task.status = TaskStatus.CANCELLED
             task.error_message = tr("core.operation_cancelled")
+        tasks = [self._with_file(task) or task for task in tasks]
         self._db.upsert_tasks(tasks)
         return tasks
 

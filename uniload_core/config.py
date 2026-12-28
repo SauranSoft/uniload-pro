@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final
 
 APP_NAME: Final[str] = "UniLoad Pro"
-APP_VERSION_NUMBER: Final[str] = "15.3.0"
+APP_VERSION_NUMBER: Final[str] = "15.3.1"
 # "beta.1", "rc.1", or "" for the final release
 APP_PRERELEASE: Final[str] = ""
 APP_FULL_VERSION: Final[str] = APP_VERSION_NUMBER + (f"-{APP_PRERELEASE}" if APP_PRERELEASE else "")
@@ -40,7 +40,8 @@ PROBE_TIMEOUT_SEC: Final[float] = 20.0
 SOCK_READ_TIMEOUT_SEC: Final[float] = 60.0
 # If the server can continue the file, a new connection costs nothing
 STALL_TIMEOUT_SEC: Final[float] = 20.0
-COMPONENT_DOWNLOAD_TIMEOUT_SEC: Final[float] = 180.0
+# The download goes on after a break, so a silent server need not be waited for long
+COMPONENT_DOWNLOAD_TIMEOUT_SEC: Final[float] = 60.0
 MAX_REDIRECTS: Final[int] = 10
 PROGRESS_THROTTLE_SEC: Final[float] = 0.20  # Max ~5 UI updates/sec for NVDA smoothness
 

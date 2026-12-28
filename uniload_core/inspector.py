@@ -219,12 +219,15 @@ def _build_request_headers(
 
 
 def _extract_ytdlp_formats(info: dict[str, Any]) -> list[MediaFormat]:
-    """Convert raw yt-dlp format entries into clean MediaFormat options for UI selection."""
+    """Convert raw yt-dlp format entries into clean MediaFormat options for UI selection.
+
+    yt-dlp lists them from the worst to the best, so the last one of a size is offered.
+    """
     raw_formats = info.get("formats")
     if not isinstance(raw_formats, list):
         return []
 
-    video_best_by_height: dict[int, MediaFormat] = {}
+    best_by_size: dict[int, MediaFormat] = {}
     audio_formats: list[MediaFormat] = []
 
     for fmt in raw_formats:
@@ -248,9 +251,11 @@ def _extract_ytdlp_formats(info: dict[str, Any]) -> list[MediaFormat]:
         has_audio = isinstance(acodec, str) and acodec != "none"
 
         if has_video and isinstance(height, int) and height > 0:
+            # "720p" is the short side: a vertical video of 720x1280 has it as well
+            size = min(height, width) if isinstance(width, int) and width > 0 else height
             fps_int = int(round(fps)) if isinstance(fps, (int, float)) and fps > 0 else None
             fps_tag = f" {fps_int}fps" if fps_int and fps_int >= 48 else ""
-            label = f"{height}p{fps_tag} ({ext.upper()})"
+            label = f"{size}p{fps_tag} ({ext.upper()})"
             candidate = MediaFormat(
                 format_id=fmt_id,
                 label=label,
@@ -267,9 +272,9 @@ def _extract_ytdlp_formats(info: dict[str, Any]) -> list[MediaFormat]:
                     filesize_approx if isinstance(filesize_approx, int) else None
                 ),
             )
-            existing = video_best_by_height.get(height)
-            if existing is None or (candidate.fps or 0.0) > (existing.fps or 0.0):
-                video_best_by_height[height] = candidate
+            known = best_by_size.get(size)
+            if known is None or (candidate.fps or 0.0) >= (known.fps or 0.0):
+                best_by_size[size] = candidate
         elif has_audio and not has_video:
             abr_val = float(abr) if isinstance(abr, (int, float)) and abr > 0 else None
             abr_text = f"{int(round(abr_val))} kbps" if abr_val else "Audio"
@@ -288,9 +293,7 @@ def _extract_ytdlp_formats(info: dict[str, Any]) -> list[MediaFormat]:
                 )
             )
 
-    sorted_video = [
-        video_best_by_height[h] for h in sorted(video_best_by_height.keys(), reverse=True)
-    ]
+    sorted_video = [best_by_size[size] for size in sorted(best_by_size, reverse=True)]
     sorted_audio = sorted(audio_formats, key=lambda item: item.abr_kbps or 0.0, reverse=True)[:4]
     return [*sorted_video, *sorted_audio]
 

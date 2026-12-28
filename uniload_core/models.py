@@ -155,6 +155,8 @@ class DownloadTask:
     # Place among the waiting downloads; the smallest one is next
     queue_order: int | None = None
     context: RequestContext = field(default_factory=RequestContext)
+    # Not stored: the reason of the failure would stop the next downloads as well
+    blocks_queue: bool = False
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
 

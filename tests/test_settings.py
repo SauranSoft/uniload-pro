@@ -253,27 +253,14 @@ def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> No
     texts = [label.text() for label in dialog.findChildren(type(dialog.lbl_version))]
     assert any("Саурансофт" in text for text in texts)
     assert any("LGPL-3.0" in text for text in texts)
-    assert "15.3.0" in dialog.whats_new.toPlainText()
+    assert "15.3.1" in dialog.whats_new.toPlainText()
     assert (find_licenses_dir() / "QT_LGPL_NOTICE.txt").is_file()
 
 
-def test_main_window_has_menus_and_blocks_settings_while_busy(
-    qapp: QApplication,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_main_window_has_menus(qapp: QApplication, tmp_path: Path) -> None:
     del qapp
     with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
         window = UniLoadV13Window(manager, owns_manager=False)
         titles = [action.text() for action in window.menuBar().actions()]
         assert titles == ["&Файл", "&Загрузка", "&Вид", "С&ервис", "&Справка"]
-
-        shown: list[str] = []
-        monkeypatch.setattr(
-            "uniload_ui.v13_app.messages.info",
-            lambda _parent, title, _text: shown.append(title),
-        )
-        monkeypatch.setattr(UniLoadV13Window, "is_downloading", property(lambda _self: True))
-        window.open_settings()
-        assert shown == ["Идёт загрузка"]
         window.close()

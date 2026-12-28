@@ -15,12 +15,23 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Final
 
-from PySide6.QtCore import QByteArray, QLibraryInfo, QLockFile, QSize, Qt, QTimer, QTranslator, QUrl
+from PySide6.QtCore import (
+    QByteArray,
+    QLibraryInfo,
+    QLockFile,
+    QSize,
+    Qt,
+    QTimer,
+    QTranslator,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -53,7 +64,7 @@ from uniload_core.app_update import (
     start_check_due,
     updates_available,
 )
-from uniload_core.config import APP_FULL_VERSION, APP_NAME, QUALITY_BEST
+from uniload_core.config import APP_FULL_VERSION, APP_NAME, MAX_IMPORT_URLS, QUALITY_BEST
 from uniload_core.database import DatabaseRecovery
 from uniload_core.error_text import describe_error
 from uniload_core.i18n import (
@@ -75,7 +86,11 @@ from uniload_core.models import (
 )
 from uniload_core.security import complete_url
 from uniload_core.settings import SettingsError, validate_download_folder
-from uniload_core.storage import get_category_root_dir, get_local_data_dir
+from uniload_core.storage import (
+    get_category_root_dir,
+    get_local_data_dir,
+    unreachable_folder,
+)
 from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.add_dialog import AddDownloadDialog
@@ -93,6 +108,7 @@ from uniload_ui.explorer_tree import ExplorerTree, TreeFilterKey, open_folder_in
 from uniload_ui.free_space import FreeSpace
 from uniload_ui.help_window import TOPIC_START, open_help
 from uniload_ui.icons import icon, on_accent_icon
+from uniload_ui.keep_awake import KeepAwake
 from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.risky_files import can_run_code
 from uniload_ui.settings_dialog import SettingsDialog
@@ -136,6 +152,8 @@ _WRAP_TEXT_SCALE: Final[float] = 1.5
 class UniLoadV13Window(QMainWindow):
     """Windows Explorer-style main window wired to the frozen uniload_core foundation."""
 
+    _folder_missing = Signal(str)
+
     def __init__(self, manager: DownloadManager, *, owns_manager: bool = False) -> None:
         super().__init__()
         self.manager = manager
@@ -158,6 +176,7 @@ class UniLoadV13Window(QMainWindow):
         self._pending_close = False
         # Bytes the running download has already received (for the discard question)
         self._active_downloaded = 0
+        self._last_snapshot: ProgressSnapshot | None = None
         # A finished file on its way to its folder; Cancel does not delete it
         self._only_moving = False
         # Where Qt put the focus when the button that had it was switched off
@@ -171,6 +190,8 @@ class UniLoadV13Window(QMainWindow):
         self._taskbar = TaskbarProgress(self)
         self._free_space = FreeSpace(self)
         self._free_space.found.connect(self._on_free_space)
+        self._folder_missing.connect(self._on_folder_missing)
+        self._awake = KeepAwake()
 
         self._build_ui()
         self._apply_icons()
@@ -589,6 +610,7 @@ class UniLoadV13Window(QMainWindow):
         paused = (
             running and self._active_worker is not None and self._active_worker.is_paused
         )
+        self._awake.hold(running and not paused)
         can_go_on = paused or not running and bool(self._held)
         self.btn_pause.setText(tr("main.resume") if can_go_on else tr("main.pause"))
         self.btn_pause.setIcon(
@@ -714,10 +736,20 @@ class UniLoadV13Window(QMainWindow):
         tasks = self.manager.list_history(limit=None)
         self.explorer_tree.update_counts(tasks)
         self.downloads_table.set_tasks(tasks, select_task_id=select_task_id)
-        selected_id = self.downloads_table.selected_task_id
-        selected_task = self.downloads_table.get_task(selected_id) if selected_id else None
-        if not self.is_downloading:
-            self.details_panel.show_task(selected_task)
+        self._show_details()
+
+    def _show_details(self) -> None:
+        """Describe the selected download, or the running one if none is selected."""
+        selected_id, snapshot = self.downloads_table.selected_task_id, self._last_snapshot
+        if (
+            self.is_downloading
+            and snapshot is not None
+            and selected_id in {None, self._active_task_id}
+        ):
+            running = self.downloads_table.get_task(snapshot.task_id)
+            self.details_panel.apply_live_snapshot(snapshot, running)
+        else:
+            self.details_panel.show_task(self._selected_task())
 
     def _focus_quick_url(self) -> None:
         self.quick_url_input.setFocus()
@@ -782,20 +814,22 @@ class UniLoadV13Window(QMainWindow):
         self.downloads_table.add_tasks([task])
         self._enqueue([task.task_id], tr("main.starting"))
 
-    def _enqueue(self, task_ids: list[str], text: str) -> None:
+    def _enqueue(self, task_ids: list[str], text: str, note: str = "") -> None:
         """Start the first of these downloads now, or all of them when their turn comes."""
         self._queue.extend(task_ids)
         self.explorer_tree.update_counts(self.downloads_table.tasks)
         if self._active_worker is not None:
             self._sync_menu_actions()
-            self._show_status_message(tr("main.queue.added", count=len(self._queue)))
+            added = tr("main.queue.added", count=len(self._queue))
+            self._show_status_message(f"{added}. {note}" if note else added)
             return
         self._summary = BatchSummary()
         self._started_count = 0
         if self._start_next():
             self.btn_pause.setFocus()
             play_ui_sound("start")
-            self._show_status_message(tr("main.moving") if self._only_moving else text)
+            text = tr("main.moving") if self._only_moving else text
+            self._show_status_message(f"{text} {note}" if note else text)
 
     def _request_of(self, task_id: str) -> DownloadRequest | None:
         """Return what to download for a row of the queue; None if the row is gone."""
@@ -834,6 +868,7 @@ class UniLoadV13Window(QMainWindow):
         self._active_request = request
         self._active_task_id = task_id
         self._active_downloaded = 0
+        self._last_snapshot = None
         self._pending_restart = self._was_cancelled = False
         self._only_moving = self.manager.saved_data(task_id) is SavedData.FINISHED
         self._started_count += 1
@@ -894,24 +929,57 @@ class UniLoadV13Window(QMainWindow):
         if not fname:
             return
         try:
-            urls = load_urls_from_text_file(Path(fname))
+            links = load_urls_from_text_file(Path(fname))
         except (OSError, ValueError) as exc:
             messages.critical(self, tr("main.import.error_title"), str(exc))
             return
 
-        if not urls:
+        if not links.urls:
             messages.info(self, tr("main.import.empty_title"), tr("main.import.empty_text"))
             return
 
-        self.start_batch_download(urls)
+        self.start_batch_download(links.urls, ignored=links.ignored)
+        if links.left_out:
+            messages.warning(
+                self,
+                tr("main.import.cut_title"),
+                tr("main.import.cut_text", limit=MAX_IMPORT_URLS, count=links.left_out),
+            )
 
-    def start_batch_download(self, urls: list[str]) -> None:
-        """Put a list of links into the queue; all of them are in the history at once."""
-        tasks = self.manager.enqueue(urls)
+    def start_batch_download(self, urls: list[str], *, ignored: int = 0) -> None:
+        """Put a list of links into the queue; all of them are in the history at once.
+
+        Links that the list repeats and those that already wait or run are left out.
+        """
+        new_urls = list(dict.fromkeys(complete_url(url.strip()) for url in urls))
+        present = self._queued_links()
+        new_urls = [url for url in new_urls if url not in present]
+        notes = [
+            tr(key, count=count)
+            for key, count in (
+                ("main.import.repeated", len(urls) - len(new_urls)),
+                ("main.import.ignored", ignored),
+            )
+            if count
+        ]
+        if not new_urls:
+            messages.info(self, tr("main.import.nothing_new_title"), "\n".join(notes))
+            return
+        tasks = self.manager.enqueue(new_urls)
         self.downloads_table.add_tasks(tasks)
         self._enqueue(
-            [task.task_id for task in tasks], tr("main.queue.starting", count=len(tasks))
+            [task.task_id for task in tasks],
+            tr("main.queue.starting", count=len(tasks)),
+            ". ".join(notes),
         )
+
+    def _queued_links(self) -> set[str]:
+        """Return the links that wait or run and are downloaded the way a list is."""
+        task_ids = self._waiting_ids
+        if self._active_worker is not None and self._active_task_id is not None:
+            task_ids.append(self._active_task_id)
+        tasks = filter(None, map(self.downloads_table.get_task, task_ids))
+        return {task.url for task in tasks if task.requested_mode == "video"}
 
     def toggle_pause_active(self) -> None:
         """Pause or resume the running download, or start those that wait since last time."""
@@ -930,7 +998,7 @@ class UniLoadV13Window(QMainWindow):
                 task_id=self._active_task_id,
                 status=TaskStatus.PAUSED if now_paused else TaskStatus.DOWNLOADING,
                 message=msg,
-                percent=self.details_panel.progress_bar.value(),
+                percent=self._last_snapshot.percent if self._last_snapshot else 0,
                 downloaded_bytes=self._active_downloaded,
                 total_bytes=task.total_bytes if task is not None else None,
             )
@@ -1000,7 +1068,9 @@ class UniLoadV13Window(QMainWindow):
             task = self.manager.get_task(snapshot.task_id) or task
 
         self.downloads_table.apply_live_snapshot(snapshot, task)
-        self.details_panel.apply_live_snapshot(snapshot, task)
+        self._last_snapshot = snapshot
+        if self.downloads_table.selected_task_id in {None, snapshot.task_id}:
+            self.details_panel.apply_live_snapshot(snapshot, task)
         self._show_on_taskbar(snapshot)
         if snapshot.notice:
             self._show_status_message(snapshot.notice)
@@ -1042,9 +1112,16 @@ class UniLoadV13Window(QMainWindow):
             return
         if task_id is not None:
             self._requests.pop(task_id, None)
+        if task is not None and task.blocks_queue and self._queue:
+            self._hold_queue(task)
+            return
         if task is not None:
             self._summary.add(task)
-            self.downloads_table.put_task(task)
+            row = task
+            if task.status is TaskStatus.CANCELLED:
+                # If the row has a file from before, it is a finished one again
+                row = self.manager.get_task(task.task_id) or task
+            self.downloads_table.put_task(row)
         if self._queue:
             if task is not None:
                 self._tell_between(self._result_text(task))
@@ -1053,9 +1130,29 @@ class UniLoadV13Window(QMainWindow):
         self._show_stopped(task.task_id if task else None)
         self._taskbar.finish()
         if self._started_count > 1:
-            self._report_queue(task)
+            self._report_queue()
         elif task is not None:
             self._report_single(task)
+
+    def _hold_queue(self, task: DownloadTask) -> None:
+        """Stop the queue: the next downloads would fail for the same reason."""
+        waiting = list(self._queue)
+        self._queue.clear()
+        if self.manager.saved_data(task.task_id) is SavedData.FINISHED:
+            self._summary.add(task)  # The row offers to move the file
+        else:
+            self.manager.return_to_queue([task.task_id])
+            waiting.insert(0, task.task_id)
+        self._held += waiting
+        self._show_stopped(task.task_id)
+        self._taskbar.finish()
+        parts = [
+            task.error_message or tr("main.unknown"),
+            tr("main.continue.later", count=len(self._held)),
+        ]
+        if self._summary.total:
+            parts.append(self._queue_counts())
+        self._report(tr("main.queue.held"), "\n\n".join(parts), is_problem=True)
 
     def _go_on(self) -> None:
         """Start the next download; the user stays where they are."""
@@ -1066,8 +1163,10 @@ class UniLoadV13Window(QMainWindow):
         if not self._start_next():
             self._show_stopped()
             self._taskbar.finish()
-        elif was_on_button or self._is_on_command_button():
+            return
+        if was_on_button or self._is_on_command_button():
             self.btn_pause.setFocus()
+        self._show_details()
 
     @staticmethod
     def _result_text(task: DownloadTask) -> str:
@@ -1112,12 +1211,9 @@ class UniLoadV13Window(QMainWindow):
                 self.details_panel.set_expanded(True)
         self._show_status_message(self._result_text(task))
 
-    def _report_queue(self, last: DownloadTask | None) -> None:
-        """Tell how the downloads of the queue have ended."""
+    def _queue_counts(self) -> str:
+        """Return the results of the queue, one in a line."""
         summary = self._summary
-        if last is not None and last.status is TaskStatus.CANCELLED:
-            self._show_status_message(tr("main.cancelled"))
-            return
         report = tr(
             "main.queue.report",
             total=summary.total,
@@ -1132,9 +1228,13 @@ class UniLoadV13Window(QMainWindow):
         ):
             if count:
                 report += "\n" + tr(key, count=count)
-        is_problem = summary.failed > 0 or summary.partial > 0
+        return report
+
+    def _report_queue(self) -> None:
+        """Tell how the downloads of the queue have ended."""
+        is_problem = self._summary.failed > 0 or self._summary.partial > 0
         title = tr("main.queue.with_errors" if is_problem else "main.queue.done")
-        self._report(title, report, is_problem=is_problem)
+        self._report(title, self._queue_counts(), is_problem=is_problem)
 
     def _on_worker_failed(self, error_msg: str) -> None:
         self._active_worker = None
@@ -1153,10 +1253,10 @@ class UniLoadV13Window(QMainWindow):
         self._report(tr("main.worker_failed_title"), error_msg, is_problem=True)
 
     def open_settings(self) -> None:
-        """Show the settings window and apply the result when the user presses OK."""
-        if self.is_downloading:
-            messages.info(self, tr("settings.busy_title"), tr("settings.busy_text"))
-            return
+        """Show the settings window and apply the result when the user presses OK.
+
+        A running download goes on with the folder and the threads that it has.
+        """
         dialog = SettingsDialog(
             self.manager.settings,
             default_paths=self.manager.default_paths,
@@ -1165,11 +1265,17 @@ class UniLoadV13Window(QMainWindow):
         if messages.run_dialog(dialog) != SettingsDialog.DialogCode.Accepted:
             return
         new_settings = dialog.result_settings
-        # A download may have started from the quick bar while the dialog was open
-        if new_settings is None or self.is_downloading:
+        if new_settings is None:
             return
-        language_changed = new_settings.language != self.manager.settings.language
-        theme_changed = new_settings.theme != self.manager.settings.theme
+        old = self.manager.settings
+        language_changed = new_settings.language != old.language
+        theme_changed = new_settings.theme != old.theme
+        downloads_changed = (
+            new_settings.threads,
+            new_settings.video_dir,
+            new_settings.music_dir,
+            new_settings.files_dir,
+        ) != (old.threads, old.video_dir, old.music_dir, old.files_dir)
         try:
             self.manager.apply_settings(new_settings)
         except sqlite3.Error as exc:
@@ -1180,7 +1286,11 @@ class UniLoadV13Window(QMainWindow):
             apply_app_theme(app, new_settings.theme)
         self.explorer_tree.set_paths(self.manager.paths)
         self._refresh_environment_status()
-        self._show_status_message(tr("settings.saved_status"))
+        self._show_status_message(
+            tr("settings.saved_for_next")
+            if downloads_changed and self.is_downloading
+            else tr("settings.saved_status")
+        )
         if language_changed and messages.ask_yes_no(
             self,
             tr("settings.language.restart_title"),
@@ -1188,7 +1298,8 @@ class UniLoadV13Window(QMainWindow):
             default_yes=True,
         ):
             self.restart_requested = True
-            self.close()
+            if not self.close() and not self._pending_close:
+                self.restart_requested = False  # The running download was more important
 
     def open_components(self) -> None:
         """Show yt-dlp, FFmpeg and Deno with their update and reinstall actions."""
@@ -1207,7 +1318,23 @@ class UniLoadV13Window(QMainWindow):
         """Tell what the user has to know after the start, one message after another."""
         self.report_history_recovery()
         self.report_ytdlp_update_failure()
+        threading.Thread(target=self._look_for_folders, daemon=True).start()
         self.offer_to_continue()
+
+    def _look_for_folders(self) -> None:
+        """Look, in a thread, if the disks of the chosen folders are connected."""
+        chosen = self.manager.settings
+        try:
+            missing = unreachable_folder(
+                (chosen.video_dir, chosen.music_dir, chosen.files_dir)
+            )
+            if missing is not None:
+                self._folder_missing.emit(str(missing))
+        except (OSError, RuntimeError) as exc:  # RuntimeError: the window is closed
+            logger.info("The folders were not checked: %s", exc)
+
+    def _on_folder_missing(self, path: str) -> None:
+        self._show_status_message(tr("storage.error.folder_unavailable", path=path), 15000)
 
     def offer_to_continue(self) -> None:
         """Ask whether to go on with the downloads that the last run has left."""
@@ -1215,19 +1342,21 @@ class UniLoadV13Window(QMainWindow):
         count = len(self._held) + len(interrupted)
         if count == 0 or self._active_worker is not None:
             return
-        if not messages.ask_yes_no(
+        goes_on = messages.ask_yes_no(
             self,
             tr("main.continue.title"),
             tr("main.continue.text", count=count),
             default_yes=True,
-        ):
-            if self._held:
-                self._show_status_message(tr("main.continue.later", count=len(self._held)))
-            return
+        )
         returned = self.manager.return_to_queue(interrupted)
         self.downloads_table.add_tasks(returned)
         self._held[:0] = [task.task_id for task in returned]
-        self._continue_held()
+        if goes_on:
+            self._continue_held()
+            return
+        self.explorer_tree.update_counts(self.downloads_table.tasks)
+        self._update_command_buttons()
+        self._show_status_message(tr("main.continue.later", count=len(self._held)))
 
     def _continue_held(self) -> None:
         held, self._held = self._held, []
@@ -1332,11 +1461,8 @@ class UniLoadV13Window(QMainWindow):
         self._show_status_message(tr("main.folder_opened", path=folder_path))
 
     def _on_task_selected(self, task_id: str) -> None:
-        if self.is_downloading and task_id == self._active_task_id:
-            return
-        task = self.downloads_table.get_task(task_id) if task_id else None
-        if not self.is_downloading:
-            self.details_panel.show_task(task)
+        del task_id
+        self._show_details()
 
     def _on_table_pause_requested(self, task_id: str) -> None:
         if self.is_downloading and task_id == self._active_task_id:
@@ -1345,9 +1471,14 @@ class UniLoadV13Window(QMainWindow):
     def open_task_file(self, task_id: str) -> None:
         """Open a completed downloaded file with its default Windows application."""
         task = self.downloads_table.get_task(task_id) or self.manager.get_task(task_id)
-        if task is None or task.target_path is None:
+        if task is None:
             return
-        if not task.target_path.is_file():
+        is_finished = task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}
+        has_file = task.target_path is not None and task.target_path.is_file()
+        if task.target_path is None or not (is_finished or has_file):
+            self._show_status_message(tr("main.no_file"))
+            return
+        if not has_file:
             messages.warning(
                 self,
                 tr("main.file_missing_title"),
@@ -1546,6 +1677,7 @@ class UniLoadV13Window(QMainWindow):
 
     def _end(self, event: QCloseEvent) -> None:
         self._taskbar.release()
+        self._awake.hold(False)
         if self._owns_manager:
             self.manager.close()
         event.accept()
@@ -1596,13 +1728,25 @@ def _install_crash_handlers() -> None:
 def _acquire_single_instance_lock() -> QLockFile | None:
     """Return a held lock, or None when another UniLoad Pro instance already runs.
 
+    Raises OSError if the lock file cannot be made at all.
+
     Two instances would share one database and staging folder: the second one would mark
     the first one's running downloads as interrupted at startup.
     """
-    lock = QLockFile(str(get_local_data_dir() / _LOCK_FILE_NAME))
+    path = get_local_data_dir() / _LOCK_FILE_NAME
+    lock = QLockFile(str(path))
     lock.setStaleLockTime(0)  # Stale only if the owning process is gone (crash)
     if lock.tryLock(100):
         return lock
+    if lock.error() is QLockFile.LockError.LockFailedError and not lock.getLockInfo()[0]:
+        # A power cut leaves the file empty, and Qt cannot tell that its owner is gone.
+        # Windows does not delete the file of a program that runs.
+        with suppress(OSError):
+            path.unlink()
+        if lock.tryLock(100):
+            return lock
+    if lock.error() is not QLockFile.LockError.LockFailedError:
+        raise PermissionError(tr("main.data_folder_failed", path=path.parent))
     return None
 
 
@@ -1672,7 +1816,13 @@ def run_v13_ui() -> int:
     # Until the stored choice is read, speak the language of Windows
     set_language(detect_windows_language())
 
-    instance_lock = _acquire_single_instance_lock()
+    try:
+        instance_lock = _acquire_single_instance_lock()
+    except OSError as exc:
+        logger.error("The lock file cannot be made: %s", exc)
+        install_qt_translator(app, active_language())
+        messages.critical(None, APP_NAME, tr("main.start_failed", reason=str(exc)))
+        return 1
     if instance_lock is None:
         install_qt_translator(app, active_language())
         messages.warning(None, APP_NAME, tr("main.already_running"))

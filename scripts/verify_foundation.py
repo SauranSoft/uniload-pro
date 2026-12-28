@@ -284,12 +284,13 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
         MediaEngine,
         TurboEngine,
         build_ytdlp_format_selector,
+        quality_limit,
     )
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.3.0":
-        errors.append(f"Ожидалась версия 15.3.0, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "15.3.1":
+        errors.append(f"Ожидалась версия 15.3.1, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:
@@ -317,7 +318,7 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     if storage.classify_media_category("setup.exe") != models.MediaCategory.FILE:
         errors.append("Прочие файлы не направляются в категорию FILE.")
 
-    if "height<=720" not in build_ytdlp_format_selector("video", "720p"):
+    if quality_limit("720p") != 720 or "bestaudio" not in build_ytdlp_format_selector("video"):
         errors.append("Нарушен селектор качества 720p в MediaEngine.")
 
     ctx = models.RequestContext(cookies={"sid": "1"}, referer="https://example.com")

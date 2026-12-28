@@ -7,19 +7,23 @@ import hashlib
 
 from uniload_core.components import detect_windows_arch
 from uniload_core.config import FFMPEG_PINS_BY_ARCH
-from uniload_core.engines.media_engine import build_ytdlp_format_selector
+from uniload_core.engines.media_engine import build_ytdlp_format_selector, quality_limit
 from uniload_core.inspector import parse_server_checksum
 
 
-def test_ytdlp_format_selector_respects_720p_and_custom_id() -> None:
-    assert "height<=720" in build_ytdlp_format_selector("video", "720p")
-    assert "height<=1080" in build_ytdlp_format_selector("video", "1080p (Full HD)")
-    assert "height<=2160" in build_ytdlp_format_selector("video", "4K (Ultra HD)")
-    assert build_ytdlp_format_selector("audio", "MP3 (320k)") == "bestaudio/best"
-    assert (
-        build_ytdlp_format_selector("video", "Максимальное", selected_format_id="248")
-        == "248+bestaudio/248/best"
-    )
+def test_ytdlp_format_selector_respects_custom_id() -> None:
+    assert build_ytdlp_format_selector("video") == "bestvideo+bestaudio/best"
+    assert build_ytdlp_format_selector("audio") == "bestaudio/best"
+    chosen = build_ytdlp_format_selector("video", "248")
+    assert chosen == "248+bestaudio/248/bestvideo+bestaudio/best"
+
+
+def test_the_quality_label_gives_the_limit() -> None:
+    assert quality_limit("720p") == 720
+    assert quality_limit("1080p (Full HD)") == 1080
+    assert quality_limit("240p 60fps (MP4) — ~18 MB") == 240
+    assert quality_limit("4K (Ultra HD)") == 2160
+    assert quality_limit("Максимальное") is None
 
 
 def test_ffmpeg_sources_are_pinned_with_sha256() -> None:

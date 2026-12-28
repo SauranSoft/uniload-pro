@@ -110,5 +110,5 @@ def test_load_urls_from_text_file_handles_utf8_bom(tmp_path: Path) -> None:
         b"   \r\n"
         b"https://youtu.be/test123\r\n"
     )
-    urls = load_urls_from_text_file(txt_file)
+    urls = load_urls_from_text_file(txt_file).urls
     assert urls == ["https://example.com/a.zip", "https://youtu.be/test123"]

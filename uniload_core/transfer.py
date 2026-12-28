@@ -7,12 +7,14 @@ and stops at the next check. Nothing here depends on the interface.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from typing import Final
 
 PercentCallback = Callable[[int], None]
 # Signatures and manifests are tiny: a bar jumping 0-100 for each of them only distracts
 _MIN_REPORTED_BYTES: Final[int] = 1024 * 1024
+_CANCEL_POLL_SEC: Final[float] = 0.1
 
 
 class TransferCancelledError(Exception):
@@ -28,8 +30,12 @@ class TransferMonitor:
         on_percent: PercentCallback | None = None,
         on_finalize: Callable[[], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        is_paused: Callable[[], bool] | None = None,
+        wait_for_internet: Callable[[BaseException], bool] | None = None,
     ) -> None:
         self._should_cancel = should_cancel
+        self._is_paused = is_paused
+        self._wait_for_internet = wait_for_internet
         self._on_percent = on_percent
         self._on_finalize = on_finalize
         self._lock = threading.Lock()
@@ -64,6 +70,28 @@ class TransferMonitor:
         if percent != self._last_percent:
             self._last_percent = percent
             self._on_percent(percent)
+
+    @property
+    def is_paused(self) -> bool:
+        """Tell if the user has paused the download this transfer belongs to."""
+        return self._is_paused is not None and self._is_paused()
+
+    def wait_while_paused(self) -> None:
+        """Return when the user goes on; raise TransferCancelledError on Cancel."""
+        while self.is_paused:
+            self.check()
+            time.sleep(_CANCEL_POLL_SEC)
+        self.check()
+
+    def pause_after(self, exc: BaseException, seconds: float) -> bool:
+        """Wait after a break; True if the internet was missing and the break does not count."""
+        if self._wait_for_internet is not None and self._wait_for_internet(exc):
+            return True
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            self.check()
+            time.sleep(min(left, _CANCEL_POLL_SEC))
+        return False
 
     def finalize(self) -> None:
         """Last chance to cancel; from here on files are replaced and must not be cut off."""

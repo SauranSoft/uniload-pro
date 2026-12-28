@@ -77,6 +77,10 @@ class InsufficientDiskSpaceError(StorageError):
     """Raised when the target volume lacks free space for safe download and assembly."""
 
 
+class FolderUnavailableError(StorageError):
+    """Raised when the download folder is missing or does not accept files."""
+
+
 def is_disk_full(exc: BaseException) -> bool:
     """True if a file could not be written because the disk is full."""
     return isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT}
@@ -298,8 +302,21 @@ def ensure_category_root_dir(paths: AppPaths, category: MediaCategory) -> Path:
     try:
         root_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise StorageError(tr("storage.error.folder_unavailable", path=root_dir)) from exc
+        raise FolderUnavailableError(
+            tr("storage.error.folder_unavailable", path=root_dir)
+        ) from exc
     return root_dir
+
+
+def unreachable_folder(folders: Iterable[Path | None]) -> Path | None:
+    """Return the first of the user's folders whose disk is not connected.
+
+    A folder that is only missing on its disk is created with the next download.
+    """
+    for folder in folders:
+        if folder is not None and not folder.exists() and not Path(folder.anchor).exists():
+            return folder
+    return None
 
 
 def write_test_file(folder: Path) -> None:
@@ -320,7 +337,7 @@ def ensure_folder_writable(folder: Path) -> None:
         if is_disk_full(exc):
             raise InsufficientDiskSpaceError(tr("core.disk.full")) from exc
         logger.warning("No write access to %s: %s", folder, exc)
-        raise StorageError(tr("storage.error.read_only", path=folder)) from exc
+        raise FolderUnavailableError(tr("storage.error.read_only", path=folder)) from exc
 
 
 def prepare_target_directory(
@@ -336,7 +353,7 @@ def prepare_target_directory(
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise StorageError(tr("storage.error.read_only", path=root_dir)) from exc
+        raise FolderUnavailableError(tr("storage.error.read_only", path=root_dir)) from exc
     ensure_folder_writable(target_dir)
     return target_dir
 

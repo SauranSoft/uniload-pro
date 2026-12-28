@@ -475,6 +475,7 @@ class LiveStreamError(yt_dlp.utils.DownloadError):
 EntryErrorHandler = Callable[[int | None, str, Exception], bool]
 # (finished file in the temporary folder, wanted place) -> where it is now
 FileMover = Callable[[Path, Path], Path]
+BeforeVideo = Callable[[yt_dlp.YoutubeDL, dict[str, Any]], None]
 
 
 class GuardedYoutubeDL(yt_dlp.YoutubeDL):
@@ -487,8 +488,10 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
         enforce_ssrf: bool,
         on_entry_error: EntryErrorHandler | None = None,
         move_file: FileMover | None = None,
+        before_video: BeforeVideo | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        self._uniload_before_video = before_video
         self._uniload_sleep = sleep
         self._uniload_enforce = enforce_ssrf
         self._uniload_move_file = move_file
@@ -525,6 +528,12 @@ class GuardedYoutubeDL(yt_dlp.YoutubeDL):
             except (yt_dlp.utils.DownloadError, yt_dlp.utils.UnavailableVideoError) as exc:
                 if not handler(extra_info.get("playlist_index"), entry_label(ie_result), exc):
                     return None
+
+    def process_info(self, info_dict: Any) -> Any:
+        """Let the engine look at a chosen video before yt-dlp finds that its file exists."""
+        if self._uniload_before_video is not None:
+            self._uniload_before_video(self, info_dict)
+        return super().process_info(info_dict)
 
     def dl(self, name: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
         """Remember which session downloads, for the check of the playlist."""
@@ -599,6 +608,7 @@ def open_youtube_dl(
     proxy: str | None = None,
     on_entry_error: EntryErrorHandler | None = None,
     move_file: FileMover | None = None,
+    before_video: BeforeVideo | None = None,
     sleep: Callable[[float], None] = time.sleep,
     processes: ProcessGroup | None = None,
 ) -> Iterator[GuardedYoutubeDL]:
@@ -614,6 +624,7 @@ def open_youtube_dl(
         enforce_ssrf=enforce_ssrf,
         on_entry_error=on_entry_error,
         move_file=move_file,
+        before_video=before_video,
         sleep=sleep,
     ) as ydl:
         _current.processes = processes

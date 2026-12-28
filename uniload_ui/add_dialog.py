@@ -467,10 +467,13 @@ class AddDownloadDialog(QDialog):
                     ),
                 )
             )
-            matching = [fmt for fmt in self._probe.formats if fmt.category == target_cat]
-            if matching:
+            # Whatever the site has, the sound is saved as MP3 or WAV
+            videos = [
+                fmt for fmt in self._probe.formats if fmt.category is MediaCategory.VIDEO
+            ]
+            if videos and not is_audio:
                 self.combo_format.addItem(tr("add.best_auto"), None)
-                for fmt in matching:
+                for fmt in videos:
                     self.combo_format.addItem(_format_option_text(fmt), fmt.format_id)
                 return
 

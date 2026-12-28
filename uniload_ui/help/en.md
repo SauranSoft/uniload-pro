@@ -44,7 +44,7 @@ If the server publishes a checksum for the file, the program compares the downlo
 - Video — video with sound, saved as MP4;
 - Audio — sound only: MP3 at 320 or 192 kbit/s, or uncompressed WAV, as chosen in the quality list.
 
-The Quality from the server list shows the options the site offers. Best picks the best available one. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded. Private and removed videos are skipped and listed with the reasons at the end. The list stays in the download details. If the site stops answering, the playlist stops; Download again continues it.
+For a video, the Quality from the server list shows the sizes the site offers. The size of a vertical video is its width. Best picks the best available one. If the folder already has the video in another quality, the new one is saved next to it with the size in its name: `Clip [id] 480p.mp4`. If the link points to a playlist, the number of videos is shown next to the title: all of them will be downloaded. Private and removed videos are skipped and listed with the reasons at the end. The list stays in the download details. If the site stops answering, the playlist stops; Download again continues it.
 
 Live streams are not recorded. Try again when the stream is over and the site has saved it.
 
@@ -61,7 +61,9 @@ The file must have:
 
 - one link per line (empty lines, and lines that start with `#`, are skipped, so you can keep notes);
 - UTF-8 (Notepad's default), UTF-16 or Windows-1251 encoding;
-- no more than 5,000 links and 5 MB.
+- no more than 5,000 links and 5 MB. If there are more links, the program tells how many were left out.
+
+Lines without a link are skipped, and a link inside a line of text is found. Repeated links and links that already wait in the queue are not added again. The program tells how many lines it has skipped when the list starts.
 
 All links appear in the table at once as Waiting and are downloaded one after another. If another download is running, the list waits behind it. At the end the program shows a report: how many were downloaded, how many were skipped (they were already on disk), and how many failed.
 
@@ -79,7 +81,11 @@ If 50 MB or more has been downloaded, the program asks before Cancel and Start o
 
 **The queue.** Files are downloaded one at a time. You can add a link or a list at any moment; it goes to the end of the queue. Download again also puts an entry into the queue while a download is running. Remove from list (Delete) takes out a single Waiting entry. Download → Cancel all waiting… stops everything that has not started, and the current file is downloaded to the end. Pause holds the queue too.
 
-The queue is kept when you exit and after a crash. At the next start the program asks whether to continue and tells the number of links. If you answer No, the links stay in the table and the Resume button starts them later.
+If the download folder is unavailable or the disk is full, the queue stops and the program tells why. The links stay in the list: connect the drive or free some space, then press Resume.
+
+While a file is being downloaded, the computer does not go to sleep by itself. During a pause and after the end of the queue the usual Windows settings apply. The screen turns off as always.
+
+The queue is kept when you exit and after a crash. At the next start the program asks whether to continue and tells the number of links. If you answer No, all links, including the interrupted ones, stay in the table and the Resume button starts them later.
 
 **Was a download interrupted** by a lost connection, a refusal by the server or closing the program? Nothing that was downloaded is lost: see [If a download was interrupted](#resume).
 
@@ -203,7 +209,7 @@ Tools → Settings… → Downloads. Here you set the number of threads per file
 - For video sites the program uses no more than 16 threads.
 - Google Drive, Mega, Yandex Disk and Cloud Mail.ru always download over a single thread.
 
-Settings cannot be changed while a download is running.
+Settings can be changed during a download too. The new number of threads counts from the next file.
 
 ## Settings: folders
 <!-- id: settings-folders -->
@@ -219,7 +225,9 @@ The program does not let you choose:
 - the folder where UniLoad Pro keeps its own data;
 - a folder on a drive that is disconnected or write-protected.
 
-If the drive with the chosen folder is disconnected (an external drive, for example), the program tells you when a download starts. Connect the drive or choose another folder.
+A new folder counts from the next file. The current file goes to the previous one.
+
+If the drive with the chosen folder is disconnected (an external drive, for example), the program tells you at its start and when a download starts. Connect the drive or choose another folder.
 
 ## Settings: updates
 <!-- id: settings-updates -->

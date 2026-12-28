@@ -89,7 +89,7 @@ def test_batch_report_names_playlists_with_gaps(
     window: UniLoadV13Window, shown: list[tuple[str, str]]
 ) -> None:
     window._summary = BatchSummary(success=2, partial=1)
-    window._report_queue(None)
+    window._report_queue()
     ((title, text),) = shown
     assert title == tr("main.queue.with_errors")
     assert text.endswith(tr("main.queue.partial", count=1))
@@ -287,7 +287,7 @@ def test_a_file_of_unknown_size_is_no_error(
     window._on_single_finished(task)
     assert shown == []
     window._summary = BatchSummary(success=1, unverified=1)
-    window._report_queue(None)
+    window._report_queue()
     assert [title for title, _text in shown] == [tr("main.queue.done")]
     assert shown[0][1].endswith(tr("main.queue.unverified", count=1))
 

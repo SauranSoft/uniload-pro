@@ -19,9 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from curl_cffi.curl import CurlError
 from curl_cffi.requests import Session
 
 from uniload_core.config import (
+    BASE_RETRY_DELAY_SEC,
     DEFAULT_CONFIG,
     DENO_PINNED_VERSION,
     DENO_PINS_BY_ARCH,
@@ -31,10 +33,12 @@ from uniload_core.config import (
     MAX_DENO_BINARY_BYTES,
     MAX_FFMPEG_ARCHIVE_BYTES,
     MAX_FFMPEG_BINARY_BYTES,
+    MAX_RETRIES,
     CoreConfig,
     FfmpegPin,
 )
 from uniload_core.error_text import describe_error
+from uniload_core.file_marks import parse_content_range
 from uniload_core.i18n import tr
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
@@ -144,6 +148,10 @@ def find_ffmpeg_pair(bin_dir: Path) -> tuple[Path, Path] | None:
     return None
 
 
+class _PausedError(Exception):
+    """The connection was closed on purpose; the rest is requested when the user goes on."""
+
+
 def _stream_download_verified(
     session: Session,
     url: str,
@@ -155,12 +163,64 @@ def _stream_download_verified(
     allow_private_ips: bool,
     monitor: TransferMonitor | None = None,
 ) -> int:
-    """Download a binary artifact with strict redirect validation and size ceiling."""
+    """Download a binary artifact with strict redirect validation and size ceiling.
+
+    After a break it goes on from the same place, always from the first address: those of the
+    storage servers behind it expire. The callers check the hash or the signature of the
+    whole file, so pieces of two versions cannot pass.
+    """
+    watch = monitor or TransferMonitor()
+    dest_file.unlink(missing_ok=True)
+    failures = 0
+    while True:
+        watch.wait_while_paused()
+        saved = dest_file.stat().st_size if dest_file.exists() else 0
+        try:
+            return _receive(
+                session,
+                url,
+                dest_file,
+                saved,
+                max_bytes=max_bytes,
+                timeout=timeout,
+                max_redirects=max_redirects,
+                allow_private_ips=allow_private_ips,
+                monitor=watch,
+            )
+        except _PausedError:
+            continue
+        except CurlError as exc:
+            size = dest_file.stat().st_size if dest_file.exists() else 0
+            # Without any data the address is simply not reachable; the caller tells that
+            if not size:
+                raise
+            failures = 1 if size > saved else failures + 1
+            if failures >= MAX_RETRIES:
+                raise
+            logger.info("The download broke off at %d bytes, going on: %s", size, exc)
+            if watch.pause_after(exc, BASE_RETRY_DELAY_SEC * 2 ** (failures - 1)):
+                failures = 0
+
+
+def _receive(
+    session: Session,
+    url: str,
+    dest_file: Path,
+    saved: int,
+    *,
+    max_bytes: int,
+    timeout: float,
+    max_redirects: int,
+    allow_private_ips: bool,
+    monitor: TransferMonitor,
+) -> int:
+    """Request the file, or what is missing of it, once; return the size of the whole file."""
     current_url = validate_url(url, allow_private_ips=allow_private_ips, resolve_dns=False)
+    # What is saved is unpacked, so the rest must not come compressed
+    headers = {"Range": f"bytes={saved}-", "Accept-Encoding": "identity"} if saved else None
 
     for _ in range(max_redirects + 1):
-        if monitor is not None:
-            monitor.check()
+        monitor.check()
         proxy = system_proxy(current_url)
         current_url, pins = prepare_request_target(
             current_url, allow_private_ips=allow_private_ips, via_proxy=proxy is not None
@@ -169,6 +229,7 @@ def _stream_download_verified(
         with session.stream(
             "GET",
             current_url,
+            headers=headers,
             allow_redirects=False,
             timeout=timeout,
             verify=True,
@@ -186,13 +247,17 @@ def _stream_download_verified(
                 )
                 continue
 
-            if resp.status_code != 200:
+            piece = parse_content_range(resp.headers.get("content-range"))
+            if saved and resp.status_code == 206 and piece is not None and piece.first == saved:
+                written, total = saved, piece.total
+            elif resp.status_code == 200:
+                written = 0
+                length = str(resp.headers.get("content-length") or "")
+                total = int(length) if length.isascii() and length.isdigit() else None
+            else:
                 raise ComponentError(tr("core.component.http_status", status=resp.status_code))
 
-            length = str(resp.headers.get("content-length") or "")
-            total = int(length) if length.isascii() and length.isdigit() else None
-            written = 0
-            with dest_file.open("wb") as out_fh:
+            with dest_file.open("ab" if written else "wb") as out_fh:
                 for chunk in resp.iter_content():
                     if not chunk:
                         continue
@@ -200,8 +265,10 @@ def _stream_download_verified(
                     if written > max_bytes:
                         raise ComponentError(tr("core.component.archive_too_large"))
                     out_fh.write(chunk)
-                    if monitor is not None:
-                        monitor.report(written, total)
+                    monitor.report(written, total)
+                    if monitor.is_paused and total is not None and written < total:
+                        # An open connection would go on filling the memory
+                        raise _PausedError
             return written
 
     raise ComponentError(tr("core.component.too_many_redirects"))
