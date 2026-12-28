@@ -253,7 +253,7 @@ def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> No
     texts = [label.text() for label in dialog.findChildren(type(dialog.lbl_version))]
     assert any("Саурансофт" in text for text in texts)
     assert any("LGPL-3.0" in text for text in texts)
-    assert "«Загрузка»" in dialog.whats_new.toPlainText()
+    assert "15.3.0" in dialog.whats_new.toPlainText()
     assert (find_licenses_dir() / "QT_LGPL_NOTICE.txt").is_file()
 
 

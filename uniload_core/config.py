@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final
 
 APP_NAME: Final[str] = "UniLoad Pro"
-APP_VERSION_NUMBER: Final[str] = "15.2.2"
+APP_VERSION_NUMBER: Final[str] = "15.3.0"
 # "beta.1", "rc.1", or "" for the final release
 APP_PRERELEASE: Final[str] = ""
 APP_FULL_VERSION: Final[str] = APP_VERSION_NUMBER + (f"-{APP_PRERELEASE}" if APP_PRERELEASE else "")
@@ -168,19 +168,19 @@ FFMPEG_PINS_BY_ARCH: Final[dict[str, tuple[FfmpegPin, ...]]] = {
 
 # Pinned Deno (JavaScript runtime yt-dlp uses for YouTube). Same rule as FFmpeg: the
 # SHA-256 is part of the program; these values match the .sha256sum files Deno publishes.
-DENO_PINNED_VERSION: Final[str] = "2.9.9"
-_DENO_RELEASE_BASE: Final[str] = "https://github.com/denoland/deno/releases/download/v2.9.9"
+DENO_PINNED_VERSION: Final[str] = "2.9.10"
+_DENO_RELEASE_BASE: Final[str] = "https://github.com/denoland/deno/releases/download/v2.9.10"
 DENO_PINS_BY_ARCH: Final[dict[str, tuple[FfmpegPin, ...]]] = {
     "amd64": (
         FfmpegPin(
             url=f"{_DENO_RELEASE_BASE}/deno-x86_64-pc-windows-msvc.zip",
-            sha256="efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade",
+            sha256="a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
         ),
     ),
     "arm64": (
         FfmpegPin(
             url=f"{_DENO_RELEASE_BASE}/deno-aarch64-pc-windows-msvc.zip",
-            sha256="ff26a561821d20dde72a982a69d5db2dfc70cec75abdfdf620666f4f076d9d41",
+            sha256="e596785f62cff5b634258f31b09bb13dc4ed5d545e8a6daad387d48821ca009f",
         ),
     ),
 }
