@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterable
-from itertools import groupby, pairwise
+from itertools import groupby
 from typing import Final, NamedTuple
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
@@ -59,6 +61,11 @@ _HEADER_KEYS: Final[tuple[str, ...]] = (
     "table.col.source",
 )
 
+# The speed changes all the time and only a running download has one
+SORT_COLUMNS: Final[tuple[int, ...]] = (
+    COL_NAME, COL_STATUS, COL_PROGRESS, COL_SIZE, COL_SOURCE,
+)
+
 # These columns are as wide as their longest text
 _CONTENT_COLUMNS: Final[tuple[int, ...]] = (COL_STATUS, COL_SIZE, COL_SPEED, COL_SOURCE)
 # The name column takes the spare width but never gets narrower than this (at 100 % text)
@@ -79,6 +86,11 @@ ACTIVE_STATUSES: Final[frozenset[TaskStatus]] = frozenset(
 )
 
 
+def column_title(column: int) -> str:
+    """Name a column of the list."""
+    return tr(_HEADER_KEYS[column])
+
+
 def retry_label(saved: SavedData) -> str:
     """Name the command that goes on with an unfinished download."""
     finished = saved is SavedData.FINISHED
@@ -92,6 +104,28 @@ def _compute_task_percent(task: DownloadTask) -> int:
     if task.total_bytes and task.total_bytes > 0:
         return max(0, min(100, int((task.downloaded_bytes * 100) / task.total_bytes)))
     return 0
+
+
+def _natural_key(text: str) -> list[tuple[int, int, str]]:
+    """Order names as Explorer does: file2 comes before file10."""
+    pieces = re.split(r"([0-9]+)", text.casefold())
+    return [(0, int(p), "") if i % 2 else (1, 0, p) for i, p in enumerate(pieces) if p]
+
+
+def _longest_in_order(places: list[int]) -> set[int]:
+    """Return the most of these places that already stand in ascending order."""
+    ends: list[int] = []  # The smallest end of an ascending run of each length
+    lengths = []
+    for place in places:
+        length = bisect_left(ends, place)
+        ends[length : length + 1] = [place]
+        lengths.append(length)
+    wanted, chosen = len(ends) - 1, set()
+    for place, length in zip(reversed(places), reversed(lengths), strict=True):
+        if length == wanted:
+            chosen.add(place)
+            wanted -= 1
+    return chosen
 
 
 def _take_over(task: DownloadTask, snapshot: ProgressSnapshot) -> None:
@@ -245,6 +279,7 @@ class DownloadsTable(QTableWidget):
     copy_sha256_requested = Signal(str)
     copy_url_requested = Signal(str)
     delete_requested = Signal(str)
+    sort_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(0, len(_HEADER_KEYS), parent)
@@ -257,8 +292,10 @@ class DownloadsTable(QTableWidget):
         self._shown: dict[str, _Row] = {}
         self._changing_rows = False
         self._active_filter: TreeFilterKey = TreeFilterKey.ALL
+        # Column and whether it is descending; None: in the order of adding, newest first
+        self._sort: tuple[int, bool] | None = None
         self._mono_font = create_mono_font(9)
-        # Set by the window: a second download cannot start while one is running
+        # Set by the window: some commands are not for the queue and wait until it is done
         self.busy = False
         # Set by the window: what an unfinished download has left
         self.saved_data: Callable[[str], SavedData] = lambda _task_id: SavedData.NONE
@@ -290,6 +327,8 @@ class DownloadsTable(QTableWidget):
             header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
             self.setColumnWidth(COL_PROGRESS, scaled(130))
             header.sectionResized.connect(self._on_section_resized)
+            header.setSectionsClickable(True)
+            header.sectionClicked.connect(self._on_header_clicked)
 
         self.setItemDelegateForColumn(COL_PROGRESS, ProgressBarDelegate(self))
 
@@ -363,6 +402,85 @@ class DownloadsTable(QTableWidget):
         self._active_filter = filter_key
         self._show_rows(new_filter=True)
 
+    def select_task(self, task_id: str) -> None:
+        """Make the row of a download the current one, if the filter shows it."""
+        if task_id in self._shown and task_id != self.selected_task_id:
+            column = max(COL_NAME, self.currentColumn())
+            self.setCurrentCell(self._row_ids.index(task_id), column)
+
+    @property
+    def sort_order(self) -> tuple[int, bool] | None:
+        """Return the column of the sorting and whether it is descending."""
+        return self._sort
+
+    def set_sort_order(self, order: tuple[int, bool] | None) -> None:
+        """Sort the list by a column; None brings back the order of adding."""
+        self._sort = order
+        header = self.horizontalHeader()
+        header.setSortIndicatorShown(order is not None)
+        if order is not None:
+            is_descending = order[1]
+            header.setSortIndicator(
+                order[0],
+                Qt.SortOrder.DescendingOrder if is_descending else Qt.SortOrder.AscendingOrder,
+            )
+        for column, key in enumerate(_HEADER_KEYS):
+            spoken = self.sort_text() if order and order[0] == column else tr(key)
+            item = self.horizontalHeaderItem(column)
+            if item is not None:
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, spoken)
+        self._show_rows()
+        self.scrollTo(self.currentIndex())
+        self.sort_changed.emit()
+
+    def sort_text(self) -> str:
+        """Name the sorting for a screen reader."""
+        if self._sort is None:
+            return tr("table.sort.added")
+        column, is_descending = self._sort
+        direction = tr("table.sort.descending" if is_descending else "table.sort.ascending")
+        return f"{tr(_HEADER_KEYS[column])}, {direction}"
+
+    def _on_header_clicked(self, column: int) -> None:
+        """Ascending, then descending, then the order of adding again."""
+        if column not in SORT_COLUMNS:
+            return
+        if self._sort == (column, False):
+            self.set_sort_order((column, True))
+        elif self._sort == (column, True):
+            self.set_sort_order(None)
+        else:
+            self.set_sort_order((column, False))
+
+    def _in_order(self, tasks: list[DownloadTask]) -> list[DownloadTask]:
+        if self._sort is None:
+            return tasks
+        column, is_descending = self._sort
+
+        def key(task: DownloadTask) -> object:
+            row = self._describe(task)
+            if column == COL_PROGRESS:
+                return row.percent
+            if column == COL_SIZE:
+                return task.total_bytes or task.downloaded_bytes
+            if column == COL_STATUS:
+                return status_display_label(row.status).casefold()
+            return _natural_key(row.name if column == COL_NAME else row.source)
+
+        return sorted(tasks, key=key, reverse=is_descending)  # type: ignore[arg-type]
+
+    @property
+    def tasks(self) -> list[DownloadTask]:
+        """Return all the downloads, also those that the filter hides."""
+        return self._all_tasks
+
+    def add_tasks(self, tasks: list[DownloadTask]) -> None:
+        """Put new downloads at the top; known ones take the places of their older records."""
+        newer = {task.task_id: task for task in tasks}
+        known = [newer.pop(task.task_id, task) for task in self._all_tasks]
+        added = sorted(newer.values(), key=lambda task: task.created_at, reverse=True)
+        self.set_tasks([*added, *known])
+
     def set_tasks(self, tasks: list[DownloadTask], *, select_task_id: str | None = None) -> None:
         """Show the history as it is now; the user stays at the same row."""
         self._all_tasks = list(tasks)
@@ -388,6 +506,13 @@ class DownloadsTable(QTableWidget):
             return
 
         _take_over(task, snapshot)
+        self.put_task(task)
+
+    def put_task(self, task: DownloadTask) -> None:
+        """Show the newest record of one download."""
+        tid = task.task_id
+        if task.status not in ACTIVE_STATUSES:
+            self._live.pop(tid, None)
         if tid not in self._task_map:
             self._all_tasks.insert(0, task)
         elif self._task_map[tid] is not task:
@@ -404,11 +529,14 @@ class DownloadsTable(QTableWidget):
         Rows are inserted and removed where the list has changed, so the current cell, the
         selection and the place on the screen stay with their rows.
         """
-        visible = [t for t in self._all_tasks if task_matches_filter(t, self._active_filter)]
+        visible = self._in_order(
+            [t for t in self._all_tasks if task_matches_filter(t, self._active_filter)]
+        )
         order = {task.task_id: row for row, task in enumerate(visible)}
         kept = [tid for tid in self._row_ids if tid in order]
-        if any(order[upper] > order[lower] for upper, lower in pairwise(kept)):
-            kept = []  # Rows never change places; if they do, all of them are made anew
+        # Rows that change places because of the sorting are removed and inserted again
+        in_place = _longest_in_order([order[tid] for tid in kept])
+        kept = [tid for tid in kept if order[tid] in in_place]
         staying = set(kept)
 
         current, row = self.selected_task_id, self.currentRow()
@@ -576,6 +704,7 @@ class DownloadsTable(QTableWidget):
         task_id: str = tid
         has_file = task.target_path is not None and task.target_path.is_file()
         is_active = task.status in ACTIVE_STATUSES
+        is_waiting = task.status is TaskStatus.PENDING
 
         menu = QMenu(self)
 
@@ -591,7 +720,7 @@ class DownloadsTable(QTableWidget):
 
         menu.addSeparator()
 
-        if is_active:
+        if is_active and not is_waiting:
             pause_label = (
                 tr("main.resume") if task.status == TaskStatus.PAUSED else tr("main.pause")
             )
@@ -604,7 +733,7 @@ class DownloadsTable(QTableWidget):
         saved = SavedData.NONE if is_active else self.saved_data(task_id)
         act_retry = menu.addAction(icon("restart"), retry_label(saved))
         if act_retry is not None:
-            act_retry.setEnabled(can_start)
+            act_retry.setEnabled(not is_active)
             act_retry.triggered.connect(lambda: self.retry_requested.emit(task_id))
 
         if saved is SavedData.FINISHED:
@@ -633,7 +762,7 @@ class DownloadsTable(QTableWidget):
 
         act_delete = menu.addAction(icon("trash"), tr("table.menu.delete") + "…")
         if act_delete is not None:
-            act_delete.setEnabled(not is_active)
+            act_delete.setEnabled(not is_active or is_waiting)
             act_delete.triggered.connect(lambda: self.delete_requested.emit(task_id))
 
         viewport = self.viewport()

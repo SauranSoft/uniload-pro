@@ -88,10 +88,11 @@ def test_complete_download_shows_no_message(
 def test_batch_report_names_playlists_with_gaps(
     window: UniLoadV13Window, shown: list[tuple[str, str]]
 ) -> None:
-    window._on_batch_finished(BatchSummary(success=2, partial=1))
+    window._summary = BatchSummary(success=2, partial=1)
+    window._report_queue(None)
     ((title, text),) = shown
-    assert title == tr("main.batch.with_errors")
-    assert text.endswith(tr("main.batch.partial", count=1))
+    assert title == tr("main.queue.with_errors")
+    assert text.endswith(tr("main.queue.partial", count=1))
 
 
 def test_recovered_history_is_announced(
@@ -210,7 +211,8 @@ IDLE = {
     "pause": False, "cancel": False, "restart": False,
     "menu pause": False, "menu cancel": False,
 }
-BUSY = {name: not state for name, state in IDLE.items()}
+# Links can be added at any time
+BUSY = {name: not state or name in {"link", "add", "import"} for name, state in IDLE.items()}
 
 
 def _start(window: UniLoadV13Window, site: str, kind: str) -> None:
@@ -243,9 +245,14 @@ def test_a_running_download_can_be_paused_and_cancelled(
     _until(lambda: live._active_downloaded > before)
 
     live.btn_cancel.click()
+    if kind == "batch":
+        first = live._active_task_id
+        _until(lambda: live._active_task_id != first)
+        assert _states(live) == BUSY
+        live.btn_cancel.click()
     _until(lambda: not live.is_downloading and live._active_worker is None)
     assert _states(live) == IDLE
-    assert live.manager.list_history()[0].status == TaskStatus.CANCELLED
+    assert {task.status for task in live.manager.list_history()} == {TaskStatus.CANCELLED}
 
 
 def test_a_download_can_be_started_over_and_ends_with_idle_buttons(
@@ -279,9 +286,10 @@ def test_a_file_of_unknown_size_is_no_error(
     window.manager.db.upsert_task(task)
     window._on_single_finished(task)
     assert shown == []
-    window._on_batch_finished(BatchSummary(success=1, unverified=1))
-    assert [title for title, _text in shown] == [tr("main.batch.done")]
-    assert shown[0][1].endswith(tr("main.batch.unverified", count=1))
+    window._summary = BatchSummary(success=1, unverified=1)
+    window._report_queue(None)
+    assert [title for title, _text in shown] == [tr("main.queue.done")]
+    assert shown[0][1].endswith(tr("main.queue.unverified", count=1))
 
 
 def test_closed_windows_leave_the_memory(

@@ -152,6 +152,8 @@ class DownloadTask:
     last_modified: str | None = None
     sha256: str | None = None
     error_message: str | None = None
+    # Place among the waiting downloads; the smallest one is next
+    queue_order: int | None = None
     context: RequestContext = field(default_factory=RequestContext)
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
@@ -168,9 +170,25 @@ class BatchSummary:
     partial: int = 0
     # Files among them whose size the server did not tell
     unverified: int = 0
+    cancelled_items: int = 0
     cancelled: bool = False
 
     @property
     def total(self) -> int:
         """Return total number of processed items."""
-        return self.success + self.skipped + self.failed
+        return self.success + self.skipped + self.failed + self.cancelled_items
+
+    def add(self, task: DownloadTask) -> None:
+        """Count one more finished download."""
+        has_note, is_file = bool(task.error_message), task.engine is EngineKind.TURBO
+        if task.status is TaskStatus.COMPLETED:
+            self.success += 1
+            self.partial += has_note and not is_file
+            self.unverified += has_note and is_file
+        elif task.status is TaskStatus.SKIPPED:
+            self.skipped += 1
+            self.partial += has_note
+        elif task.status is TaskStatus.CANCELLED:
+            self.cancelled_items += 1
+        else:
+            self.failed += 1

@@ -19,8 +19,11 @@ import pytest
 from uniload_core.config import CoreConfig
 from uniload_core.engines import DownloadController, TurboEngine
 from uniload_core.engines.staging import StagingFolder
+from uniload_core.i18n import tr
 from uniload_core.inspector import LinkInspector
+from uniload_core.manager import DownloadManager
 from uniload_core.models import DownloadTask, MediaCategory, TaskStatus
+from uniload_core.settings import AppSettings
 from uniload_core.storage import AppPaths, initialize_app_paths
 
 _RANGE_RE = re.compile(r"^bytes=(\d+)-(\d*)$")
@@ -31,6 +34,7 @@ class _ScenarioHandler(BaseHTTPRequestHandler):
 
     payload: ClassVar[bytes] = b""
     rate_limit_hits: ClassVar[int] = 0
+    short_hits: ClassVar[int] = 0
     lock: ClassVar[threading.Lock] = threading.Lock()
 
     def log_message(self, format: str, *args: object) -> None:
@@ -71,6 +75,26 @@ class _ScenarioHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if self.path.startswith("/short"):
+            # Announces twice as much as there is
+            _ScenarioHandler.short_hits += 1
+            self.send_response(200)
+            if self.path == "/short_ranges.bin":
+                self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(2 * len(data)))
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = True
+            return
+
+        if self.path == "/bad_length.bin":
+            self.send_response(200)
+            self.send_header("Content-Length", "abc")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -142,6 +166,7 @@ def http_server() -> Iterator[tuple[str, bytes]]:
     payload = os.urandom(1024 * 1024)  # 1 MiB deterministic random test payload
     _ScenarioHandler.payload = payload
     _ScenarioHandler.rate_limit_hits = 0
+    _ScenarioHandler.short_hits = 0
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ScenarioHandler)
     port = server.server_address[1]
@@ -422,3 +447,29 @@ def test_segment_layout_keeps_matching_parts_and_drops_others(tmp_path: Path) ->
     StagingFolder(staging).use_layout(16)
     assert not (staging / "part_00.dat").exists()
     assert (staging / "layout.json").read_text(encoding="utf-8") == '{"segments": 16}'
+
+
+@pytest.mark.parametrize("name", ["short.bin", "short_ranges.bin"])
+async def test_a_file_that_is_short_on_the_server_is_given_up_soon(
+    http_server: tuple[str, bytes], tmp_path: Path, name: str
+) -> None:
+    base_url, payload = http_server
+    # As many attempts as in the program, so that only the repeated end can stop it early
+    config = dataclasses.replace(_test_config(), threads=1, max_retries=5)
+    with DownloadManager(base_data_dir=tmp_path, config=config) as manager:
+        manager.apply_settings(AppSettings(threads=1, files_dir=tmp_path / "files"))
+        task = await manager.download_single(f"{base_url}/{name}")
+    assert task.status is TaskStatus.FAILED
+    message = tr("core.turbo.short_file", actual=len(payload), expected=2 * len(payload))
+    assert message in (task.error_message or "")
+    assert _ScenarioHandler.short_hits <= 5  # One of them checks the link
+
+
+async def test_a_faulty_length_is_explained(
+    http_server: tuple[str, bytes], tmp_path: Path
+) -> None:
+    base_url, _payload = http_server
+    with DownloadManager(base_data_dir=tmp_path, config=_test_config()) as manager:
+        task = await manager.download_single(f"{base_url}/bad_length.bin")
+    assert task.status is TaskStatus.FAILED
+    assert tr("net.bad_reply") in (task.error_message or "")

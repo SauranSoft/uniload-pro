@@ -133,6 +133,7 @@ def _take_over_row(task: DownloadTask, row: DownloadTask) -> None:
     task.target_path = row.target_path
     task.total_bytes = row.total_bytes
     task.last_modified = row.last_modified
+    task.queue_order = row.queue_order
     if row.status not in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
         task.downloaded_bytes = row.downloaded_bytes
 
@@ -173,7 +174,9 @@ class DownloadManager:
         }
         # Rows left "active" by a crash or forced close can never finish: mark them failed
         # (resumable) so their staging data is not pinned forever, then reclaim the rest.
-        active = self._db.get_active_task_ids()
+        waiting = {task.task_id for task in self._db.list_waiting()}
+        active = self._db.get_active_task_ids() - waiting
+        self._interrupted = active - finished
         interrupted = self._db.reconcile_interrupted_tasks()
         if interrupted:
             logger.info("Marked %d interrupted task(s) as failed/resumable.", interrupted)
@@ -640,27 +643,82 @@ class DownloadManager:
             if task.status == TaskStatus.CANCELLED or active_controller.is_cancelled:
                 summary.cancelled = True
                 break
-            if task.status == TaskStatus.COMPLETED:
-                summary.success += 1
-                is_file = task.engine is EngineKind.TURBO
-                summary.partial += bool(task.error_message) and not is_file
-                summary.unverified += bool(task.error_message) and is_file
-            elif task.status == TaskStatus.SKIPPED:
-                summary.skipped += 1
-                summary.partial += bool(task.error_message)
-            else:
-                summary.failed += 1
+            summary.add(task)
 
         return summary
+
+    # --- The queue --------------------------------------------------------------------------
+
+    def enqueue(
+        self,
+        urls: list[str],
+        *,
+        requested_mode: str = "video",
+        quality_label: str = QUALITY_BEST,
+        selected_format_id: str | None = None,
+    ) -> list[DownloadTask]:
+        """Write new downloads to the history as waiting, before any of them starts."""
+        tasks = [
+            DownloadTask(
+                url=complete_url(url.strip()),
+                requested_mode=requested_mode,
+                quality_label=quality_label,
+                selected_format_id=selected_format_id,
+            )
+            for url in urls
+        ]
+        self._db.enqueue(tasks)
+        return tasks
+
+    def enqueue_again(self, task_id: str) -> DownloadTask | None:
+        """Put a row of the history at the end of the queue; None if there is no such row."""
+        task = self.get_task(task_id)
+        if task is not None:
+            if task.status in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
+                task.downloaded_bytes = 0
+            self._db.enqueue([task])
+        return task
+
+    def return_to_queue(self, task_ids: list[str]) -> list[DownloadTask]:
+        """Let downloads that were stopped half way wait again, in their former places."""
+        tasks = [task for task in map(self.get_task, task_ids) if task is not None]
+        for task in tasks:
+            task.status = TaskStatus.PENDING
+            task.error_message = None
+        self._db.upsert_tasks(tasks)
+        return sorted(tasks, key=lambda task: (task.queue_order or 0, task.created_at))
+
+    def cancel_waiting(self, task_ids: list[str]) -> list[DownloadTask]:
+        """Take downloads out of the queue; they stay in the history as cancelled."""
+        found = (self.get_task(task_id) for task_id in task_ids)
+        tasks = [task for task in found if task and task.status is TaskStatus.PENDING]
+        for task in tasks:
+            task.status = TaskStatus.CANCELLED
+            task.error_message = tr("core.operation_cancelled")
+        self._db.upsert_tasks(tasks)
+        return tasks
+
+    def waiting_tasks(self) -> list[DownloadTask]:
+        """Return the downloads that wait in the queue, the next one first."""
+        try:
+            return self._db.list_waiting()
+        except sqlite3.Error as exc:
+            logger.error("The queue cannot be read: %s", exc)
+            return []
+
+    @property
+    def interrupted_task_ids(self) -> list[str]:
+        """Downloads that were running when the program ended without a normal exit."""
+        return sorted(self._interrupted)
 
     def list_history(
         self,
         *,
         status: TaskStatus | None = None,
         category: MediaCategory | None = None,
-        limit: int = 200,
+        limit: int | None = 200,
     ) -> list[DownloadTask]:
-        """Return persisted tasks for Explorer-style tree views.
+        """Return persisted tasks for Explorer-style tree views; a limit of None means all.
 
         If the file cannot be read, these are the rows that were returned last.
         """

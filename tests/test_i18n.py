@@ -81,7 +81,7 @@ def test_every_language_formats_every_key() -> None:
         "threads": 4, "size": 1, "total": 2, "downloaded": 1, "free": "1 MB",
         "success": 1, "skipped": 0, "failed": 0, "source": "s", "value": "1.0", "code": 7,
         "limit": 9,
-        "folder": "f", "ffmpeg": "yes", "deno": "yes",
+        "order": "o", "folder": "f", "ffmpeg": "yes", "deno": "yes",
     }  # fmt: skip
     for code in i18n.supported_languages():
         i18n.set_language(code)

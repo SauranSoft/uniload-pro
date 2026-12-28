@@ -26,7 +26,7 @@ from uniload_core.storage import retry_while_busy
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION: Final[int] = 2
+_SCHEMA_VERSION: Final[int] = 3
 # How long a change waits for another program that holds the file. The window waits too, and
 # nothing is lost: records that were not written are written later.
 _BUSY_TIMEOUT_MS: Final[int] = 1000
@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     sha256 TEXT,
     error_message TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    queue_order INTEGER
 );
 """
 
@@ -83,12 +84,12 @@ INSERT INTO tasks (
     task_id, url, final_url, engine, category, status, filename, site_key,
     target_path, staging_dir, quality_label, selected_format_id, requested_mode,
     total_bytes, downloaded_bytes, etag, last_modified, sha256, error_message,
-    created_at, updated_at
+    created_at, updated_at, queue_order
 ) VALUES (
     :task_id, :url, :final_url, :engine, :category, :status, :filename, :site_key,
     :target_path, :staging_dir, :quality_label, :selected_format_id, :requested_mode,
     :total_bytes, :downloaded_bytes, :etag, :last_modified, :sha256, :error_message,
-    :created_at, :updated_at
+    :created_at, :updated_at, :queue_order
 )
 ON CONFLICT(task_id) DO UPDATE SET
     url = excluded.url,
@@ -109,7 +110,8 @@ ON CONFLICT(task_id) DO UPDATE SET
     last_modified = excluded.last_modified,
     sha256 = excluded.sha256,
     error_message = excluded.error_message,
-    updated_at = excluded.updated_at;
+    updated_at = excluded.updated_at,
+    queue_order = excluded.queue_order;
 """
 
 _SQL_GET_TASK: Final[str] = "SELECT * FROM tasks WHERE task_id = ?;"
@@ -132,6 +134,10 @@ SELECT * FROM tasks
 WHERE status IN ('failed', 'cancelled')
   AND updated_at >= ?;
 """
+
+_SQL_WAITING_TASKS: Final[str] = "SELECT * FROM tasks WHERE status = 'pending';"
+
+_SQL_LAST_QUEUE_ORDER: Final[str] = "SELECT MAX(queue_order) FROM tasks;"
 
 _SQL_HAS_RECORDS: Final[str] = """
 SELECT EXISTS(SELECT 1 FROM tasks) OR EXISTS(SELECT 1 FROM settings);
@@ -217,6 +223,7 @@ def _row_of(task: DownloadTask) -> dict[str, Any]:
         "error_message": task.error_message,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
+        "queue_order": task.queue_order,
     }
     return {name: _storable(value) for name, value in values.items()}
 
@@ -271,6 +278,7 @@ class TaskDatabase:
         self.recovery: DatabaseRecovery | None = None
         self.damaged_copy: Path | None = None
         self._waiting: dict[str, dict[str, Any]] = {}
+        self._last_queue_order: int | None = None
         self._retry: threading.Timer | None = None
         self._closed = False
         self._lock = threading.RLock()
@@ -319,6 +327,9 @@ class TaskDatabase:
         conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS};")
         conn.execute(_SQL_CREATE_TASKS)
         conn.execute(_SQL_CREATE_SETTINGS)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks);")}
+        if "queue_order" not in columns:  # A file of a version before 15.3
+            conn.execute("ALTER TABLE tasks ADD COLUMN queue_order INTEGER;")
         for idx_sql in _SQL_CREATE_INDEXES:
             conn.execute(idx_sql)
         if conn.execute("PRAGMA user_version;").fetchone()[0] != _SCHEMA_VERSION:
@@ -482,6 +493,32 @@ class TaskDatabase:
             self._waiting[task.task_id] = _row_of(task)
             self._write_waiting()
 
+    def enqueue(self, tasks: list[DownloadTask]) -> None:
+        """Put downloads at the end of the queue, all of them in one change."""
+        with self._lock:
+            if self._last_queue_order is None:
+                try:
+                    last = self._conn.execute(_SQL_LAST_QUEUE_ORDER).fetchone()[0]
+                except sqlite3.Error as exc:
+                    logger.warning("The end of the queue is unknown: %s", exc)
+                    last = None
+                self._last_queue_order = _as_int(last) or 0
+            for task in tasks:
+                self._last_queue_order += 1
+                task.queue_order = self._last_queue_order
+                task.status = TaskStatus.PENDING
+                task.error_message = None
+            self.upsert_tasks(tasks)
+
+    def upsert_tasks(self, tasks: list[DownloadTask]) -> None:
+        """Insert or update several records in one change."""
+        now = utc_now_iso()
+        with self._lock:
+            for task in tasks:
+                task.updated_at = now
+                self._waiting[task.task_id] = _row_of(task)
+            self._write_waiting()
+
     def update_status(
         self, task_id: str, status: TaskStatus, *, error_message: str | None = None
     ) -> None:
@@ -497,10 +534,13 @@ class TaskDatabase:
         """Mark tasks left in an active state by a crash/close as failed (resumable).
 
         Must run at startup before any new download begins; otherwise such rows stay
-        "active" forever and their staging folders are never reclaimed.
+        "active" forever and their staging folders are never reclaimed. Downloads that wait
+        in the queue have not started and keep waiting.
         """
         with self._lock:
-            interrupted = self._active_rows()
+            interrupted = [
+                row for row in self._active_rows() if row["status"] != TaskStatus.PENDING.value
+            ]
             changes = {
                 "status": TaskStatus.FAILED.value,
                 "error_message": tr("core.db.interrupted"),
@@ -586,6 +626,7 @@ class TaskDatabase:
             error_message=row["error_message"],
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            queue_order=_as_int(row["queue_order"]),
         )
 
     def get_task(self, task_id: str) -> DownloadTask | None:
@@ -601,19 +642,30 @@ class TaskDatabase:
         *,
         status: TaskStatus | None = None,
         category: MediaCategory | None = None,
-        limit: int = 200,
+        limit: int | None = 200,
     ) -> list[DownloadTask]:
-        """Return tasks filtered by optional status and category, newest first."""
+        """Return tasks filtered by optional status and category, newest first.
+
+        A limit of None returns all of them.
+        """
         status_val = status.value if status is not None else None
         cat_val = category.value if category is not None else None
-        safe_limit = max(1, min(limit, 5000))
+        safe_limit = None if limit is None else max(1, limit)
         rows = self._select(
             _SQL_LIST_TASKS,
-            (status_val, status_val, cat_val, cat_val, safe_limit),
+            (status_val, status_val, cat_val, cat_val, -1 if safe_limit is None else safe_limit),
             lambda row: status_val in {None, row["status"]} and cat_val in {None, row["category"]},
         )
         rows.sort(key=lambda row: str(row["created_at"]), reverse=True)
         return [self._row_to_task(row) for row in rows[:safe_limit]]
+
+    def list_waiting(self) -> list[DownloadTask]:
+        """Return the downloads that wait in the queue, the next one first."""
+        rows = self._select(
+            _SQL_WAITING_TASKS, (), lambda row: row["status"] == TaskStatus.PENDING.value
+        )
+        tasks = [self._row_to_task(row) for row in rows]
+        return sorted(tasks, key=lambda task: (task.queue_order or 0, task.created_at))
 
     def get_active_task_ids(self) -> set[str]:
         """Return IDs of tasks whose staging directories must be preserved."""
