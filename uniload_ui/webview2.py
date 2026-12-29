@@ -567,7 +567,7 @@ class WebPage(BrowserPage):
         for action in waiting:
             action()
         if self._wanted_focus is not None and self.hasFocus():
-            controller.MoveFocus(self._wanted_focus)
+            self._move_focus(self._wanted_focus)
         self._wanted_focus = None
 
     def _set_up(self) -> None:
@@ -948,6 +948,12 @@ class WebPage(BrowserPage):
             args.Handled = True
             QTimer.singleShot(0, lambda: self.shortcut_pressed.emit(sequence))
 
+    def _move_focus(self, reason: int) -> None:
+        # Qt gives the focus to the page also while a dialog opens over its window; the engine
+        # refuses it in a disabled window. The page gets it again when the dialog closes
+        if _windll("user32").IsWindowEnabled(wintypes.HWND(int(self.window().winId()))):
+            self._controller.MoveFocus(reason)
+
     def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusInEvent(event)
         reason = {
@@ -957,7 +963,7 @@ class WebPage(BrowserPage):
         if self._controller is None:
             self._wanted_focus = reason
         elif not self._holds_keyboard():
-            self._controller.MoveFocus(reason)
+            self._move_focus(reason)
 
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusOutEvent(event)

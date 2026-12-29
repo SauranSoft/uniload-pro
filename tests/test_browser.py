@@ -6,6 +6,7 @@ import dataclasses
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import Qt
@@ -748,6 +749,21 @@ def test_missing_engine_is_explained(
     assert shown == [tr("browser.no_engine")]
     assert main_window._browser is None
     assert main_window.quick_url_input.text() == "example.com"
+
+
+@pytest.mark.parametrize("is_enabled", [True, False])
+def test_page_under_an_opening_dialog_leaves_the_focus_alone(
+    monkeypatch: pytest.MonkeyPatch, is_enabled: bool
+) -> None:
+    moved: list[int] = []
+    user32 = SimpleNamespace(IsWindowEnabled=lambda _handle: is_enabled)
+    monkeypatch.setattr(webview2, "_windll", lambda _name: user32)
+    page = SimpleNamespace(
+        window=lambda: SimpleNamespace(winId=lambda: 1),
+        _controller=SimpleNamespace(MoveFocus=moved.append),
+    )
+    webview2.WebPage._move_focus(page, 0)  # type: ignore[arg-type]
+    assert moved == ([0] if is_enabled else [])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="The engine is a part of Windows")
