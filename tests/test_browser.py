@@ -768,12 +768,14 @@ def test_closed_tab_stays_until_its_file_is_complete(window: BrowserWindow) -> N
     window.close_current_tab()
     assert window.tabs.count() == 1
     assert page.calls[-1] == ("rest",)
+    page.document_changed.emit()  # The empty page that comes instead
+    page.address_changed.emit("about:blank")
     ended: list[bool] = []
     window.released.connect(lambda: ended.append(True))
     window.close()
     assert window.is_in_use
     assert window.isHidden()
-    assert window.windowHandle().handle() is not None  # The engine draws into it
+    assert window.testAttribute(Qt.WidgetAttribute.WA_WState_Created)  # The engine needs it
     page.has_files = False
     page.files_ended.emit()
     assert not window.is_in_use

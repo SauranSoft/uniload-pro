@@ -72,11 +72,13 @@ class MediaWatch(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(_SETTLE_MS)
         self._timer.timeout.connect(self._ask_about_page)
-        page.document_changed.connect(self._on_document)
-        page.address_changed.connect(lambda _address: self._on_address())
-        page.frame_opened.connect(self._on_frame)
-        page.reply_seen.connect(self._on_reply)
-        page.playlist_read.connect(self._on_playlist)
+        self._connections = [
+            page.document_changed.connect(self._on_document),
+            page.address_changed.connect(lambda _address: self._on_address()),
+            page.frame_opened.connect(self._on_frame),
+            page.reply_seen.connect(self._on_reply),
+            page.playlist_read.connect(self._on_playlist),
+        ]
 
     @property
     def items(self) -> list[FoundMedia]:
@@ -101,6 +103,9 @@ class MediaWatch(QObject):
 
     def stop(self) -> None:
         """The tab is closing: nothing more is needed."""
+        for connection in self._connections:
+            QObject.disconnect(connection)
+        self._connections.clear()
         self._timer.stop()
         self._forget_all()
 
