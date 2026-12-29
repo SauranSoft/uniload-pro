@@ -773,6 +773,7 @@ def test_page_under_an_opening_dialog_leaves_the_focus_alone(
     page = SimpleNamespace(
         window=lambda: SimpleNamespace(winId=lambda: 1),
         _controller=SimpleNamespace(MoveFocus=moved.append),
+        _focus_timer=SimpleNamespace(start=lambda: None),
     )
     webview2.WebPage._move_focus(page, 0)  # type: ignore[arg-type]
     assert moved == ([0] if is_enabled else [])

@@ -113,6 +113,12 @@ _KEY_NAMES: Final[dict[int, str]] = {
 }
 # The engine reports a focus that it has just lost a little later; then the reader is told again
 _FOCUS_REMINDER_MS: Final[int] = 200
+# It is silent about a focus that comes back to an unchanged document, so the reader is told
+_DOCUMENT_REMINDER_MS: Final[int] = 400
+_DOCUMENT_WINDOW: Final[str] = "Chrome_RenderWidgetHostHWND"
+_NO_ELEMENT_HAS_FOCUS: Final[str] = "[null, document.body].includes(document.activeElement)"
+_EVENT_OBJECT_FOCUS: Final[int] = 0x8005
+_OBJID_CLIENT: Final[int] = -4
 
 
 class WebViewError(RuntimeError):
@@ -416,6 +422,8 @@ class WebPage(BrowserPage):
         self._document = 0  # Number of the document that the page shows
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
+        self._focus_timer = QTimer(self, singleShot=True, interval=_DOCUMENT_REMINDER_MS)
+        self._focus_timer.timeout.connect(self._remind_of_document)
         environment.add_page(int(self.winId()), self._on_controller)
 
     # Commands
@@ -536,6 +544,7 @@ class WebPage(BrowserPage):
 
     def shut_down(self) -> None:
         self._is_shut_down = True
+        self._focus_timer.stop()
         self._find = None
         self._when_ready.clear()
         for transfer in self._transfers:
@@ -824,6 +833,8 @@ class WebPage(BrowserPage):
         if not args.IsSuccess and status not in _NOT_FAILURES:
             logger.info("A page did not open: status %d.", status)
             self.load_failed.emit(self._target)
+        if not args.IsSuccess and self.hasFocus():  # The old document stays
+            self._focus_timer.start()
 
     def _set_loading(self, is_loading: bool) -> None:
         self.is_loading = is_loading
@@ -925,6 +936,45 @@ class WebPage(BrowserPage):
         if widget is not None and widget is not self and not self._holds_keyboard():
             QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Focus))
 
+    def _remind_of_document(self) -> None:
+        """Tell a screen reader that the keyboard is in the document.
+
+        Without this the reader stays at the empty widget around the page and says nothing
+        while the user presses the arrows.
+        """
+        if not QAccessible.isActive() or self._core is None or self.is_loading:
+            return
+
+        def on_answer(code: int, answer: str | None) -> None:
+            # A focused field or link is a better place than the document around it
+            if code >= 0 and answer == "true" and self._holds_keyboard():
+                window = self._document_window()
+                if window is not None:
+                    _windll("user32").NotifyWinEvent(
+                        _EVENT_OBJECT_FOCUS, wintypes.HWND(window), _OBJID_CLIENT, 0
+                    )
+
+        handler = _handler("ICoreWebView2ExecuteScriptCompletedHandler", on_answer)
+        self._core.ExecuteScript(_NO_ELEMENT_HAS_FOCUS, handler)
+
+    def _document_window(self) -> int | None:
+        """Return the window in which the engine shows the document to screen readers."""
+        if sys.platform != "win32":
+            return None
+        user32 = _windll("user32")
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(window: int, _data: int) -> bool:
+            name = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(wintypes.HWND(window), name, len(name))
+            if name.value == _DOCUMENT_WINDOW and user32.IsWindowVisible(wintypes.HWND(window)):
+                found.append(window)
+            return not found
+
+        user32.EnumChildWindows(wintypes.HWND(int(self.winId())), look, 0)
+        return found[0] if found else None
+
     def _on_leaving(self, _sender: Any, args: Any) -> None:
         reason = int(args.Reason)
         if reason in {_FOCUS_NEXT, _FOCUS_PREVIOUS}:
@@ -953,6 +1003,7 @@ class WebPage(BrowserPage):
         # refuses it in a disabled window. The page gets it again when the dialog closes
         if _windll("user32").IsWindowEnabled(wintypes.HWND(int(self.window().winId()))):
             self._controller.MoveFocus(reason)
+            self._focus_timer.start()
 
     def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusInEvent(event)
