@@ -416,6 +416,7 @@ class WebPage(BrowserPage):
         self.loading_changed.emit(is_loading)
 
     def _on_popup(self, _sender: Any, args: Any) -> None:
+        args.Handled = True  # Or the engine opens a bare window of its own
         deferral = args.GetDeferral()
 
         def show_in(page: BrowserPage) -> None:
@@ -425,20 +426,15 @@ class WebPage(BrowserPage):
             def connect() -> None:
                 # The same window for the site: a sign-in page answers the one that opened it
                 args.NewWindow = page._core
-                args.Handled = True
                 deferral.Complete()
 
             page._run(connect)
-
-        def refuse() -> None:
-            args.Handled = True
-            deferral.Complete()
 
         request = PopupRequest(
             _text(args, "ICoreWebView2NewWindowRequestedEventArgs", "Uri"),
             bool(args.IsUserInitiated),
             show_in,
-            refuse,
+            deferral.Complete,
         )
         QTimer.singleShot(0, lambda: self.popup_requested.emit(request))
 
