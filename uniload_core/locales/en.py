@@ -438,6 +438,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.add": "Check and download",
     "main.add.accessible": "Check the link and start downloading",
     "main.add.tooltip": "Open the link check window (Ctrl+N)",
+    "main.browser": "Browser",
+    "main.browser.accessible": "Open the built-in browser. A link in the field is opened in it",
     "main.import": "Import (.txt)",
     "main.import.accessible": "Import a list of links from a text file",
     "main.import.tooltip": "Import a link list (Ctrl+O)",
@@ -814,5 +816,44 @@ MESSAGES: Final[dict[str, str]] = {
     "app_update.busy_text": (
         "The program can be updated once the current download finishes or after you cancel "
         "it."
+    ),
+    # Browser
+    "browser.name": "Browser",
+    "browser.back": "Back",
+    "browser.forward": "Forward",
+    "browser.reload": "Reload",
+    "browser.stop": "Stop",
+    "browser.home": "Home",
+    "browser.address": "Address or search",
+    "browser.address.description": "Type a site address or words to search for and press Enter",
+    "browser.tabs": "Tabs",
+    "browser.new_tab": "New tab",
+    "browser.page": "Page",
+    "browser.loading": "The page is loading",
+    "browser.load_failed": "The page did not open: {host}",
+    "browser.certificate": "The site {host} is blocked: its certificate is not valid",
+    "browser.popup_refused": (
+        "The site tried to open a new window by itself, and the browser did not open it"
+    ),
+    "browser.zoom": "Zoom {percent}%",
+    "browser.find": "Find in page",
+    "browser.find.next": "Next",
+    "browser.find.previous": "Previous",
+    "browser.find.close": "Close search",
+    "browser.find.result": "Match {number} of {count}",
+    "browser.find.nothing": "Nothing found",
+    "browser.permission": "The site {host} asks for access: {device}. Allow it?",
+    "browser.device.microphone": "microphone",
+    "browser.device.camera": "camera",
+    "browser.device.location": "location",
+    "browser.device.clipboard": "reading the clipboard",
+    "browser.page_crashed": "The page has stopped working. Open it again?",
+    "browser.engine_crashed": (
+        "The browser has stopped working and its window was closed. Open the browser "
+        "again."
+    ),
+    "browser.no_engine": (
+        "The browser did not start. Check that the Windows component “Microsoft Edge "
+        "WebView2” is installed."
     ),
 }

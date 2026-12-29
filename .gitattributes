@@ -13,6 +13,8 @@
 *.ttf binary
 *.zip binary
 *.exe binary
+*.tlb binary
+*.dll binary
 
 # Signed test fixtures are checked byte for byte: never convert their line endings
 tests/fixtures/** -text

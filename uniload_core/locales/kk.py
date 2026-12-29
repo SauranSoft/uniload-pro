@@ -444,6 +444,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.add": "Тексеру және жүктеу",
     "main.add.accessible": "Сілтемені тексеріп, жүктеуді бастау",
     "main.add.tooltip": "Сілтемені тексеру терезесін ашу (Ctrl+N)",
+    "main.browser": "Браузер",
+    "main.browser.accessible": "Кіріктірілген браузерді ашу. Өрісте сілтеме болса, сол ашылады",
     "main.import": "Импорт (.txt)",
     "main.import.accessible": "Мәтіндік файлдан сілтемелер тізімін импорттау",
     "main.import.tooltip": "Сілтемелер тізімін импорттау (Ctrl+O)",
@@ -820,5 +822,39 @@ MESSAGES: Final[dict[str, str]] = {
     "app_update.busy_text": (
         "Бағдарламаны ағымдағы жүктеу аяқталғаннан кейін немесе одан бас тартқаннан кейін "
         "жаңартуға болады."
+    ),
+    # Browser
+    "browser.name": "Браузер",
+    "browser.back": "Артқа",
+    "browser.forward": "Алға",
+    "browser.reload": "Жаңарту",
+    "browser.stop": "Тоқтату",
+    "browser.home": "Басты бет",
+    "browser.address": "Мекенжай немесе іздеу",
+    "browser.address.description": "Сайт мекенжайын немесе іздейтін сөзді жазып, Enter басыңыз",
+    "browser.tabs": "Қойындылар",
+    "browser.new_tab": "Жаңа қойынды",
+    "browser.page": "Бет",
+    "browser.loading": "Бет жүктеліп жатыр",
+    "browser.load_failed": "Бет ашылмады: {host}",
+    "browser.certificate": "{host} сайты бұғатталды: сертификаты жарамсыз",
+    "browser.popup_refused": "Сайт жаңа терезені өзі ашпақ болды, браузер оны ашпады",
+    "browser.zoom": "Масштаб {percent} %",
+    "browser.find": "Беттен іздеу",
+    "browser.find.next": "Келесі",
+    "browser.find.previous": "Алдыңғы",
+    "browser.find.close": "Іздеуді жабу",
+    "browser.find.result": "{count} сәйкестіктің {number}-сі",
+    "browser.find.nothing": "Ештеңе табылмады",
+    "browser.permission": "{host} сайты рұқсат сұрап тұр: {device}. Рұқсат бересіз бе?",
+    "browser.device.microphone": "микрофон",
+    "browser.device.camera": "камера",
+    "browser.device.location": "орналасқан жер",
+    "browser.device.clipboard": "алмасу буферін оқу",
+    "browser.page_crashed": "Бет жұмысын тоқтатты. Оны қайта ашу керек пе?",
+    "browser.engine_crashed": "Браузер жұмысын тоқтатты, терезесі жабылды. Браузерді қайта ашыңыз.",
+    "browser.no_engine": (
+        "Браузер іске қосылмады. Windows жүйесінің «Microsoft Edge WebView2» компоненті "
+        "орнатылғанын тексеріңіз."
     ),
 }

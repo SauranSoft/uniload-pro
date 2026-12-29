@@ -22,7 +22,6 @@ from types import TracebackType
 from typing import Final
 
 from PySide6.QtCore import (
-    QByteArray,
     QLibraryInfo,
     QLockFile,
     QSize,
@@ -95,6 +94,7 @@ from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
+from uniload_ui.browser_window import BrowserWindow
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.details_panel import DetailsPanel
 from uniload_ui.downloads_table import (
@@ -124,7 +124,9 @@ from uniload_ui.theme import (
     text_scale,
     theme_notifier,
 )
+from uniload_ui.webview2 import WebViewError
 from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
+from uniload_ui.window_place import restore_place, save_place
 from uniload_ui.workers import (
     ComponentTaskWorker,
     DownloadRequest,
@@ -159,6 +161,7 @@ class UniLoadV13Window(QMainWindow):
         self.manager = manager
         self._owns_manager = owns_manager
         self._active_worker: SingleDownloadWorker | None = None
+        self._browser: BrowserWindow | None = None
         self._update_worker: ComponentTaskWorker | None = None
         self._active_task_id: str | None = None
         self._active_request: DownloadRequest | None = None
@@ -199,7 +202,7 @@ class UniLoadV13Window(QMainWindow):
         self._bind_signals()
         self._bind_shortcuts()
         self._center_window()
-        self._restore_place()
+        restore_place(self, self.manager.db, _GEOMETRY_KEY)
         apply_windows_frame(self)
 
         self.refresh_history()
@@ -367,6 +370,10 @@ class UniLoadV13Window(QMainWindow):
         describe_button(self.btn_add, tr("main.add.accessible"))
         self.btn_add.setToolTip(tr("main.add.tooltip"))
 
+        self.btn_browser = QPushButton(tr("main.browser"))
+        describe_button(self.btn_browser, tr("main.browser.accessible"))
+        self.btn_browser.setToolTip(tr("main.browser.accessible"))
+
         self.btn_import = QPushButton(tr("main.import"))
         describe_button(self.btn_import, tr("main.import.accessible"))
         self.btn_import.setToolTip(tr("main.import.tooltip"))
@@ -374,10 +381,12 @@ class UniLoadV13Window(QMainWindow):
         # With large text the two buttons would squeeze the link field: give them a row
         if text_scale() < _WRAP_TEXT_SCALE:
             url_row.addWidget(self.btn_add)
+            url_row.addWidget(self.btn_browser)
             url_row.addWidget(self.btn_import)
         else:
             url_buttons = FlowLayout()
             url_buttons.addWidget(self.btn_add)
+            url_buttons.addWidget(self.btn_browser)
             url_buttons.addWidget(self.btn_import)
             bar_layout.addLayout(url_buttons)
 
@@ -445,7 +454,8 @@ class UniLoadV13Window(QMainWindow):
 
         # Explicit logical keyboard tab order for NVDA and keyboard users
         self.setTabOrder(self.quick_url_input, self.btn_add)
-        self.setTabOrder(self.btn_add, self.btn_import)
+        self.setTabOrder(self.btn_add, self.btn_browser)
+        self.setTabOrder(self.btn_browser, self.btn_import)
         self.setTabOrder(self.btn_import, self.btn_pause)
         self.setTabOrder(self.btn_pause, self.btn_cancel)
         self.setTabOrder(self.btn_cancel, self.btn_restart)
@@ -483,6 +493,7 @@ class UniLoadV13Window(QMainWindow):
     def _bind_signals(self) -> None:
         self.quick_url_input.returnPressed.connect(self.open_add_dialog_from_quick_bar)
         self.btn_add.clicked.connect(self.open_add_dialog_from_quick_bar)
+        self.btn_browser.clicked.connect(self.open_browser_from_quick_bar)
         self.btn_import.clicked.connect(self.import_urls_file)
         self.btn_pause.clicked.connect(self.toggle_pause_active)
         self.btn_cancel.clicked.connect(self.cancel_active_download)
@@ -532,24 +543,6 @@ class UniLoadV13Window(QMainWindow):
         if screen is not None:
             want = want.boundedTo(screen.availableGeometry().size() * 0.95)
         self.resize(want.expandedTo(self.minimumSize()))
-
-    def _restore_place(self) -> None:
-        """Put the window where it was when the program ended last."""
-        try:
-            saved = self.manager.db.get_setting(_GEOMETRY_KEY)
-        except sqlite3.Error as exc:
-            logger.warning("The place of the window is unknown: %s", exc)
-            return
-        if saved:
-            # Qt itself brings back a window whose screen is no longer there
-            self.restoreGeometry(QByteArray.fromBase64(saved.encode("ascii", "replace")))
-
-    def _save_place(self) -> None:
-        place = bytes(self.saveGeometry().toBase64().data()).decode("ascii")
-        try:
-            self.manager.db.set_setting(_GEOMETRY_KEY, place)
-        except sqlite3.Error as exc:
-            logger.warning("The place of the window was not saved: %s", exc)
 
     def _with_selected(self, action: Callable[[str], None]) -> None:
         task_id = self.downloads_table.selected_task_id
@@ -771,6 +764,35 @@ class UniLoadV13Window(QMainWindow):
         """Open AddDownloadDialog using the quick bar URL and immediately probe it."""
         typed_url = self.quick_url_input.text().strip()
         self._launch_add_dialog(initial_url=typed_url, auto_inspect=bool(typed_url))
+
+    def open_browser_from_quick_bar(self) -> None:
+        """Open the browser with what is in the link field, or as it was left."""
+        typed = self.quick_url_input.text().strip()
+        if self._open_browser(typed):
+            self.quick_url_input.clear()
+
+    def _open_browser(self, text: str) -> bool:
+        if self._browser is None:
+            browser = BrowserWindow(self.manager.db, get_local_data_dir() / "browser")
+            try:
+                browser.start()
+            except (WebViewError, OSError) as exc:
+                logger.error("The browser does not start: %s", exc)
+                browser.deleteLater()
+                messages.warning(self, tr("browser.name"), tr("browser.no_engine"))
+                return False
+            browser.closed.connect(self._on_browser_closed)
+            self._browser = browser
+            browser.open_tab(text)
+        elif text:
+            self._browser.open_tab(text)
+        self._browser.bring_to_front()
+        return True
+
+    def _on_browser_closed(self) -> None:
+        if self._browser is not None:
+            self._browser.deleteLater()
+            self._browser = None
 
     def _launch_add_dialog(self, *, initial_url: str, auto_inspect: bool) -> None:
         dialog = AddDownloadDialog(
@@ -1643,7 +1665,7 @@ class UniLoadV13Window(QMainWindow):
             self._update_worker.finished_ok.disconnect(self._on_start_check_done)
             self._update_worker.cancel()
             self._update_worker = None
-        self._save_place()
+        save_place(self, self.manager.db, _GEOMETRY_KEY)
         if self._active_worker is not None and self._active_worker.isRunning():
             if not messages.confirm_destructive(
                 self,
@@ -1676,6 +1698,8 @@ class UniLoadV13Window(QMainWindow):
         self._end(event)
 
     def _end(self, event: QCloseEvent) -> None:
+        if self._browser is not None:
+            self._browser.close()
         self._taskbar.release()
         self._awake.hold(False)
         if self._owns_manager:

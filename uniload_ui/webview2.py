@@ -1,0 +1,573 @@
+"""Web pages drawn by Microsoft Edge WebView2, the browser engine that Windows keeps up to date.
+
+Everything here runs in the window's thread: the engine calls back through its message loop.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import sys
+import tempfile
+import types
+import urllib.parse
+from collections.abc import Callable
+from ctypes import wintypes
+from functools import cache, lru_cache
+from pathlib import Path
+from typing import Any, Final
+
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleEvent,
+    QFocusEvent,
+    QHideEvent,
+    QResizeEvent,
+    QShowEvent,
+)
+from PySide6.QtWidgets import QApplication, QWidget
+
+from uniload_ui.browser_page import BrowserPage, PermissionRequest, PopupRequest
+from uniload_ui.theme import active_palette
+
+logger = logging.getLogger(__name__)
+
+_ASSETS: Final[Path] = Path(__file__).parent / "assets" / "webview2"
+
+_FOCUS_PROGRAMMATIC, _FOCUS_NEXT, _FOCUS_PREVIOUS = 0, 1, 2
+_KEY_DOWN, _SYSTEM_KEY_DOWN = 0, 2
+_PERMISSION_DEFAULT, _PERMISSION_ALLOW, _PERMISSION_DENY = 0, 1, 2
+_CERTIFICATE_CANCEL: Final[int] = 1
+_BROWSER_EXITED, _RENDERER_EXITED = 0, 1
+_CONNECTION_ABORTED, _OPERATION_CANCELED = 9, 14
+_LIGHT, _DARK = 1, 2
+
+# COREWEBVIEW2_PERMISSION_KIND: what the user is asked about, and what needs no question
+_DEVICES: Final[dict[int, str]] = {1: "microphone", 2: "camera", 3: "location", 6: "clipboard"}
+_HARMLESS_PERMISSIONS: Final[frozenset[int]] = frozenset({7, 9, 13})
+
+_KEY_NAMES: Final[dict[int, str]] = {
+    0x09: "Tab",
+    0x24: "Home",
+    0x25: "Left",
+    0x27: "Right",
+    0x72: "F3",
+    0x74: "F5",
+    0x75: "F6",
+    0x7A: "F11",
+    0x60: "0",
+    0x6B: "+",
+    0xBB: "=",
+    0x6D: "-",
+    0xBD: "-",
+    **{code: chr(code) for code in (*range(0x30, 0x3A), *range(0x41, 0x5B))},
+}
+# The engine reports a focus that it has just lost a little later; then the reader is told again
+_FOCUS_REMINDER_MS: Final[int] = 200
+
+
+class WebViewError(RuntimeError):
+    """The browser engine is missing or does not start."""
+
+
+def _windll(name: str) -> Any:
+    if sys.platform != "win32":
+        raise WebViewError("WebView2 needs Windows.")
+    return getattr(ctypes.windll, name)
+
+
+@lru_cache(maxsize=1)
+def _api() -> Any:
+    """Return the interfaces of the engine, built in memory from its type library.
+
+    comtypes would keep the generated code in a folder that any program can write to, and
+    load it from there the next time.
+    """
+    if sys.platform != "win32":
+        raise WebViewError("WebView2 needs Windows.")
+    generated = types.ModuleType("comtypes.gen")
+    generated.__path__ = [tempfile.gettempdir()]
+    sys.modules.setdefault("comtypes.gen", generated)
+    import comtypes.client  # noqa: PLC0415 - Windows only
+
+    package = sys.modules["comtypes.gen"]
+    package.__path__ = []
+    comtypes.client.gen_dir = None
+    return comtypes.client.GetModule(str(_ASSETS / "WebView2.tlb"))
+
+
+@lru_cache(maxsize=1)
+def _loader() -> Any:
+    if sys.platform != "win32":
+        raise WebViewError("WebView2 needs Windows.")
+    return ctypes.WinDLL(str(_ASSETS / "WebView2Loader.dll"))
+
+
+def _take_text(pointer: ctypes.c_wchar_p) -> str:
+    """Return a text of the engine and free its memory, which is the caller's duty."""
+    text = pointer.value or ""
+    _windll("ole32").CoTaskMemFree(ctypes.cast(pointer, ctypes.c_void_p))
+    return text
+
+
+def _text(source: Any, interface: str, name: str) -> str:
+    """Read a text property; comtypes itself would never free the text."""
+    pointer = ctypes.c_wchar_p()
+    getattr(source, f"_{interface}__com__get_{name}")(ctypes.byref(pointer))
+    return _take_text(pointer)
+
+
+def _as(source: Any, interface: str) -> Any:
+    return source.QueryInterface(getattr(_api(), interface))
+
+
+def _handler(interface: str, function: Callable[..., None]) -> Any:
+    """Make the COM object that the engine calls; it lives as long as the engine holds it."""
+    handler = _handler_class(interface)()
+    handler.function = function
+    return handler
+
+
+@cache
+def _handler_class(interface: str) -> Any:
+    import comtypes  # noqa: PLC0415 - Windows only
+
+    class _Handler(comtypes.COMObject):
+        _com_interfaces_ = [getattr(_api(), interface)]
+        function: Callable[..., None]
+
+        def Invoke(self, *args: Any) -> int:  # noqa: N802
+            try:
+                self.function(*args)
+            except Exception:
+                logger.exception("%s failed.", interface)
+            return 0
+
+    return _Handler
+
+
+def runtime_version() -> str | None:
+    """Return the version of the engine in Windows, or None if there is none."""
+    pointer = ctypes.c_wchar_p()
+    result = _loader().GetAvailableCoreWebView2BrowserVersionString(None, ctypes.byref(pointer))
+    return (_take_text(pointer) or None) if result == 0 else None
+
+
+class WebEnvironment:
+    """The engine with its folder of cookies and other data; the tabs share it."""
+
+    def __init__(self, data_dir: Path, on_failed: Callable[[str], None]) -> None:
+        self._data_dir = data_dir
+        self._on_failed = on_failed
+        self._environment: Any = None
+        self._waiting: list[tuple[int, Callable[[Any], None]]] = []
+
+    def start(self) -> None:
+        """Start the engine. Raises WebViewError if Windows has none."""
+        version = runtime_version()
+        if version is None:
+            raise WebViewError("The WebView2 runtime is not installed.")
+        logger.info("WebView2 %s, data in %s.", version, self._data_dir)
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        done = _handler(
+            "ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler", self._on_environment
+        )
+        create = _loader().CreateCoreWebView2EnvironmentWithOptions
+        create.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(_api().ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler),
+        ]
+        create.restype = ctypes.c_long
+        self._check(create(None, str(self._data_dir), None, done))
+
+    def find_options(self) -> Any:
+        return _as(self._environment, "ICoreWebView2Environment15").CreateFindOptions()
+
+    def add_page(self, window_id: int, done: Callable[[Any], None]) -> None:
+        """Put a page into a window; done gets its controller."""
+        if self._environment is None:
+            self._waiting.append((window_id, done))
+            return
+
+        def on_controller(code: int, controller: Any) -> None:
+            if code < 0 or not controller:
+                self._fail(code)
+            else:
+                done(controller)
+
+        self._environment.CreateCoreWebView2Controller(
+            window_id,
+            _handler("ICoreWebView2CreateCoreWebView2ControllerCompletedHandler", on_controller),
+        )
+
+    def _on_environment(self, code: int, environment: Any) -> None:
+        if code < 0 or not environment:
+            self._fail(code)
+            return
+        self._environment = environment
+        waiting, self._waiting = self._waiting, []
+        for window_id, done in waiting:
+            self.add_page(window_id, done)
+
+    def _check(self, code: int) -> None:
+        if code < 0:
+            raise WebViewError(f"WebView2 error 0x{code & 0xFFFFFFFF:08X}")
+
+    def _fail(self, code: int) -> None:
+        reason = f"WebView2 error 0x{code & 0xFFFFFFFF:08X}"
+        logger.error("%s", reason)
+        # Not from inside a call of the engine: the answer is a message box
+        QTimer.singleShot(0, lambda: self._on_failed(reason))
+
+
+class WebPage(BrowserPage):
+    """A tab with a page of WebView2."""
+
+    def __init__(self, environment: WebEnvironment, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        # The engine draws into a window of Windows; the widgets around do not need theirs
+        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._environment = environment
+        self._controller: Any = None
+        self._core: Any = None
+        self._find: Any = None
+        self._find_text = ""
+        self._is_shut_down = False
+        self._has_keyboard = False
+        self._wanted_focus: int | None = None
+        self._when_ready: list[Callable[[], None]] = []
+        environment.add_page(int(self.winId()), self._on_controller)
+
+    # Commands
+
+    def open(self, address: str) -> None:
+        self._run(lambda: self._core.Navigate(address))
+
+    def go_back(self) -> None:
+        self._run(lambda: self._core.GoBack())
+
+    def go_forward(self) -> None:
+        self._run(lambda: self._core.GoForward())
+
+    def reload(self) -> None:
+        self._run(lambda: self._core.Reload())
+
+    def stop(self) -> None:
+        self._run(lambda: self._core.Stop())
+
+    def search(self, text: str, *, backwards: bool = False) -> None:
+        self._run(lambda: self._find_now(text, backwards))
+
+    def _find_now(self, text: str, backwards: bool) -> None:
+        if self._find is None:
+            self._find = _as(self._core, "ICoreWebView2_28").Find
+            for event in ("MatchCountChanged", "ActiveMatchIndexChanged"):
+                getattr(self._find, f"add_{event}")(
+                    _handler(f"ICoreWebView2Find{event}EventHandler", self._on_found)
+                )
+        if text and text == self._find_text:
+            if backwards:
+                self._find.FindPrevious()
+            else:
+                self._find.FindNext()
+            return
+        self._find.Stop()
+        self._find_text = text
+        if text:
+            options = self._environment.find_options()
+            options.FindTerm = text
+            options.SuppressDefaultFindDialog = True
+            options.ShouldHighlightAllMatches = True
+            done = _handler("ICoreWebView2FindStartCompletedHandler", self._on_find_started)
+            self._find.Start(options, done)
+
+    def _on_find_started(self, code: int) -> None:
+        if code < 0:
+            logger.warning("The search in the page failed: 0x%08X.", code & 0xFFFFFFFF)
+        self._on_found()
+
+    def _on_found(self, *_args: Any) -> None:
+        if self._find is not None and self._find_text:
+            count = max(0, int(self._find.MatchCount))
+            self.found.emit(max(0, int(self._find.ActiveMatchIndex)) if count else 0, count)
+
+    def set_zoom(self, percent: int) -> None:
+        def change() -> None:
+            self._controller.ZoomFactor = percent / 100
+
+        self._run(change)
+
+    def shut_down(self) -> None:
+        self._is_shut_down = True
+        self._find = None
+        self._when_ready.clear()
+        controller, self._controller, self._core = self._controller, None, None
+        if controller is not None:
+            controller.Close()
+
+    def _run(self, action: Callable[[], None]) -> None:
+        """Do it now, or as soon as the engine has made the page."""
+        if self._core is not None:
+            action()
+        elif not self._is_shut_down:
+            self._when_ready.append(action)
+
+    # Start
+
+    def _on_controller(self, controller: Any) -> None:
+        if self._is_shut_down:
+            controller.Close()
+            return
+        self._controller, self._core = controller, controller.CoreWebView2
+        self._set_up()
+        self._listen()
+        self._fit()
+        controller.IsVisible = self.isVisible()
+        waiting, self._when_ready = self._when_ready, []
+        for action in waiting:
+            action()
+        if self._wanted_focus is not None and self.hasFocus():
+            controller.MoveFocus(self._wanted_focus)
+        self._wanted_focus = None
+
+    def _set_up(self) -> None:
+        settings = self._core.Settings
+        settings.AreHostObjectsAllowed = False
+        settings.IsWebMessageEnabled = False
+        settings.AreDevToolsEnabled = False
+        settings.IsStatusBarEnabled = False
+        profile = _as(self._core, "ICoreWebView2_13").Profile
+        profile.PreferredColorScheme = _DARK if active_palette().is_dark else _LIGHT
+
+    def _listen(self) -> None:
+        core, controller = self._core, self._controller
+        for source, event, handler, function in (
+            (core, "SourceChanged", "SourceChanged", self._on_address),
+            (core, "DocumentTitleChanged", "DocumentTitleChanged", self._on_title),
+            (core, "HistoryChanged", "HistoryChanged", self._on_history),
+            (core, "NavigationStarting", "NavigationStarting", self._on_started),
+            (core, "NavigationCompleted", "NavigationCompleted", self._on_completed),
+            (core, "NewWindowRequested", "NewWindowRequested", self._on_popup),
+            (core, "PermissionRequested", "PermissionRequested", self._on_permission),
+            (core, "ProcessFailed", "ProcessFailed", self._on_process_failed),
+            (core, "WindowCloseRequested", "WindowCloseRequested", self._on_close_wanted),
+            (
+                core,
+                "ContainsFullScreenElementChanged",
+                "ContainsFullScreenElementChanged",
+                self._on_full_screen,
+            ),
+            (
+                _as(core, "ICoreWebView2_14"),
+                "ServerCertificateErrorDetected",
+                "ServerCertificateErrorDetected",
+                self._on_certificate_error,
+            ),
+            (controller, "ZoomFactorChanged", "ZoomFactorChanged", self._on_zoom),
+            (controller, "GotFocus", "FocusChanged", self._on_got_focus),
+            (controller, "LostFocus", "FocusChanged", self._on_lost_focus),
+            (controller, "MoveFocusRequested", "MoveFocusRequested", self._on_leaving),
+            (controller, "AcceleratorKeyPressed", "AcceleratorKeyPressed", self._on_key),
+        ):
+            getattr(source, f"add_{event}")(
+                _handler(f"ICoreWebView2{handler}EventHandler", function)
+            )
+
+    # Events of the page
+
+    def _on_address(self, _sender: Any, _args: Any) -> None:
+        self.address = _text(self._core, "ICoreWebView2", "Source")
+        self.address_changed.emit(self.address)
+
+    def _on_title(self, _sender: Any, _args: Any) -> None:
+        self.title = _text(self._core, "ICoreWebView2", "DocumentTitle")
+        self.title_changed.emit(self.title)
+
+    def _on_history(self, _sender: Any, _args: Any) -> None:
+        self.can_go_back = bool(self._core.CanGoBack)
+        self.can_go_forward = bool(self._core.CanGoForward)
+        self.history_changed.emit()
+
+    def _on_started(self, _sender: Any, _args: Any) -> None:
+        self._set_loading(True)
+
+    def _on_completed(self, _sender: Any, args: Any) -> None:
+        self._set_loading(False)
+        status = int(args.WebErrorStatus)
+        # A link pressed while the page was loading, or a file instead of a page
+        if not args.IsSuccess and status not in {_CONNECTION_ABORTED, _OPERATION_CANCELED, 0}:
+            logger.info("A page did not open: status %d.", status)
+            self.load_failed.emit(self.address)
+
+    def _set_loading(self, is_loading: bool) -> None:
+        self.is_loading = is_loading
+        self.loading_changed.emit(is_loading)
+
+    def _on_popup(self, _sender: Any, args: Any) -> None:
+        deferral = args.GetDeferral()
+
+        def show_in(page: BrowserPage) -> None:
+            if not isinstance(page, WebPage):
+                raise TypeError("A page of another engine")
+
+            def connect() -> None:
+                # The same window for the site: a sign-in page answers the one that opened it
+                args.NewWindow = page._core
+                args.Handled = True
+                deferral.Complete()
+
+            page._run(connect)
+
+        def refuse() -> None:
+            args.Handled = True
+            deferral.Complete()
+
+        request = PopupRequest(
+            _text(args, "ICoreWebView2NewWindowRequestedEventArgs", "Uri"),
+            bool(args.IsUserInitiated),
+            show_in,
+            refuse,
+        )
+        QTimer.singleShot(0, lambda: self.popup_requested.emit(request))
+
+    def _on_permission(self, _sender: Any, args: Any) -> None:
+        # No answer is kept: there would be no place to take it back
+        _as(args, "ICoreWebView2PermissionRequestedEventArgs3").SavesInProfile = False
+        kind = int(args.PermissionKind)
+        device = _DEVICES.get(kind)
+        if device is None:
+            is_harmless = kind in _HARMLESS_PERMISSIONS
+            args.State = _PERMISSION_DEFAULT if is_harmless else _PERMISSION_DENY
+            return
+        deferral = args.GetDeferral()
+
+        def answer(is_allowed: bool) -> None:
+            args.State = _PERMISSION_ALLOW if is_allowed else _PERMISSION_DENY
+            deferral.Complete()
+
+        address = _text(args, "ICoreWebView2PermissionRequestedEventArgs", "Uri")
+        request = PermissionRequest(urllib.parse.urlsplit(address).hostname or "", device, answer)
+        QTimer.singleShot(0, lambda: self.permission_requested.emit(request))
+
+    def _on_certificate_error(self, _sender: Any, args: Any) -> None:
+        args.Action = _CERTIFICATE_CANCEL
+        address = _text(args, "ICoreWebView2ServerCertificateErrorDetectedEventArgs", "RequestUri")
+        host = urllib.parse.urlsplit(address).hostname or ""
+        logger.warning("The certificate of %s is not valid.", host)
+        if host == (urllib.parse.urlsplit(self.address).hostname or ""):
+            self.certificate_refused.emit(host)
+
+    def _on_process_failed(self, _sender: Any, args: Any) -> None:
+        kind = int(args.ProcessFailedKind)
+        logger.error("A process of the browser engine failed: kind %d.", kind)
+        if kind in {_BROWSER_EXITED, _RENDERER_EXITED}:
+            QTimer.singleShot(0, lambda: self.crashed.emit(kind == _BROWSER_EXITED))
+
+    def _on_close_wanted(self, _sender: Any, _args: Any) -> None:
+        QTimer.singleShot(0, self.close_requested.emit)
+
+    def _on_zoom(self, _sender: Any, _args: Any) -> None:
+        self.zoom = round(float(self._controller.ZoomFactor) * 100)
+        self.zoom_changed.emit(self.zoom)
+
+    def _on_full_screen(self, _sender: Any, _args: Any) -> None:
+        self.full_screen_changed.emit(bool(self._core.ContainsFullScreenElement))
+
+    # Keyboard
+
+    def _on_got_focus(self, _sender: Any, _args: Any) -> None:
+        self._has_keyboard = True
+        if not self.hasFocus():  # A click into the page: Qt does not see it
+            self.setFocus()
+
+    def _on_lost_focus(self, _sender: Any, _args: Any) -> None:
+        self._has_keyboard = False
+        QTimer.singleShot(_FOCUS_REMINDER_MS, self._remind_of_focus)
+
+    def _remind_of_focus(self) -> None:
+        """Tell a screen reader again which control has the keyboard.
+
+        The engine reports the document as focused after the keyboard has left it, and the
+        reader would go on reading the page while the user types into a field.
+        """
+        widget = QApplication.focusWidget()
+        if widget is not None and widget is not self and not self._has_keyboard:
+            QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Focus))
+
+    def _on_leaving(self, _sender: Any, args: Any) -> None:
+        reason = int(args.Reason)
+        if reason in {_FOCUS_NEXT, _FOCUS_PREVIOUS}:
+            args.Handled = True
+            QTimer.singleShot(0, lambda: self.left.emit(reason == _FOCUS_NEXT))
+
+    def _on_key(self, _sender: Any, args: Any) -> None:
+        if int(args.KeyEventKind) not in {_KEY_DOWN, _SYSTEM_KEY_DOWN}:
+            return
+        name = _KEY_NAMES.get(int(args.VirtualKey))
+        if name is None:
+            return
+        is_down = _windll("user32").GetKeyState
+        held = [
+            text
+            for text, code in (("Ctrl", 0x11), ("Alt", 0x12), ("Shift", 0x10))
+            if is_down(code) & 0x8000
+        ]
+        sequence = "+".join([*held, name])
+        if sequence in self.window_shortcuts:
+            args.Handled = True
+            QTimer.singleShot(0, lambda: self.shortcut_pressed.emit(sequence))
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        super().focusInEvent(event)
+        reason = {
+            Qt.FocusReason.TabFocusReason: _FOCUS_NEXT,
+            Qt.FocusReason.BacktabFocusReason: _FOCUS_PREVIOUS,
+        }.get(event.reason(), _FOCUS_PROGRAMMATIC)
+        if self._controller is None:
+            self._wanted_focus = reason
+        elif not self._has_keyboard:
+            self._controller.MoveFocus(reason)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        if self._has_keyboard and event.reason() is not Qt.FocusReason.ActiveWindowFocusReason:
+            # Qt moves the focus between its widgets only; Windows still sends the keys here
+            _windll("user32").SetFocus(wintypes.HWND(int(self.window().winId())))
+
+    # Place
+
+    def _fit(self) -> None:
+        if self._controller is not None:
+            ratio = self.devicePixelRatioF()
+            self._controller.Bounds = wintypes.RECT(
+                0, 0, round(self.width() * ratio), round(self.height() * ratio)
+            )
+
+    def window_moved(self) -> None:
+        if self._controller is not None:
+            self._controller.NotifyParentWindowPositionChanged()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() is QEvent.Type.DevicePixelRatioChange:
+            QTimer.singleShot(0, self._fit)
+        return super().event(event)
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._controller is not None:
+            self._controller.IsVisible = True
+            self._fit()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self._controller is not None:
+            self._controller.IsVisible = False

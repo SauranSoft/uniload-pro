@@ -427,6 +427,8 @@ MESSAGES: Final[dict[str, str]] = {
     "main.add": "Проверить и скачать",
     "main.add.accessible": "Проверить ссылку и начать загрузку",
     "main.add.tooltip": "Открыть окно проверки ссылки (Ctrl+N)",
+    "main.browser": "Браузер",
+    "main.browser.accessible": "Открыть встроенный браузер. Если в поле есть ссылка, откроется она",
     "main.import": "Импорт (.txt)",
     "main.import.accessible": "Импортировать список ссылок из текстового файла",
     "main.import.tooltip": "Импорт списка ссылок (Ctrl+O)",
@@ -796,5 +798,41 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "app_update.busy_text": (
         "Обновить программу можно, когда закончится текущая загрузка или после её отмены."
+    ),
+    # Browser
+    "browser.name": "Браузер",
+    "browser.back": "Назад",
+    "browser.forward": "Вперёд",
+    "browser.reload": "Обновить",
+    "browser.stop": "Остановить",
+    "browser.home": "Домой",
+    "browser.address": "Адрес или поиск",
+    "browser.address.description": "Введите адрес сайта или слова для поиска и нажмите Enter",
+    "browser.tabs": "Вкладки",
+    "browser.new_tab": "Новая вкладка",
+    "browser.page": "Страница",
+    "browser.loading": "Страница загружается",
+    "browser.load_failed": "Страница не открылась: {host}",
+    "browser.certificate": "Сайт {host} заблокирован: его сертификат неверный",
+    "browser.popup_refused": "Сайт хотел сам открыть новое окно, браузер его не открыл",
+    "browser.zoom": "Масштаб {percent} %",
+    "browser.find": "Найти на странице",
+    "browser.find.next": "Следующее",
+    "browser.find.previous": "Предыдущее",
+    "browser.find.close": "Закрыть поиск",
+    "browser.find.result": "Совпадение {number} из {count}",
+    "browser.find.nothing": "Ничего не найдено",
+    "browser.permission": "Сайт {host} просит доступ: {device}. Разрешить?",
+    "browser.device.microphone": "микрофон",
+    "browser.device.camera": "камера",
+    "browser.device.location": "местоположение",
+    "browser.device.clipboard": "чтение буфера обмена",
+    "browser.page_crashed": "Страница перестала работать. Открыть её заново?",
+    "browser.engine_crashed": (
+        "Браузер перестал работать, его окно закрыто. Откройте браузер ещё раз."
+    ),
+    "browser.no_engine": (
+        "Браузер не запустился. Проверьте, установлен ли компонент Windows «Microsoft "
+        "Edge WebView2»."
     ),
 }
