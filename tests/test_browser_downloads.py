@@ -21,6 +21,7 @@ from uniload_core.engines import DownloadController
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.models import RequestContext, SiteCookie, TaskStatus
+from uniload_core.security import SSRFBlockedError
 from uniload_core.settings import AppSettings
 from uniload_core.site_session import cookies_for, fill_cookie_jar
 from uniload_ui import messages, v13_app
@@ -212,7 +213,7 @@ def test_login_that_nobody_answers_does_not_hold_a_cancelled_download(
         def read_session(self, done: Callable[[BrowserSession], None]) -> None:
             pass
 
-    login = BrowserLogin(tmp_path / "browser", SilentPage)
+    login = BrowserLogin(tmp_path / "browser", SilentPage, lambda: True)
     controller = DownloadController()
     context = RequestContext(from_browser=True)
     answers: list[RequestContext] = []
@@ -343,6 +344,20 @@ def test_cancel_and_failure_of_a_file_of_the_browser(
     _wait(qt_app, lambda: window._active_worker is None)
     row = window.manager.get_task(failed.task_id)
     assert row is not None and row.error_message == tr("core.turbo.page_instead")
+
+
+async def test_browser_does_not_bring_files_from_the_home_network(tmp_path: Path) -> None:
+    with DownloadManager(base_data_dir=tmp_path / "data") as manager:
+        browser = FakeBrowser("http://192.168.1.1/config.bin")
+        browser.file.stop = lambda: None
+        browser.file.start(tmp_path)
+        browser.write(b"half")
+        browser.file.state = BrowserFileState.DONE
+        (task,) = manager.enqueue([browser.file.address])
+        with pytest.raises(SSRFBlockedError):
+            await manager._turbo.take_from_browser(task, browser.file, DownloadController())
+        assert browser.file.path is not None
+        assert not browser.file.path.exists()
 
 
 def test_no_room_for_a_file_of_the_browser(

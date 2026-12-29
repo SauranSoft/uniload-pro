@@ -53,11 +53,14 @@ TOPIC_ADD: Final[str] = "add"
 TOPIC_RESUME: Final[str] = "resume"
 TOPIC_COMPONENTS: Final[str] = "components"
 TOPIC_ABOUT: Final[str] = "about"
+TOPIC_BROWSER: Final[str] = "browser"
+TOPIC_BROWSER_SETTINGS: Final[str] = "settings-browser"
 SETTINGS_TOPICS: Final[tuple[str, ...]] = (
     "settings-language",
     "settings-appearance",
     "settings-downloads",
     "settings-folders",
+    TOPIC_BROWSER_SETTINGS,
     "settings-updates",
 )
 

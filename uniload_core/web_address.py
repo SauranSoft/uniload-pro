@@ -18,6 +18,26 @@ DEFAULT_SEARCH_ENGINE: Final[str] = "duckduckgo"
 DEFAULT_HOME_PAGE: Final[str] = "https://duckduckgo.com/"
 
 
+def normalize_search_engine(name: str | None) -> str:
+    """Return a known search engine; anything else means the default one."""
+    return name if name in SEARCH_ENGINES else DEFAULT_SEARCH_ENGINE
+
+
+def normalize_home_page(text: str | None) -> str | None:
+    """Return the address of a typed home page, "" for an empty one, None for a wrong one."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    address = cleaned if is_web_address(cleaned) else complete_url(cleaned)
+    return address if " " not in address and is_web_address(address) else None
+
+
+def start_page(engine: str) -> str:
+    """Return the first page of a search engine, the home page of who has not chosen one."""
+    parsed = urllib.parse.urlsplit(SEARCH_ENGINES[normalize_search_engine(engine)])
+    return f"{parsed.scheme}://{parsed.netloc}/"
+
+
 def is_web_address(text: str) -> bool:
     """Tell if a text is a full http(s) address."""
     try:

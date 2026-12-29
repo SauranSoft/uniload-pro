@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -49,8 +51,13 @@ from uniload_core.settings import (
     validate_download_folder,
 )
 from uniload_core.storage import AppPaths, get_category_root_dir
+from uniload_core.web_address import SEARCH_ENGINES, normalize_home_page
 from uniload_ui import messages
-from uniload_ui.help_window import SETTINGS_TOPICS, install_help_key
+from uniload_ui.help_window import (
+    SETTINGS_TOPICS,
+    TOPIC_BROWSER_SETTINGS,
+    install_help_key,
+)
 from uniload_ui.theme import apply_windows_frame, scaled
 from uniload_ui.widgets import ChoiceBox, FlowLayout, fit_dialog, scroll_page
 
@@ -59,6 +66,10 @@ _FOLDER_TEXT_KEYS: dict[MediaCategory, str] = {
     MediaCategory.AUDIO: "music",
     MediaCategory.FILE: "files",
 }
+
+
+# The place of a page in the list of sections
+SECTION_BROWSER: Final[int] = SETTINGS_TOPICS.index(TOPIC_BROWSER_SETTINGS)
 
 
 def _same_folder(first: Path, second: Path) -> bool:
@@ -167,16 +178,20 @@ class SettingsDialog(QDialog):
         settings: AppSettings,
         *,
         default_paths: AppPaths,
+        clear_browser: Callable[[QWidget], None] | None = None,
+        section: int = 0,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._original = settings
+        self._clear_browser = clear_browser
         self.default_paths = default_paths
         self._result: AppSettings | None = None
 
         self.setWindowTitle(tr("settings.title"))
         self.setModal(True)
         self._build_ui()
+        self.section_list.setCurrentRow(section)
         fit_dialog(self, 760, 500)
         install_help_key(self, lambda: SETTINGS_TOPICS[max(0, self.section_list.currentRow())])
         apply_windows_frame(self)
@@ -208,6 +223,7 @@ class SettingsDialog(QDialog):
         self._add_page(tr("settings.section.appearance"), self._build_appearance_page())
         self._add_page(tr("settings.section.downloads"), self._build_downloads_page())
         self._add_page(tr("settings.section.folders"), self._build_folders_page())
+        self._add_page(tr("settings.section.browser"), self._build_browser_page())
         self._add_page(tr("settings.section.updates"), self._build_updates_page())
         self.section_list.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.section_list.setCurrentRow(0)
@@ -234,7 +250,16 @@ class SettingsDialog(QDialog):
             self.setTabOrder(folder_row.path_edit, folder_row.btn_browse)
             self.setTabOrder(folder_row.btn_browse, folder_row.btn_reset)
             last = folder_row.btn_reset
-        self.setTabOrder(last, self.check_updates)
+        for widget in (
+            self.edit_home_page,
+            self.combo_search,
+            self.check_shares_login,
+            self.check_saves_passwords,
+            self.btn_clear_browser,
+            self.check_updates,
+        ):
+            self.setTabOrder(last, widget)
+            last = widget
         self.setTabOrder(self.check_updates, self.btn_ok)
         self.setTabOrder(self.btn_ok, self.btn_cancel)
 
@@ -395,6 +420,65 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return frame
 
+    def _build_browser_page(self) -> QWidget:
+        frame, layout = self._page_frame()
+
+        heading = QLabel(tr("settings.section.browser"))
+        heading.setObjectName("SectionHeading")
+        layout.addWidget(heading)
+
+        label = QLabel(tr("settings.browser.home"))
+        self.edit_home_page = QLineEdit(self._original.home_page)
+        self.edit_home_page.setAccessibleDescription(tr("settings.browser.home.hint"))
+        label.setBuddy(self.edit_home_page)
+        layout.addWidget(label)
+        layout.addWidget(self.edit_home_page)
+        self._add_hint(layout, tr("settings.browser.home.hint"))
+
+        row = FlowLayout()
+        label = QLabel(tr("settings.browser.search"))
+        self.combo_search = ChoiceBox()
+        self.combo_search.setAccessibleName(tr("settings.browser.search.accessible"))
+        label.setBuddy(self.combo_search)
+        for engine in SEARCH_ENGINES:
+            self.combo_search.addItem(tr(f"settings.browser.search.{engine}"), engine)
+        self.combo_search.setCurrentIndex(
+            max(0, self.combo_search.findData(self._original.search_engine))
+        )
+        row.addWidget(label)
+        row.addWidget(self.combo_search)
+        layout.addLayout(row)
+
+        self.check_shares_login = QCheckBox(tr("settings.browser.login"))
+        self.check_shares_login.setChecked(self._original.shares_login)
+        self.check_shares_login.setAccessibleDescription(tr("settings.browser.login.hint"))
+        layout.addWidget(self.check_shares_login)
+        self._add_hint(layout, tr("settings.browser.login.hint"))
+
+        self.check_saves_passwords = QCheckBox(tr("settings.browser.passwords"))
+        self.check_saves_passwords.setChecked(self._original.saves_passwords)
+        layout.addWidget(self.check_saves_passwords)
+
+        row = FlowLayout()
+        self.btn_clear_browser = QPushButton(tr("settings.browser.clear"))
+        self.btn_clear_browser.setEnabled(self._clear_browser is not None)
+        self.btn_clear_browser.clicked.connect(self._on_clear_browser)
+        row.addWidget(self.btn_clear_browser)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        return frame
+
+    @staticmethod
+    def _add_hint(layout: QVBoxLayout, text: str) -> None:
+        hint = QLabel(text)
+        hint.setObjectName("MutedText")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+    def _on_clear_browser(self) -> None:
+        if self._clear_browser is not None:
+            self._clear_browser(self)
+
     def _build_updates_page(self) -> QWidget:
         frame, layout = self._page_frame()
 
@@ -421,6 +505,13 @@ class SettingsDialog(QDialog):
         return None
 
     def _accept(self) -> None:
+        home_page = normalize_home_page(self.edit_home_page.text())
+        if home_page is None:
+            self.section_list.setCurrentRow(SECTION_BROWSER)
+            messages.warning(self, self.windowTitle(), tr("settings.browser.home.wrong"))
+            self.edit_home_page.setFocus()
+            self.edit_home_page.selectAll()
+            return
         self._result = dataclasses.replace(
             self._original,
             threads=self.spin_threads.value(),
@@ -430,5 +521,9 @@ class SettingsDialog(QDialog):
             video_dir=self._folder_value(MediaCategory.VIDEO),
             music_dir=self._folder_value(MediaCategory.AUDIO),
             files_dir=self._folder_value(MediaCategory.FILE),
+            home_page=home_page,
+            search_engine=str(self.combo_search.currentData()),
+            shares_login=self.check_shares_login.isChecked(),
+            saves_passwords=self.check_saves_passwords.isChecked(),
         )
         self.accept()

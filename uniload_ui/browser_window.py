@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QTabBar,
@@ -26,13 +27,16 @@ from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.media_find import FoundKind, FoundMedia
 from uniload_core.models import EngineKind, ProbeResult, RequestContext
-from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open, is_web_address
+from uniload_core.places import Places
+from uniload_core.web_address import address_to_open, is_web_address
 from uniload_ui import messages
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
 from uniload_ui.found_dialog import FoundDialog
+from uniload_ui.help_window import TOPIC_BROWSER, open_help
 from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.media_watch import MediaWatch
+from uniload_ui.places_dialog import PlacesDialog
 from uniload_ui.theme import scaled, text_scale
 from uniload_ui.webview2 import WebEnvironment, WebPage
 from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
@@ -42,6 +46,9 @@ from uniload_ui.workers import DownloadRequest, InspectWorker, LoginSource
 logger = logging.getLogger(__name__)
 
 _GEOMETRY_KEY: Final[str] = "browser.geometry"
+_WARNED_KEY: Final[str] = "browser.account_warned"
+# Whoever signs in here signs in to YouTube as well
+_GOOGLE_LOGIN: Final[str] = "accounts.google.com"
 # From this text size on the address field gets a row of its own
 _WRAP_TEXT_SCALE: Final[float] = 1.5
 _MAX_TAB_TEXT: Final[int] = 60
@@ -71,6 +78,7 @@ class BrowserWindow(QWidget):
     closed = Signal()
     released = Signal()  # The queue does not need the closed window any more
     download_requested = Signal(object)  # DownloadRequest
+    settings_requested = Signal()
 
     def __init__(
         self,
@@ -94,7 +102,8 @@ class BrowserWindow(QWidget):
         self._make_page = make_page
         self._is_closing = False
         self._was_maximized = False
-        self.home_page = DEFAULT_HOME_PAGE
+        self._places = Places(data_dir)
+        self._is_warned = manager.db.get_setting(_WARNED_KEY) is not None
         self._build_ui()
         self._bind_shortcuts()
         self.setWindowTitle(self._window_title(""))
@@ -142,6 +151,7 @@ class BrowserWindow(QWidget):
         self.address.setAccessibleName(tr("browser.address"))
         self.address.setAccessibleDescription(tr("browser.address.description"))
         self.address.returnPressed.connect(self._on_address_entered)
+        self.btn_menu = self._build_menu()
         buttons = (self.btn_back, self.btn_forward, self.btn_reload, self.btn_home)
         if text_scale() < _WRAP_TEXT_SCALE:
             row = QHBoxLayout()
@@ -149,11 +159,13 @@ class BrowserWindow(QWidget):
             for button in buttons:
                 row.addWidget(button)
             row.addWidget(self.address, 1)
+            row.addWidget(self.btn_menu)
             bar_layout.addLayout(row)
         else:
             flow = FlowLayout()
             for button in buttons:
                 flow.addWidget(button)
+            flow.addWidget(self.btn_menu)
             bar_layout.addLayout(flow)
             bar_layout.addWidget(self.address)
         layout.addWidget(self.bar)
@@ -178,6 +190,34 @@ class BrowserWindow(QWidget):
         bottom_row.addWidget(self.btn_download)
         bottom_row.addWidget(self.lbl_status, 1)
         layout.addWidget(self.bottom)
+
+    def _build_menu(self) -> QPushButton:
+        button = QPushButton(tr("browser.menu"))
+        menu = QMenu(button)
+        self.action_bookmark = menu.addAction("", self.toggle_bookmark)
+        self.action_bookmark.setText(self._with_key("browser.bookmark.add", "Ctrl+D"))
+        menu.addAction(self._with_key("browser.bookmarks", "Ctrl+Shift+O"), self.show_bookmarks)
+        menu.addAction(self._with_key("browser.history", "Ctrl+H"), self.show_history)
+        menu.addSeparator()
+        menu.addAction(tr("browser.settings"), self.settings_requested.emit)
+        menu.addAction(self._with_key("browser.help", "F1"), self.show_help)
+        menu.aboutToShow.connect(self._show_menu_state)
+        button.setMenu(menu)
+        return button
+
+    @staticmethod
+    def _with_key(key: str, shortcut: str) -> str:
+        """Name the keys beside the text; the window itself listens to them."""
+        return f"{tr(key)}\t{shortcut}"
+
+    def _show_menu_state(self) -> None:
+        page = self.page
+        address = page.address if page is not None else ""
+        is_saved = self._places.is_bookmark(address)
+        self.action_bookmark.setText(
+            self._with_key(f"browser.bookmark.{'remove' if is_saved else 'add'}", "Ctrl+D")
+        )
+        self.action_bookmark.setEnabled(is_web_address(address))
 
     def _build_find_bar(self) -> QFrame:
         self.find_bar = QFrame()
@@ -235,6 +275,10 @@ class BrowserWindow(QWidget):
             "Ctrl+-": lambda: self._step_zoom(-1),
             "Ctrl+0": lambda: self._step_zoom(0),
             "F11": self.toggle_full_screen,
+            "Ctrl+D": self.toggle_bookmark,
+            "Ctrl+Shift+O": self.show_bookmarks,
+            "Ctrl+H": self.show_history,
+            "F1": self.show_help,
         }
         for sequence, action in self._commands.items():
             shortcut = QShortcut(QKeySequence(sequence), self)
@@ -271,6 +315,10 @@ class BrowserWindow(QWidget):
         page.history_changed.connect(lambda: self._show_page_state(page))
         page.loading_changed.connect(lambda _on: self._on_loading(page))
         page.title_changed.connect(lambda _text: self._show_title(page))
+        page.title_changed.connect(lambda text: self._places.name_visit(page.address, text))
+        page.visited.connect(lambda: self._places.add_visit(page.address, page.title))
+        page.address_changed.connect(self._warn_about_account)
+        page.save_passwords(self._manager.settings.saves_passwords)
         page.load_failed.connect(
             lambda address: self.tell(tr("browser.load_failed", host=_host(address) or address))
         )
@@ -293,7 +341,7 @@ class BrowserWindow(QWidget):
     def open_tab(self, text: str = "") -> None:
         """Open an address, or search for a text, in a new tab; without a text the home page."""
         page = self._add_page()
-        page.open(address_to_open(text) or self.home_page)
+        page.open(self._address_to_open(text) or self.home_page)
         page.setFocus()
 
     def new_tab(self) -> None:
@@ -447,10 +495,68 @@ class BrowserWindow(QWidget):
     def _say_tab(self) -> None:
         self._say(self.tabs.tabText(self.tabs.currentIndex()).replace("&&", "&"))
 
+    # Bookmarks, history and settings
+
+    @property
+    def home_page(self) -> str:
+        return self._manager.settings.start_address
+
+    def _address_to_open(self, text: str) -> str | None:
+        return address_to_open(text, self._manager.settings.search_engine)
+
+    def apply_settings(self) -> None:
+        """Tell the open pages what the user has changed in the settings."""
+        for page in self._watches:
+            page.save_passwords(self._manager.settings.saves_passwords)
+
+    def toggle_bookmark(self) -> None:
+        page = self.page
+        if page is None or not is_web_address(page.address):
+            return
+        if self._places.is_bookmark(page.address):
+            is_done = self._places.remove_bookmark(page.address)
+            key = "removed"
+        else:
+            is_done = self._places.add_bookmark(page.address, page.title)
+            key = "added"
+        self.tell(tr(f"browser.bookmark.{key}" if is_done else "browser.bookmark.failed"))
+
+    def show_bookmarks(self) -> None:
+        self._show_places(is_history=False)
+
+    def show_history(self) -> None:
+        self._show_places(is_history=True)
+
+    def _show_places(self, *, is_history: bool) -> None:
+        dialog = PlacesDialog(self._places, is_history=is_history, parent=self)
+        is_chosen = messages.run_dialog(dialog) == PlacesDialog.DialogCode.Accepted
+        page = self.page
+        if is_chosen and dialog.chosen is not None and page is not None and not self._is_closing:
+            page.open(dialog.chosen)
+            page.setFocus()
+
+    def show_help(self) -> None:
+        open_help(self, TOPIC_BROWSER)
+
+    def _warn_about_account(self, address: str) -> None:
+        """Say once what a login means for downloads from YouTube."""
+        is_login = _host(address) == _GOOGLE_LOGIN
+        if self._is_warned or not is_login or not self._manager.settings.shares_login:
+            return
+        self._is_warned = True
+        # Not from inside a call of the page
+        QTimer.singleShot(0, self._show_account_warning)
+
+    def _show_account_warning(self) -> None:
+        if self._is_closing:
+            return
+        self._manager.db.set_setting(_WARNED_KEY, "1")
+        messages.warning(self, tr("browser.name"), tr("browser.account_warning"))
+
     # Commands
 
     def _on_address_entered(self) -> None:
-        address = address_to_open(self.address.text())
+        address = self._address_to_open(self.address.text())
         page = self.page
         if address is None or page is None:
             return

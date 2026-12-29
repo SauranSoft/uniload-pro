@@ -35,6 +35,7 @@ from uniload_core.browser_file import BrowserFile, BrowserFileState, Wish
 from uniload_core.media_find import MAX_PLAYLIST_CHARS, NetworkReply, is_playlist
 from uniload_core.models import SiteCookie
 from uniload_ui.browser_page import (
+    BrowserData,
     BrowserPage,
     BrowserSession,
     FileOffer,
@@ -85,11 +86,20 @@ _DEVICES: Final[dict[int, str]] = {
 }
 _HARMLESS_PERMISSIONS: Final[frozenset[int]] = frozenset({9, 13})
 
+# COREWEBVIEW2_BROWSING_DATA_KINDS
+_DATA_KINDS: Final[dict[BrowserData, int]] = {
+    BrowserData.HISTORY: 0x1000 | 0x200,  # Pages and downloads
+    BrowserData.SITES: 0x80,
+    BrowserData.PASSWORDS: 0x800 | 0x400,  # Passwords and what was typed into forms
+    BrowserData.CACHE: 0x100,
+}
+
 _KEY_NAMES: Final[dict[int, str]] = {
     0x09: "Tab",
     0x24: "Home",
     0x25: "Left",
     0x27: "Right",
+    0x70: "F1",
     0x72: "F3",
     0x74: "F5",
     0x75: "F6",
@@ -106,7 +116,11 @@ _FOCUS_REMINDER_MS: Final[int] = 200
 
 
 class WebViewError(RuntimeError):
-    """The browser engine is missing or does not start."""
+    """The browser engine does not start."""
+
+
+class WebViewMissingError(WebViewError):
+    """Windows has no browser engine."""
 
 
 def _windll(name: str) -> Any:
@@ -223,10 +237,10 @@ class WebEnvironment:
         self._waiting: list[tuple[int, Callable[[Any], None]]] = []
 
     def start(self) -> None:
-        """Start the engine. Raises WebViewError if Windows has none."""
+        """Start the engine. Raises WebViewMissingError if Windows has none."""
         version = runtime_version()
         if version is None:
-            raise WebViewError("The WebView2 runtime is not installed.")
+            raise WebViewMissingError("The WebView2 runtime is not installed.")
         logger.info("WebView2 %s, data in %s.", version, self.data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         done = _handler(
@@ -486,6 +500,29 @@ class WebPage(BrowserPage):
             manager.GetCookies("", _handler("ICoreWebView2GetCookiesCompletedHandler", on_cookies))
 
         self._run(read)
+
+    def _profile(self, interface: str) -> Any:
+        return _as(_as(self._core, "ICoreWebView2_13").Profile, interface)
+
+    def save_passwords(self, is_on: bool) -> None:
+        def change() -> None:
+            self._profile("ICoreWebView2Profile6").IsPasswordAutosaveEnabled = is_on
+
+        self._run(change)
+
+    def clear_data(self, kinds: frozenset[BrowserData], done: Callable[[bool], None]) -> None:
+        def on_cleared(code: int) -> None:
+            if code < 0:
+                logger.error("The browser did not erase its data: 0x%08X.", code & 0xFFFFFFFF)
+            done(code >= 0)
+
+        def clear() -> None:
+            self._profile("ICoreWebView2Profile2").ClearBrowsingData(
+                sum(_DATA_KINDS[kind] for kind in kinds),
+                _handler("ICoreWebView2ClearBrowsingDataCompletedHandler", on_cleared),
+            )
+
+        self._run(clear)
 
     def rest(self) -> None:
         def leave() -> None:
@@ -762,6 +799,8 @@ class WebPage(BrowserPage):
     def _on_address(self, _sender: Any, _args: Any) -> None:
         self.address = _text(self._core, "ICoreWebView2", "Source")
         self.address_changed.emit(self.address)
+        if not self.is_loading:  # The page itself has changed the address, as YouTube does
+            self.visited.emit()
 
     def _on_title(self, _sender: Any, _args: Any) -> None:
         self.title = _text(self._core, "ICoreWebView2", "DocumentTitle")
@@ -779,6 +818,8 @@ class WebPage(BrowserPage):
     def _on_completed(self, _sender: Any, args: Any) -> None:
         self._set_loading(False)
         status = int(args.WebErrorStatus)
+        if args.IsSuccess:
+            self.visited.emit()
         # A link pressed while the page was loading, or a file instead of a page
         if not args.IsSuccess and status not in _NOT_FAILURES:
             logger.info("A page did not open: status %d.", status)

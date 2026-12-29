@@ -14,7 +14,7 @@ The engine is chosen automatically from the link. You do not need to pick it.
 
 1. Copy the link in your browser.
 2. Paste it into the link field at the top of the window (Ctrl+L) and press Enter.
-3. The program checks the link and opens the New download window. For a video, choose the type and quality, then select Start download.
+3. The program checks the link. For a video or a file it opens the New download window; an ordinary page opens in the [built-in browser](#browser). For a video, choose the type and quality, then select Start download.
 
 Progress is shown in the table and on the panel below it. Press Enter or double-click to open a finished file.
 
@@ -48,9 +48,44 @@ For a video, the Quality from the server list shows the sizes the site offers. T
 
 Live streams are not recorded. Try again when the stream is over and the site has saved it.
 
-**Web page.** If a page has no video, the program says so and saves nothing. To save the page itself, open it in a browser and press Ctrl+S.
+**Web page.** If a link in the main window leads to an ordinary page, the [built-in browser](#browser) opens. The New download window says that the page has no video and saves nothing.
 
 The first video download may take longer than usual: the program downloads FFmpeg once and checks its checksum. See [Components](#components).
+
+## Browser
+<!-- id: browser -->
+
+The browser is for files and videos that have no direct link or need you to sign in to a site. The Browser button of the main window opens it. If the link field holds an address, that address opens.
+
+Type a site address or words to search for into the Address or search field and press Enter.
+
+**Files.** Press the download button of the site. The file goes to the common list of UniLoad Pro; the browser has no list of its own. Some files can be received only by the browser itself. Even then you may close the tab and the browser window: the download goes on while the program is open.
+
+**Video and audio.** Start playing. When the program finds a recording, the Download button at the bottom of the window becomes available and shows how many were found. Press it, choose the recording and, if there is a choice, the quality. Not everything is found: films with copy protection cannot be downloaded.
+
+**Signing in.** Sign in to a site as usual. Downloads get this login, but only for their own site. Google sometimes refuses to sign you in from built-in browsers, and there is no way around it. After you sign in to a Google account, YouTube videos are downloaded in its name, and YouTube may restrict the account.
+
+**Bookmarks and history.** Open them from the browser menu. In the list Enter opens a page and Delete removes an entry. The history is kept for 90 days.
+
+**Safety.** A site with a wrong certificate does not open. The browser asks every time before a site may use the microphone, the camera or your location.
+
+| Keys | Action |
+|---|---|
+| F6 | Move between the page, the Download button and the address field |
+| Ctrl+L | Address field |
+| Ctrl+T, Ctrl+W | New tab, close the tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
+| Alt+Left, Alt+Right | Back, forward |
+| Alt+Home | Home page |
+| F5 | Reload the page |
+| Ctrl+F, F3 | Find in the page, next match |
+| Ctrl+D | Add or remove a bookmark |
+| Ctrl+Shift+O | Bookmarks |
+| Ctrl+H | History |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom |
+| F11 | Full screen |
+
+The browser runs on the Windows component Microsoft Edge WebView2. If it is missing, the program offers to install it from the Microsoft site.
 
 ## List of links
 <!-- id: import -->
@@ -229,6 +264,17 @@ A new folder counts from the next file. The current file goes to the previous on
 
 If the drive with the chosen folder is disconnected (an external drive, for example), the program tells you at its start and when a download starts. Connect the drive or choose another folder.
 
+## Settings: browser
+<!-- id: settings-browser -->
+
+Tools → Settings… → Browser, or Menu → Browser settings in the [browser](#browser) itself.
+
+- **Home page.** A new tab opens it. If the field is empty, the first page of the search engine opens.
+- **Search engine.** DuckDuckGo, Google, Bing or Yandex.
+- **Share the site login with downloads.** A download gets the cookies of its site. Without this the browser itself gets files that need a login, and videos may fail.
+- **Offer to save passwords.** Off by default.
+- **Clear browser data…** Deletes the history of visited pages, the cookies together with the logins, saved passwords and temporary files: select what you want. Bookmarks and downloaded files stay.
+
 ## Settings: updates
 <!-- id: settings-updates -->
 
@@ -270,12 +316,12 @@ UniLoad Pro protects your computer and your home network:
 
 - **Certificate checks.** Every HTTPS connection is verified; the check cannot be turned off.
 - **Home network protection.** The program does not open links to addresses inside your network: a router, a network storage device, 192.168.x.x, localhost. This stops websites from using the downloader to reach your devices. The protection also covers redirects and video sites.
-- **Sign-in data.** When a site redirects to another site, sign-in data and cookies are not passed on.
+- **Sign-in data.** Only a download from the same site gets the cookies of the browser. They are not passed on when a site redirects to another one, and they are not written to the download history or the log.
 - **Safe file names.** Characters and reserved names that Windows forbids are replaced.
 - **The "from the internet" mark.** Downloaded files are marked the same way a browser marks them.
 - **yt-dlp plugins.** If other yt-dlp plugins are installed on the computer, UniLoad Pro does not load them.
 
-**Downloading from devices at home.** UniLoad Pro cannot download from your own network storage or router: the protection is always on and cannot be turned off. Open such a file in File Explorer or a browser. The Local network button of versions up to 15.0 is gone, and its earlier state has no effect.
+**Downloading from devices at home.** UniLoad Pro cannot download from your own network storage or router: the protection is always on and cannot be turned off. Open such a file in File Explorer or your usual browser. The Local network button of versions up to 15.0 is gone, and its earlier state has no effect.
 
 ## Keyboard shortcuts
 <!-- id: keys -->
@@ -311,11 +357,11 @@ You can use the program without a mouse. It works with the NVDA and Windows Narr
 - If Deno is not found, install it.
 - If FFmpeg is damaged, reinstall it.
 
-**"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Get a fresh link in your browser. An interrupted download can continue from it: see [If a download was interrupted](#resume).
+**"HTTP error 403" or "access denied".** The link has expired or is only available after you sign in to the site. Open the site in the [built-in browser](#browser), sign in and press the download button there. An interrupted download can continue from it: see [If a download was interrupted](#resume).
 
 **Downloads often break off.** The program continues from where the connection broke and gives up only after five failed attempts in a row. Time without internet does not count. The server may limit the number of connections. Lower the number of threads in Settings: see [Settings: downloads](#settings-downloads).
 
-**"Connection to the internal address … was blocked".** Home network protection was triggered. It cannot be turned off. If it is your own device, get the file with File Explorer or a browser.
+**"Connection to the internal address … was blocked".** Home network protection was triggered. It cannot be turned off. If it is your own device, get the file with File Explorer or your usual browser.
 
 **"Download history restored".** The history file was damaged or lost, for example by a sudden power cut. The program restored the history and settings from the backup copy. The latest records may be missing; downloaded files are not affected. A damaged file stays beside it as `state.damaged-….db` and can be deleted. The program keeps the last three of them.
 
@@ -345,6 +391,7 @@ The program's own data is kept in `%LOCALAPPDATA%\UniLoadPro`. To open it, paste
 | Activity log | `logs` folder |
 | Unfinished parts (kept for 7 days) and finished files that could not be moved | `staging` folder |
 | FFmpeg and Deno installed by the program | `bin` folder |
+| Browser data: bookmarks, visited pages, site logins | `browser` folder |
 | yt-dlp updates | `components\yt-dlp` folder |
 | Downloaded installer of a new version (deleted at the next start) | `updates` folder |
 
@@ -352,17 +399,19 @@ Links are masked in the log: access keys and their parameters are not written.
 
 The program itself only goes online:
 
-- to your links;
+- to your links and to the pages that you open in the browser;
+- to download the WebView2 component from the Microsoft site with your consent;
 - to download or check components (FFmpeg with the first video download; the others only when you ask in the Components window);
 - when you check for program updates;
 - after a lost connection, to find out whether there is internet: to the page `www.msftconnecttest.com`, which Windows itself uses, or, if it cannot be reached, to `github.com`.
 
-No information about you or your computer is collected or sent.
+UniLoad Pro does not collect or send information about you or your computer. The sites that you open in the browser follow their own rules, and WebView2 follows those of Microsoft.
 
 ## Key features
 <!-- id: features -->
 
 - **Two engines in one program.** A Turbo engine for files and a Media engine for video sites, chosen automatically.
+- **Built-in browser.** Downloads files and videos that need you to sign in or have no direct link.
 - **Speed with care.** Up to 32 threads per file. When a server limits downloads, the number of threads drops by itself, and file-sharing services that damage files downloaded over several connections use a single thread.
 - **Integrity.** Parts are checked, SHA-256 is computed for every file, and the file is compared with the server's checksum when the server provides one.
 - **Verified updates.** A yt-dlp update is installed only after its digital signature is verified and the update passes a self-test, and it rolls back by itself if it fails.
@@ -384,7 +433,7 @@ No information about you or your computer is collected or sent.
 
 If any check fails, the update is not installed. The download can be cancelled. During installation the program closes and then opens again. Settings, history and downloaded files are kept.
 
-**Uninstalling.** Windows Settings → Apps → Installed apps → UniLoad Pro → Uninstall. Downloaded files, history and settings are kept. To remove them as well, delete the `%LOCALAPPDATA%\UniLoadPro` folder: see [Program data](#data).
+**Uninstalling.** Windows Settings → Apps → Installed apps → UniLoad Pro → Uninstall. Downloaded files, history and settings are kept. The uninstaller asks separately about the data of the browser. To remove them as well, delete the `%LOCALAPPDATA%\UniLoadPro` folder: see [Program data](#data).
 
 ## About
 <!-- id: about -->

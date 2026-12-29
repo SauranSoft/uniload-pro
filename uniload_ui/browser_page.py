@@ -4,12 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 
 from uniload_core.browser_file import BrowserFile
 from uniload_core.models import SiteCookie
+
+
+class BrowserData(StrEnum):
+    """What the engine keeps about the user and can erase."""
+
+    HISTORY = "history"
+    SITES = "sites"  # Cookies and whatever else the sites have saved
+    PASSWORDS = "passwords"  # nosec B105 - the name of a kind of data
+    CACHE = "cache"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +82,7 @@ class BrowserPage(QWidget):
     close_requested = Signal()
     crashed = Signal(bool)  # True: the engine itself, with all tabs
     full_screen_changed = Signal(bool)
+    visited = Signal()  # The page at the present address has opened
     # Tab or Shift+Tab beyond the ends of the page: True is forward
     left = Signal(bool)
     # Number of the match and how many there are; 0, 0 is nothing found
@@ -117,6 +128,14 @@ class BrowserPage(QWidget):
 
     def read_session(self, done: Callable[[BrowserSession], None]) -> None:
         """Read the cookies of all sites and the name of the browser."""
+        raise NotImplementedError
+
+    def save_passwords(self, is_on: bool) -> None:
+        """Let the engine offer to save passwords, or not."""
+        raise NotImplementedError
+
+    def clear_data(self, kinds: frozenset[BrowserData], done: Callable[[bool], None]) -> None:
+        """Erase data of all sites; done is told if it worked."""
         raise NotImplementedError
 
     def rest(self) -> None:

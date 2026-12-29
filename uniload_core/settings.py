@@ -18,6 +18,12 @@ from uniload_core.database import TaskDatabase
 from uniload_core.i18n import normalize_language, tr
 from uniload_core.models import MediaCategory
 from uniload_core.storage import write_test_file
+from uniload_core.web_address import (
+    DEFAULT_SEARCH_ENGINE,
+    normalize_home_page,
+    normalize_search_engine,
+    start_page,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +37,10 @@ KEY_FOLDER_FILES: Final[str] = "folder_files"
 KEY_LANGUAGE: Final[str] = "ui_language"
 KEY_THEME: Final[str] = "ui_theme"
 KEY_CHECK_UPDATES: Final[str] = "check_updates_at_start"
+KEY_HOME_PAGE: Final[str] = "browser_home_page"
+KEY_SEARCH_ENGINE: Final[str] = "browser_search_engine"
+KEY_SHARES_LOGIN: Final[str] = "browser_shares_login"
+KEY_SAVES_PASSWORDS: Final[str] = "browser_saves_passwords"
 # Local network switch of 12.0-15.0. Removed in 15.1: addresses are always checked, and a
 # stored "on" is deleted so that it can never come back to life.
 _REMOVED_KEYS: Final[tuple[str, ...]] = ("allow_private_ips",)
@@ -81,6 +91,16 @@ class AppSettings:
     # None until the first launch stores the Windows display language
     language: str | None = None
     theme: str = THEME_SYSTEM
+    # Browser. An empty home page means the first page of the search engine
+    home_page: str = ""
+    search_engine: str = DEFAULT_SEARCH_ENGINE
+    shares_login: bool = True  # Downloads get the login of the site
+    saves_passwords: bool = False
+
+    @property
+    def start_address(self) -> str:
+        """The page that a new tab of the browser opens."""
+        return self.home_page or start_page(self.search_engine)
 
     def folder_for(self, category: MediaCategory) -> Path | None:
         """Return the custom root folder for a category, or None for the default."""
@@ -110,6 +130,10 @@ def _parse_threads(raw: str | None, default: int) -> int:
     return clamped
 
 
+def _parse_switch(raw: str | None, default: bool) -> bool:
+    return default if raw is None else raw != "0"
+
+
 def _parse_folder(raw: str | None) -> Path | None:
     if raw is None or not raw.strip():
         return None
@@ -125,15 +149,20 @@ def load_settings(db: TaskDatabase, defaults: AppSettings | None = None) -> AppS
     base = defaults or AppSettings()
     for key in _REMOVED_KEYS:
         db.delete_setting(key)
-    stored_check = db.get_setting(KEY_CHECK_UPDATES)
     return AppSettings(
         threads=_parse_threads(db.get_setting(KEY_THREADS), base.threads),
         video_dir=_parse_folder(db.get_setting(KEY_FOLDER_VIDEO)),
         music_dir=_parse_folder(db.get_setting(KEY_FOLDER_MUSIC)),
         files_dir=_parse_folder(db.get_setting(KEY_FOLDER_FILES)),
-        check_updates=stored_check != "0" if stored_check is not None else base.check_updates,
+        check_updates=_parse_switch(db.get_setting(KEY_CHECK_UPDATES), base.check_updates),
         language=normalize_language(db.get_setting(KEY_LANGUAGE)) or base.language,
         theme=normalize_theme(db.get_setting(KEY_THEME) or base.theme),
+        home_page=normalize_home_page(db.get_setting(KEY_HOME_PAGE)) or base.home_page,
+        search_engine=normalize_search_engine(
+            db.get_setting(KEY_SEARCH_ENGINE) or base.search_engine
+        ),
+        shares_login=_parse_switch(db.get_setting(KEY_SHARES_LOGIN), base.shares_login),
+        saves_passwords=_parse_switch(db.get_setting(KEY_SAVES_PASSWORDS), base.saves_passwords),
     )
 
 
@@ -145,6 +174,10 @@ def save_settings(db: TaskDatabase, settings: AppSettings) -> None:
         KEY_CHECK_UPDATES: "1" if settings.check_updates else "0",
         KEY_LANGUAGE: normalize_language(settings.language) or "",
         KEY_THEME: normalize_theme(settings.theme),
+        KEY_HOME_PAGE: normalize_home_page(settings.home_page) or "",
+        KEY_SEARCH_ENGINE: normalize_search_engine(settings.search_engine),
+        KEY_SHARES_LOGIN: "1" if settings.shares_login else "0",
+        KEY_SAVES_PASSWORDS: "1" if settings.saves_passwords else "0",
     }
     for category, key in _FOLDER_KEYS.items():
         folder = settings.folder_for(category)

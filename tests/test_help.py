@@ -20,6 +20,7 @@ from uniload_ui.help_window import (
     SETTINGS_TOPICS,
     TOPIC_ABOUT,
     TOPIC_ADD,
+    TOPIC_BROWSER,
     TOPIC_COMPONENTS,
     TOPIC_RESUME,
     TOPIC_START,
@@ -64,7 +65,7 @@ def test_every_language_has_the_same_topics_in_order(language: str) -> None:
 
 def test_windows_open_existing_topics() -> None:
     ids = set(_ids("ru"))
-    windows = (TOPIC_START, TOPIC_ADD, TOPIC_RESUME, TOPIC_COMPONENTS, TOPIC_ABOUT)
+    windows = (TOPIC_START, TOPIC_ADD, TOPIC_RESUME, TOPIC_COMPONENTS, TOPIC_ABOUT, TOPIC_BROWSER)
     for topic in (*windows, *SETTINGS_TOPICS):
         assert topic in ids
 
@@ -91,7 +92,9 @@ def test_settings_topic_titles_name_the_real_pages(language: str) -> None:
     i18n.set_language(language)
     topics = {t.topic_id: t.title for t in load_guide(language)}
     for topic_id, page in zip(
-        SETTINGS_TOPICS, ("language", "appearance", "downloads", "folders", "updates"), strict=True
+        SETTINGS_TOPICS,
+        ("language", "appearance", "downloads", "folders", "browser", "updates"),
+        strict=True,
     ):
         assert i18n.tr(f"settings.section.{page}").lower() in topics[topic_id].lower()
 

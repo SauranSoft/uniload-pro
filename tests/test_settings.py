@@ -37,6 +37,7 @@ from uniload_core.storage import (
     get_category_root_dir,
 )
 from uniload_ui.about_dialog import AboutDialog, find_licenses_dir, release_series
+from uniload_ui.help_window import SETTINGS_TOPICS
 from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.theme import apply_app_theme
 from uniload_ui.v13_app import UniLoadV13Window
@@ -215,7 +216,7 @@ def test_settings_dialog_returns_edited_settings(qapp: QApplication, tmp_path: P
     del qapp
     with DownloadManager(base_data_dir=tmp_path / "appdata") as manager:
         dialog = SettingsDialog(manager.settings, default_paths=manager.default_paths)
-        assert dialog.section_list.count() == 5  # Language, Appearance, Downloads, Folders, Updates
+        assert dialog.section_list.count() == len(SETTINGS_TOPICS)
         assert dialog.combo_language.count() == 3
         assert dialog.spin_threads.maximum() == MAX_THREADS
         assert dialog.spin_threads.value() == 8
@@ -253,7 +254,7 @@ def test_about_dialog_shows_version_developer_and_news(qapp: QApplication) -> No
     texts = [label.text() for label in dialog.findChildren(type(dialog.lbl_version))]
     assert any("Саурансофт" in text for text in texts)
     assert any("LGPL-3.0" in text for text in texts)
-    assert "15.3.1" in dialog.whats_new.toPlainText()
+    assert "16.0.0" in dialog.whats_new.toPlainText()
     assert (find_licenses_dir() / "QT_LGPL_NOTICE.txt").is_file()
 
 

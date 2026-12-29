@@ -22,6 +22,9 @@
 | `uniload_core/settings.py` | Настройки пользователя: значения по умолчанию, проверка, хранение в `state.db` |
 | `uniload_core/i18n.py`, `uniload_core/locales/` | Тексты интерфейса по ключам (`tr()`): казахский, русский и английский каталоги |
 | `uniload_ui/` | Интерфейс на PySide6 (Qt for Python, LGPL-3.0) |
+| `uniload_ui/browser_window.py`, `uniload_ui/webview2.py` | Встроенный браузер: окно с вкладками и движок WebView2 через `comtypes` |
+| `uniload_ui/assets/webview2/` | `WebView2Loader.dll` и библиотека типов из WebView2 SDK |
+| `uniload_core/places.py` | Закладки и история посещений |
 | `uniload_ui/help/` | Справка для пользователя: `ru.md` (эталон), `kk.md`, `en.md` |
 | `licenses/` | Тексты LGPL/GPL и уведомление о Qt — обязательно идут с каждой копией программы |
 | `tests/` | Тесты pytest |
@@ -73,7 +76,8 @@ ZIP-архив больше не собирается по умолчанию: �
 `winget install JRSoftware.InnoSetup`). Установщик ставит программу для текущего пользователя
 без прав администратора в `%LOCALAPPDATA%\Programs\UniLoad Pro`, на казахском, русском или
 английском; выбранный язык программа берёт при первом запуске
-(`HKCU\Software\Sauransoft\UniLoad Pro\InstallLanguage`). При удалении данные пользователя остаются.
+(`HKCU\Software\Sauransoft\UniLoad Pro\InstallLanguage`). При удалении данные пользователя остаются,
+о данных браузера установщик спрашивает.
 
 ## Выпуск обновления программы
 
@@ -84,7 +88,7 @@ ZIP-архив больше не собирается по умолчанию: �
 1. Собрать установщик (`--installer`) и выложить его на сайт.
 2. Подписать манифест:
    ```powershell
-   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v15.3.1_Setup_win_amd64.exe --version 15.3.1 --url https://github.com/SauranSoft/uniload-pro/releases/download/v15.3.1/UniLoadPro_v15.3.1_Setup_win_amd64.exe --notes notes.json --out site\uniload
+   .venv\Scripts\python.exe scripts\sign_update.py sign --key %USERPROFILE%\SauransoftKeys\uniload-update-ed25519.pem --installer release\UniLoadPro_v16.0.0_Setup_win_amd64.exe --version 16.0.0 --url https://github.com/SauranSoft/uniload-pro/releases/download/v16.0.0/UniLoadPro_v16.0.0_Setup_win_amd64.exe --notes notes.json --out site\uniload
    ```
 3. Создать выпуск `vX.Y.Z` в GitHub Releases и приложить установщик, `SHA256SUMS.txt`,
    `manifest.json` и `manifest.json.sig`. Программа берёт описание по адресу `UPDATE_SITE_BASE`
@@ -137,7 +141,8 @@ ZIP-архив больше не собирается по умолчанию: �
 `%LOCALAPPDATA%\UniLoadPro`: `state.db` (история и настройки), `state.backup.db` и
 `state.backup-old.db` (последняя и вчерашняя копии), `logs\` (ссылки в журнале маскируются),
 `staging\` (недокачанные части хранятся 7 дней, готовые файлы ждут там переноса в свою папку),
-`bin\` (FFmpeg), `uniload.lock` (защита от второго экземпляра).
+`bin\` (FFmpeg), `browser\` (профиль WebView2 и `places.db` с закладками и историей посещений),
+`uniload.lock` (защита от второго экземпляра).
 
 Папки загрузки по умолчанию: «Видео» и «Музыка» Windows, `Загрузки\UniLoad`; их можно
 сменить в окне «Настройки».
@@ -161,10 +166,8 @@ ZIP-архив больше не собирается по умолчанию: �
 | 15.2.2 ✅ | Видео и обрывы связи: ожидание интернета, системный прокси и VPN, отмена FFmpeg, прямые эфиры |
 | 15.3 ✅ | Удобство: очередь загрузок, полная история и сортировка, размер окна, сигнал на панели задач |
 | 15.3.1 ✅ | Качество и имена видео, остановка очереди при отключённом диске, запрет сна во время загрузки, настройки без ожидания |
-| 15.x | Почта для обратной связи и сайт (адрес обновлений), проверка казахского текста носителем языка |
+| 16.0 ✅ | Встроенный браузер: вкладки, поиск видео на странице, загрузки со входом на сайт, закладки, история, настройки |
+| 16.x | Почта для обратной связи и сайт (адрес обновлений), проверка казахского текста носителем языка |
 
 Далее:
-- Встроенный браузер. Cookies и заголовки из него передаются через `RequestContext`: ядро
-  уже привязывает cookies к сайту и не отправляет учётные данные на другие домены при
-  перенаправлениях.
 - Подписка и лицензирование.

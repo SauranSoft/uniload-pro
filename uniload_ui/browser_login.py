@@ -19,7 +19,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from uniload_core.engines import DownloadController
 from uniload_core.models import RequestContext
 from uniload_core.site_session import cookies_for
-from uniload_ui.browser_page import BrowserPage, BrowserSession
+from uniload_ui.browser_page import BrowserData, BrowserPage, BrowserSession
 from uniload_ui.webview2 import WebEnvironment, WebPage, WebViewError
 
 logger = logging.getLogger(__name__)
@@ -40,11 +40,13 @@ class BrowserLogin(QObject):
         self,
         data_dir: Path,
         open_page: Callable[[], BrowserPage | None],
+        is_allowed: Callable[[], bool],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._data_dir = data_dir
         self._open_page = open_page
+        self._is_allowed = is_allowed
         self._hidden: BrowserPage | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -56,6 +58,8 @@ class BrowserLogin(QObject):
         self, context: RequestContext, url: str, controller: DownloadController
     ) -> RequestContext:
         """Return the context with the login of the site. Not for the window's thread."""
+        if not self._is_allowed():
+            return context
         answer: _Answer = queue.SimpleQueue()
         self._asked.emit(answer)
         until = time.monotonic() + _ANSWER_SEC
@@ -82,6 +86,18 @@ class BrowserLogin(QObject):
         except Exception:  # The engine has its own kinds of errors
             logger.exception("The cookies of the browser cannot be read.")
             answer.put(None)
+
+    def clear_data(self, kinds: frozenset[BrowserData], done: Callable[[bool], None]) -> None:
+        """Erase data of the browser, also while its window is closed."""
+        page = self._open_page() or self._hidden_page()
+        if page is None:
+            done(not self._data_dir.is_dir())  # No folder: nothing has ever been saved
+            return
+        try:
+            page.clear_data(kinds, done)
+        except Exception:  # The engine has its own kinds of errors
+            logger.exception("The data of the browser cannot be erased.")
+            done(False)
 
     def _hidden_page(self) -> BrowserPage | None:
         if self._hidden is None:

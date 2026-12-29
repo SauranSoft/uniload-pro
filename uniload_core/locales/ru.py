@@ -205,6 +205,26 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "Язык интерфейса изменится после перезапуска. Перезапустить UniLoad Pro сейчас?"
     ),
+    "settings.section.browser": "Браузер",
+    "settings.browser.home": "&Домашняя страница:",
+    "settings.browser.home.hint": (
+        "Если поле пустое, открывается главная страница выбранной поисковой системы."
+    ),
+    "settings.browser.home.wrong": "Адрес домашней страницы введён с ошибкой. Пример: example.com",
+    "settings.browser.search": "&Поисковая система:",
+    "settings.browser.search.accessible": "Поисковая система",
+    "settings.browser.search.duckduckgo": "DuckDuckGo",
+    "settings.browser.search.google": "Google",
+    "settings.browser.search.bing": "Bing",
+    "settings.browser.search.yandex": "Яндекс",
+    "settings.browser.login": "Передавать загрузкам &вход на сайт",
+    "settings.browser.login.hint": (
+        "Загрузка из браузера получает cookies своего сайта, поэтому скачивается и то, "
+        "что открывается только после входа. Без этого файлы за входом получает сам "
+        "браузер, а видео могут не скачаться."
+    ),
+    "settings.browser.passwords": "Предлагать &сохранять пароли",
+    "settings.browser.clear": "&Очистить данные браузера…",
     "settings.section.updates": "Обновления",
     "settings.updates.check_at_start": "&Проверять обновления при запуске",
     "settings.updates.hint": (
@@ -230,16 +250,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "Что нового в версии {version}",
     "about.whats_new_accessible": "Список изменений в этой версии",
     "about.whats_new_body": (
-        "15.3.1\n"
-        "• Видео: из потоков одного размера берётся лучший, другое качество сохраняется "
-        "отдельным файлом, вертикальные видео скачиваются в выбранном размере.\n"
-        "• Для музыки всегда доступны MP3 320, MP3 192 и WAV.\n"
-        "• Компьютер не засыпает, пока идёт загрузка.\n"
-        "• Если диск отключён или заполнен, очередь останавливается и ждёт кнопки «Продолжить».\n"
-        "• Повторы в списке ссылок пропускаются, прерванные загрузки не теряются после ответа "
-        "«Нет».\n"
-        "• Настройки открываются во время загрузки, а подробности показывают выбранную запись.\n"
-        "• FFmpeg докачивается после обрыва и слушается паузы."
+        "16.0.0\n"
+        "• Встроенный браузер: кнопка «Браузер» рядом с кнопкой «Проверить и скачать». В "
+        "нём есть вкладки, поиск, закладки и история.\n"
+        "• Кнопка «Скачать» внизу браузера показывает видео и аудио, которые нашлись на "
+        "странице.\n"
+        "• Файлы с сайтов идут прямо в очередь программы, в том числе доступные только "
+        "после входа.\n"
+        "• Поле ссылки само решает: видео и файлы скачиваются, обычная страница "
+        "открывается в браузере.\n"
+        "• В настройках появился раздел «Браузер»: домашняя страница, поисковая система, "
+        "пароли, очистка данных."
     ),
     "about.third_party_heading": "Сторонние компоненты",
     "about.third_party_body": (
@@ -846,6 +867,61 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.download.found": "Скачать, найдено: {count}",
     "browser.download.accessible": "Показать видео и аудио, которые нашлись на странице",
     "browser.download.added": "Передано в загрузки",
+    "browser.menu": "Меню",
+    "browser.bookmark.add": "Добавить закладку",
+    "browser.bookmark.remove": "Удалить закладку",
+    "browser.bookmark.added": "Закладка добавлена",
+    "browser.bookmark.removed": "Закладка удалена",
+    "browser.bookmark.failed": "Закладки не изменились: файл недоступен",
+    "browser.bookmarks": "Закладки",
+    "browser.history": "История",
+    "browser.settings": "Настройки браузера",
+    "browser.help": "Справка",
+    "browser.places.search": "Поиск по названию и адресу",
+    "browser.places.empty": "Ничего не найдено",
+    "browser.places.open": "Открыть",
+    "browser.places.delete": "Удалить",
+    "browser.places.deleted": "Удалено",
+    "browser.places.delete_all": "Удалить всё",
+    "browser.places.delete_all.question": "Удалить всю историю посещений? Закладки останутся.",
+    "browser.places.not_deleted": "Удалить не удалось: файл недоступен. Попробуйте ещё раз.",
+    "browser.clear.title": "Очистка данных браузера",
+    "browser.clear.label": "Что удалить:",
+    "browser.clear.history": "&История посещений",
+    "browser.clear.sites": "&Cookies и данные сайтов, в том числе вход",
+    "browser.clear.passwords": "&Сохранённые пароли и данные форм",
+    "browser.clear.cache": "&Временные файлы страниц",
+    "browser.clear.hint": (
+        "Без cookies придётся заново войти на сайты, а загрузки в очереди потеряют вход. "
+        "Закладки и скачанные файлы не удаляются."
+    ),
+    "browser.clear.button": "Удалить",
+    "browser.clear.working": "Данные удаляются",
+    "browser.clear.done": "Данные браузера удалены.",
+    "browser.clear.failed": (
+        "Удалить все данные не удалось. Закройте браузер и попробуйте ещё раз."
+    ),
+    "browser.account_warning": (
+        "Вы входите в аккаунт Google. После входа видео с YouTube будут скачиваться от "
+        "имени этого аккаунта, и YouTube может его ограничить или заблокировать. "
+        "Открытые видео скачиваются и без входа. Передачу входа загрузкам можно "
+        "отключить в настройках браузера."
+    ),
+    "browser.setup.title": "Компонент для браузера",
+    "browser.setup.text": (
+        "Браузеру нужен компонент Windows «Microsoft Edge WebView2», на этом компьютере "
+        "его нет. Программа скачает установщик с сайта Microsoft (около 2 МБ) и проверит "
+        "его подпись. Сам компонент установщик скачает отдельно."
+    ),
+    "browser.setup.install": "Скачать и установить",
+    "browser.setup.downloading": "Скачивается установщик Microsoft",
+    "browser.setup.verifying": "Проверяется подпись Microsoft",
+    "browser.setup.installing": "Компонент устанавливается, это может занять несколько минут",
+    "browser.setup.bad_signature": (
+        "У файла нет верной подписи Microsoft. Он удалён, ничего не установлено."
+    ),
+    "browser.setup.download_failed": "Установщик не скачался: {error}",
+    "browser.setup.failed": "Компонент не установился: {error}",
     "browser.found.title": "Найдено на странице",
     "browser.found.label": "Что скачать",
     "browser.media.nameless": "Видео без названия",

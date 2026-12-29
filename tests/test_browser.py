@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -12,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from uniload_core.browser_file import BrowserFile
+from uniload_core.engines import DownloadController
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.media_find import NetworkReply
@@ -23,10 +25,22 @@ from uniload_core.models import (
     RequestContext,
     SiteCookie,
 )
+from uniload_core.places import Places
+from uniload_core.settings import load_settings
 from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
-from uniload_ui import browser_window, media_watch, messages, v13_app, webview2
+from uniload_core.webview_setup import WebViewSetupError
+from uniload_ui import (
+    browser_window,
+    media_watch,
+    messages,
+    v13_app,
+    webview2,
+    webview_setup_dialog,
+)
 from uniload_ui.add_dialog import AddDownloadDialog
+from uniload_ui.browser_data_dialog import BrowserDataDialog
 from uniload_ui.browser_page import (
+    BrowserData,
     BrowserPage,
     BrowserSession,
     FileOffer,
@@ -35,7 +49,10 @@ from uniload_ui.browser_page import (
 )
 from uniload_ui.browser_window import BrowserWindow
 from uniload_ui.found_dialog import FoundDialog
+from uniload_ui.places_dialog import PlacesDialog
+from uniload_ui.settings_dialog import SettingsDialog
 from uniload_ui.v13_app import UniLoadV13Window
+from uniload_ui.webview_setup_dialog import WebViewSetupDialog
 from uniload_ui.workers import DownloadRequest
 
 
@@ -89,6 +106,13 @@ class FakePage(BrowserPage):
     def rest(self) -> None:
         self.calls.append(("rest",))
 
+    def save_passwords(self, is_on: bool) -> None:
+        self.saves_passwords = is_on
+
+    def clear_data(self, kinds: frozenset[BrowserData], done: Callable[[bool], None]) -> None:
+        self.calls.append(("clear", kinds))
+        done(True)
+
     def shut_down(self) -> None:
         self.calls.append(("shut_down",))
 
@@ -119,6 +143,14 @@ def window(
     yield browser
     browser.close()
     browser.deleteLater()
+
+
+def _wait(is_done: Callable[[], bool]) -> None:
+    for _ in range(250):
+        if is_done():
+            return
+        QTest.qWait(20)
+    raise AssertionError("It took too long")
 
 
 def _page(window: BrowserWindow) -> FakePage:
@@ -471,6 +503,235 @@ def test_results_reach_the_user_in_the_browser(
     monkeypatch.setattr(browser, "isActiveWindow", lambda: False)
     main_window._report("Done", "2 files", is_problem=False)
     assert boxes == ["Done"]
+
+
+# --- Bookmarks, history and settings ------------------------------------------------------
+
+
+def test_bookmark_of_the_page_is_added_and_removed(
+    window: BrowserWindow, spoken: list[str]
+) -> None:
+    page = _page(window)
+    page.open("https://news.example/")
+    page.title = "News"
+    window.toggle_bookmark()
+    window._show_menu_state()
+    assert window.action_bookmark.text().startswith(tr("browser.bookmark.remove"))
+    assert [place.title for place in window._places.bookmarks()] == ["News"]
+    window.toggle_bookmark()
+    assert window._places.bookmarks() == []
+    assert spoken == [tr("browser.bookmark.added"), tr("browser.bookmark.removed")]
+
+
+def test_visited_pages_are_in_the_history_and_open_from_it(
+    window: BrowserWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = _page(window)
+    for name in ("first", "second"):
+        page.open(f"https://{name}.example/")
+        page.visited.emit()
+        page.title = name
+        page.title_changed.emit(name)
+    page.open("https://failed.example/")
+
+    def choose(dialog: PlacesDialog) -> int:
+        assert dialog.list.count() == 2
+        assert dialog.list.item(0).text().startswith("second, second.example")
+        dialog.search.setText("FIRST")
+        assert dialog.list.count() == 1
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(messages, "run_dialog", choose)
+    window.show_history()
+    assert page.calls[-1] == ("open", "https://first.example/")
+    assert page.hasFocus()
+
+
+def test_places_are_deleted_with_the_keyboard(
+    qt_app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    places = Places(tmp_path)
+    for name in ("a", "b", "c"):
+        places.add_visit(f"https://{name}.example/", "")
+    dialog = PlacesDialog(places, is_history=True)
+    dialog.show()
+    dialog.activateWindow()
+    qt_app.processEvents()
+    dialog.list.setFocus()
+    dialog.list.setCurrentRow(1)
+    QTest.keyClick(dialog.list, Qt.Key.Key_Delete)
+    assert [place.address for place in places.visits()] == [
+        "https://c.example/",
+        "https://a.example/",
+    ]
+    assert dialog.chosen == "https://a.example/"
+    monkeypatch.setattr(messages, "confirm_destructive", lambda *_args, **_options: True)
+    dialog.btn_delete_all.click()
+    assert places.visits() == []
+    assert not dialog.btn_open.isEnabled()
+    assert dialog.btn_close.hasFocus()
+    dialog.close()
+    assert not PlacesDialog(places, is_history=False).btn_delete_all.isVisibleTo(dialog)
+
+
+def test_browser_follows_the_settings(window: BrowserWindow, manager: DownloadManager) -> None:
+    page = _page(window)
+    assert not page.saves_passwords
+    settings = dataclasses.replace(manager.settings, search_engine="bing", saves_passwords=True)
+    manager.apply_settings(settings)
+    window.apply_settings()
+    assert page.saves_passwords
+    window.go_home()
+    assert page.address == "https://www.bing.com/"
+    window.address.setText("a b")
+    window._on_address_entered()
+    assert page.address == "https://www.bing.com/search?q=a+b"
+    manager.apply_settings(dataclasses.replace(settings, home_page="https://home.example/"))
+    window.new_tab()
+    assert _page(window).address == "https://home.example/"
+
+
+def test_risk_for_the_account_is_told_once(
+    window: BrowserWindow, manager: DownloadManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown: list[str] = []
+    monkeypatch.setattr(messages, "warning", lambda _parent, _title, text: shown.append(text))
+    page = _page(window)
+    page.open("https://accounts.google.com.evil.example/")
+    for _ in range(2):
+        page.open("https://accounts.google.com/v3/signin")
+        QTest.qWait(10)
+    assert shown == [tr("browser.account_warning")]
+    assert manager.db.get_setting("browser.account_warned") == "1"
+
+
+def test_browser_settings_are_checked_and_saved(
+    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown: list[str] = []
+    monkeypatch.setattr(messages, "warning", lambda _parent, _title, text: shown.append(text))
+
+    def edit(dialog: SettingsDialog) -> int:
+        assert dialog.section_list.currentItem().text() == tr("settings.section.browser")
+        dialog.edit_home_page.setText("not an address")
+        dialog.btn_ok.click()
+        assert dialog.result_settings is None
+        assert shown == [tr("settings.browser.home.wrong")]
+        dialog.edit_home_page.setText("home.example")
+        dialog.combo_search.setCurrentIndex(dialog.combo_search.findData("google"))
+        dialog.check_shares_login.setChecked(False)
+        dialog.check_saves_passwords.setChecked(True)
+        dialog.btn_ok.click()
+        return dialog.result()
+
+    monkeypatch.setattr(messages, "run_dialog", edit)
+    main_window.btn_browser.click()
+    browser = main_window._browser
+    assert browser is not None
+    browser.settings_requested.emit()
+    saved = load_settings(main_window.manager.db)
+    assert saved.home_page == saved.start_address == "https://home.example"
+    assert (saved.search_engine, saved.shares_login, saved.saves_passwords) == (
+        "google",
+        False,
+        True,
+    )
+    assert _page(browser).saves_passwords
+
+
+def test_login_stays_in_the_browser_if_the_user_wants_it(main_window: UniLoadV13Window) -> None:
+    main_window.btn_browser.click()
+    assert main_window._browser is not None
+    page = _page(main_window._browser)
+    manager = main_window.manager
+    manager.apply_settings(dataclasses.replace(manager.settings, shares_login=False))
+    context = RequestContext(from_browser=True)
+    controller = DownloadController()
+    assert main_window._login.add_to(context, "https://a.example/", controller) is context
+    assert ("read_session",) not in page.calls
+    (task,) = manager.enqueue(["https://site.example/a.zip"], context=context)
+    main_window._held = [task.task_id]
+    assert not main_window._needs_login()
+
+
+def test_chosen_data_of_the_browser_is_erased(
+    main_window: UniLoadV13Window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main_window.btn_browser.click()
+    assert main_window._browser is not None
+    page = _page(main_window._browser)
+    page.visited.emit()
+    places = Places(tmp_path / "browser")
+    assert places.visits()
+    shown: list[str] = []
+    monkeypatch.setattr(messages, "info", lambda _parent, _title, text: shown.append(text))
+
+    def clear(dialog: BrowserDataDialog) -> int:
+        assert not dialog.boxes[BrowserData.SITES].isChecked()
+        assert not dialog.boxes[BrowserData.PASSWORDS].isChecked()
+        dialog.boxes[BrowserData.SITES].setChecked(True)
+        dialog.boxes[BrowserData.CACHE].setChecked(False)
+        dialog.btn_clear.click()
+        return dialog.result()
+
+    monkeypatch.setattr(messages, "run_dialog", clear)
+    main_window._clear_browser(main_window)
+    assert page.calls[-1] == ("clear", frozenset({BrowserData.HISTORY, BrowserData.SITES}))
+    assert places.visits() == []
+    assert shown == [tr("browser.clear.done")]
+
+
+def test_missing_engine_is_offered(
+    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    is_installed = False
+
+    def start(_self: BrowserWindow) -> None:
+        if not is_installed:
+            raise webview2.WebViewMissingError("none")
+
+    def install(dialog: WebViewSetupDialog) -> int:
+        nonlocal is_installed
+        is_installed = answer
+        return int(QDialog.DialogCode.Accepted if answer else QDialog.DialogCode.Rejected)
+
+    monkeypatch.setattr(BrowserWindow, "start", start)
+    monkeypatch.setattr(messages, "run_dialog", install)
+    monkeypatch.setattr(v13_app, "runtime_version", lambda: "1.0" if is_installed else None)
+    main_window.quick_url_input.setText("example.com")
+    answer = False
+    main_window.btn_browser.click()
+    assert main_window._browser is None
+    assert main_window.quick_url_input.text() == "example.com"
+    answer = True
+    main_window.btn_browser.click()
+    assert main_window._browser is not None
+    assert _page(main_window._browser).address == "https://example.com"
+
+
+def test_setup_window_tells_about_a_failure_and_can_be_tried_again(
+    qt_app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown: list[str] = []
+    errors = ["No connection"]
+
+    def install(_folder: Path, progress: Callable[[str], None], _monitor: object) -> None:
+        progress("working")
+        if errors:
+            raise WebViewSetupError(errors.pop())
+
+    monkeypatch.setattr(webview_setup_dialog, "install_webview", install)
+    monkeypatch.setattr(messages, "warning", lambda _parent, _title, text: shown.append(text))
+    dialog = WebViewSetupDialog(tmp_path)
+    dialog.show()
+    dialog.btn_install.click()
+    assert not dialog.btn_close.isEnabled()
+    _wait(lambda: bool(shown))
+    assert shown == ["No connection"]
+    assert dialog.btn_install.isEnabled()
+    dialog.btn_install.click()
+    _wait(lambda: not dialog.isVisible())
+    assert dialog.result() == QDialog.DialogCode.Accepted
 
 
 def test_missing_engine_is_explained(

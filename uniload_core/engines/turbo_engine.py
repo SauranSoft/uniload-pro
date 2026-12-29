@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -59,7 +59,9 @@ from uniload_core.models import (
 )
 from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
+    InvalidURLError,
     SecurityError,
+    SSRFBlockedError,
     compute_file_sha256,
     is_content_encoded,
     prepare_request_target,
@@ -67,6 +69,7 @@ from uniload_core.security import (
     sanitize_url_for_log,
     strip_credentials_on_redirect,
     validate_redirect,
+    validate_url,
     verify_file_checksum,
 )
 from uniload_core.site_session import fill_cookie_jar, identity_headers
@@ -752,6 +755,7 @@ class TurboEngine:
         item_count: int = 1,
     ) -> DownloadTask:
         """Wait for the browser to bring a file, then check it and put it into its folder."""
+        await self._refuse_home_network(file)
         job = _Job(
             task=task,
             url=file.address,
@@ -767,6 +771,22 @@ class TurboEngine:
         job.throttler.reset_clock()
         task.status = TaskStatus.DOWNLOADING
         return await self._supervise(job, self._take(job, file))
+
+    async def _refuse_home_network(self, file: BrowserFile) -> None:
+        """Hold the browser to the rule that every link of the program obeys."""
+        if self._config.allow_private_ips:
+            return
+        proxy = await run_detached(proxy_for, file.address)
+        try:
+            await run_detached(validate_url, file.address, via_proxy=proxy is not None)
+        except SSRFBlockedError:
+            await self._stop_browser(file)
+            if file.path is not None:
+                with suppress(OSError):
+                    file.path.unlink(missing_ok=True)
+            raise
+        except InvalidURLError as exc:  # No network now: the browser already has the file
+            logger.info("The address of the file was not checked: %s", exc)
 
     @staticmethod
     async def _stop_browser(file: BrowserFile) -> None:

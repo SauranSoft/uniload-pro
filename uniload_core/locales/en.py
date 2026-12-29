@@ -209,6 +209,28 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "The interface language will change after a restart. Restart UniLoad Pro now?"
     ),
+    "settings.section.browser": "Browser",
+    "settings.browser.home": "&Home page:",
+    "settings.browser.home.hint": (
+        "If the field is empty, the first page of the chosen search engine opens."
+    ),
+    "settings.browser.home.wrong": (
+        "The address of the home page is not correct. Example: example.com"
+    ),
+    "settings.browser.search": "&Search engine:",
+    "settings.browser.search.accessible": "Search engine",
+    "settings.browser.search.duckduckgo": "DuckDuckGo",
+    "settings.browser.search.google": "Google",
+    "settings.browser.search.bing": "Bing",
+    "settings.browser.search.yandex": "Yandex",
+    "settings.browser.login": "Share the site &login with downloads",
+    "settings.browser.login.hint": (
+        "A download from the browser gets the cookies of its site, so files that need a "
+        "login work too. Without this the browser itself gets such files, and videos may "
+        "fail."
+    ),
+    "settings.browser.passwords": "Offer to save &passwords",
+    "settings.browser.clear": "&Clear browser data…",
     "settings.section.updates": "Updates",
     "settings.updates.check_at_start": "Check for updates at &startup",
     "settings.updates.hint": (
@@ -234,17 +256,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "What's new in version {version}",
     "about.whats_new_accessible": "List of changes in this version",
     "about.whats_new_body": (
-        "15.3.1\n"
-        "• Video: the best of the streams of one size is taken, another quality is saved as "
-        "its own file, and vertical videos come in the chosen size.\n"
-        "• Music can always be saved as MP3 320, MP3 192 or WAV.\n"
-        "• The computer does not go to sleep while a download is running.\n"
-        "• If the drive is disconnected or full, the queue stops and waits for the Resume "
-        "button.\n"
-        "• Repeated links in a list are left out, and interrupted downloads are not lost if "
-        "you answer No.\n"
-        "• Settings open during a download, and the details show the selected entry.\n"
-        "• The FFmpeg download goes on after a break and obeys Pause."
+        "16.0.0\n"
+        "• A built-in browser: the Browser button is next to Check and download. It has "
+        "tabs, search, bookmarks and history.\n"
+        "• The Download button at the bottom of the browser shows the video and audio "
+        "found on the page.\n"
+        "• Files from sites go straight to the queue of the program, those behind a "
+        "login too.\n"
+        "• The link field decides itself: videos and files are downloaded, an ordinary "
+        "page opens in the browser.\n"
+        "• The settings have a new Browser section: home page, search engine, passwords, "
+        "clearing data."
     ),
     "about.third_party_heading": "Third-party components",
     "about.third_party_body": (
@@ -869,6 +891,63 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.download.found": "Download, found: {count}",
     "browser.download.accessible": "Show the video and audio found on the page",
     "browser.download.added": "Added to the downloads",
+    "browser.menu": "Menu",
+    "browser.bookmark.add": "Add bookmark",
+    "browser.bookmark.remove": "Remove bookmark",
+    "browser.bookmark.added": "Bookmark added",
+    "browser.bookmark.removed": "Bookmark removed",
+    "browser.bookmark.failed": "The bookmarks were not changed: the file is not available",
+    "browser.bookmarks": "Bookmarks",
+    "browser.history": "History",
+    "browser.settings": "Browser settings",
+    "browser.help": "Help",
+    "browser.places.search": "Search titles and addresses",
+    "browser.places.empty": "Nothing found",
+    "browser.places.open": "Open",
+    "browser.places.delete": "Delete",
+    "browser.places.deleted": "Deleted",
+    "browser.places.delete_all": "Delete all",
+    "browser.places.delete_all.question": (
+        "Delete the whole history of visited pages? The bookmarks stay."
+    ),
+    "browser.places.not_deleted": "It could not be deleted: the file is not available. Try again.",
+    "browser.clear.title": "Clear browser data",
+    "browser.clear.label": "What to delete:",
+    "browser.clear.history": "&History of visited pages",
+    "browser.clear.sites": "&Cookies and site data, logins included",
+    "browser.clear.passwords": "Saved &passwords and form data",
+    "browser.clear.cache": "&Temporary files of pages",
+    "browser.clear.hint": (
+        "Without the cookies you have to sign in again, and waiting downloads lose their "
+        "login. Bookmarks and downloaded files are not deleted."
+    ),
+    "browser.clear.button": "Delete",
+    "browser.clear.working": "Deleting the data",
+    "browser.clear.done": "The browser data has been deleted.",
+    "browser.clear.failed": "Some data could not be deleted. Close the browser and try again.",
+    "browser.account_warning": (
+        "You are signing in to a Google account. After that YouTube videos are "
+        "downloaded in the name of this account, and YouTube may restrict or block it. "
+        "Public videos can be downloaded without signing in. You can stop sharing the "
+        "login with downloads in the browser settings."
+    ),
+    "browser.setup.title": "Component for the browser",
+    "browser.setup.text": (
+        "The browser needs the Windows component “Microsoft Edge WebView2”, and this "
+        "computer does not have it. The program downloads the installer from the "
+        "Microsoft site (about 2 MB) and checks its signature. The installer then "
+        "downloads the component itself."
+    ),
+    "browser.setup.install": "Download and install",
+    "browser.setup.downloading": "Downloading the Microsoft installer",
+    "browser.setup.verifying": "Checking the signature of Microsoft",
+    "browser.setup.installing": "Installing the component, this may take a few minutes",
+    "browser.setup.bad_signature": (
+        "The file has no valid signature of Microsoft. It was deleted, and nothing was "
+        "installed."
+    ),
+    "browser.setup.download_failed": "The installer was not downloaded: {error}",
+    "browser.setup.failed": "The component was not installed: {error}",
     "browser.found.title": "Found on the page",
     "browser.found.label": "What to download",
     "browser.media.nameless": "Video without a title",

@@ -85,6 +85,7 @@ from uniload_core.models import (
     SavedData,
     TaskStatus,
 )
+from uniload_core.places import Places
 from uniload_core.security import complete_url
 from uniload_core.settings import SettingsError, validate_download_folder
 from uniload_core.storage import (
@@ -97,6 +98,7 @@ from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
+from uniload_ui.browser_data_dialog import BrowserDataDialog
 from uniload_ui.browser_login import BrowserLogin
 from uniload_ui.browser_page import BrowserPage
 from uniload_ui.browser_window import BrowserWindow
@@ -116,7 +118,7 @@ from uniload_ui.icons import icon, on_accent_icon
 from uniload_ui.keep_awake import KeepAwake
 from uniload_ui.new_link_dialog import NewLinkDialog
 from uniload_ui.risky_files import can_run_code
-from uniload_ui.settings_dialog import SettingsDialog
+from uniload_ui.settings_dialog import SECTION_BROWSER, SettingsDialog
 from uniload_ui.taskbar import BarState, TaskbarProgress
 from uniload_ui.theme import (
     active_palette,
@@ -129,7 +131,8 @@ from uniload_ui.theme import (
     text_scale,
     theme_notifier,
 )
-from uniload_ui.webview2 import WebViewError
+from uniload_ui.webview2 import WebViewError, WebViewMissingError, runtime_version
+from uniload_ui.webview_setup_dialog import WebViewSetupDialog
 from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
 from uniload_ui.window_place import restore_place, save_place
 from uniload_ui.workers import (
@@ -173,6 +176,7 @@ class UniLoadV13Window(QMainWindow):
         self._login = BrowserLogin(
             get_local_data_dir() / "browser",
             self._page_with_login,
+            lambda: manager.settings.shares_login,
             self,
         )
         self._link_check: InspectWorker | None = None
@@ -839,6 +843,9 @@ class UniLoadV13Window(QMainWindow):
             )
             try:
                 browser.start()
+            except WebViewMissingError:
+                browser.deleteLater()
+                return self._install_webview() and self._open_browser(text)
             except (WebViewError, OSError) as exc:
                 logger.error("The browser does not start: %s", exc)
                 browser.deleteLater()
@@ -846,6 +853,7 @@ class UniLoadV13Window(QMainWindow):
                 return False
             browser.download_requested.connect(self.start_single_download)
             browser.closed.connect(self._on_browser_closed)
+            browser.settings_requested.connect(self._open_browser_settings)
             browser.needs_login = self._needs_login
             self._browser = browser
             browser.open_tab(text)
@@ -853,6 +861,23 @@ class UniLoadV13Window(QMainWindow):
             self._browser.open_tab(text)
         self._browser.bring_to_front()
         return True
+
+    def _install_webview(self) -> bool:
+        """Offer the engine of the browser; tell if Windows has it now."""
+        dialog = WebViewSetupDialog(get_local_data_dir(), self)
+        if messages.run_dialog(dialog) != WebViewSetupDialog.DialogCode.Accepted:
+            return False
+        if runtime_version() is None:
+            messages.warning(self, tr("browser.name"), tr("browser.no_engine"))
+            return False
+        return True
+
+    def _open_browser_settings(self) -> None:
+        self.open_settings(SECTION_BROWSER, self._browser)
+
+    def _clear_browser(self, parent: QWidget) -> None:
+        places = Places(get_local_data_dir() / "browser")
+        messages.run_dialog(BrowserDataDialog(places, self._login.clear_data, parent))
 
     def _on_browser_closed(self) -> None:
         browser, self._browser = self._browser, None
@@ -873,6 +898,8 @@ class UniLoadV13Window(QMainWindow):
 
     def _needs_login(self) -> bool:
         """Tell if a waiting download will use the login of the browser."""
+        if not self.manager.settings.shares_login:
+            return False
         requests = map(self._request_of, self._waiting_ids)
         contexts = (request.context for request in requests if request is not None)
         return any(context is not None and context.from_browser for context in contexts)
@@ -1385,7 +1412,7 @@ class UniLoadV13Window(QMainWindow):
         self._taskbar.finish()
         self._report(tr("main.worker_failed_title"), error_msg, is_problem=True)
 
-    def open_settings(self) -> None:
+    def open_settings(self, section: int = 0, parent: QWidget | None = None) -> None:
         """Show the settings window and apply the result when the user presses OK.
 
         A running download goes on with the folder and the threads that it has.
@@ -1393,7 +1420,9 @@ class UniLoadV13Window(QMainWindow):
         dialog = SettingsDialog(
             self.manager.settings,
             default_paths=self.manager.default_paths,
-            parent=self,
+            clear_browser=self._clear_browser,
+            section=section,
+            parent=parent or self,
         )
         if messages.run_dialog(dialog) != SettingsDialog.DialogCode.Accepted:
             return
@@ -1414,12 +1443,14 @@ class UniLoadV13Window(QMainWindow):
         except sqlite3.Error as exc:
             self._report_unchanged(tr("settings.not_saved_title"), exc)
             return
+        if self._browser is not None:
+            self._browser.apply_settings()
         app = QApplication.instance()
         if theme_changed and isinstance(app, QApplication):
             apply_app_theme(app, new_settings.theme)
         self.explorer_tree.set_paths(self.manager.paths)
         self._refresh_environment_status()
-        self._show_status_message(
+        self._show_result(
             tr("settings.saved_for_next")
             if downloads_changed and self.is_downloading
             else tr("settings.saved_status")

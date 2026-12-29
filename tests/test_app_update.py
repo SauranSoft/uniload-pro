@@ -21,7 +21,7 @@ from uniload_core.app_update import (
     parse_signed_manifest,
     remove_old_installers,
 )
-from uniload_core.config import APP_VERSION_NUMBER, UPDATE_SITE_BASE
+from uniload_core.config import APP_DATA_DIR_NAME, APP_VERSION_NUMBER, UPDATE_SITE_BASE
 from uniload_core.trust_keys import SAURANSOFT_UPDATE_KEY
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -269,6 +269,16 @@ def test_installer_script_is_per_user_and_three_languages() -> None:
     assert i18n.INSTALLER_LANGUAGE_VALUE in script
     assert i18n.INSTALLER_REGISTRY_KEY.replace("\\\\", "\\") in script
     assert "Check: WizardSilent" in script
+
+
+def test_uninstaller_asks_about_the_data_of_the_browser() -> None:
+    script = (INSTALLER_DIR / "UniLoadPro.iss").read_text(encoding="utf-8-sig")
+    for name in ("EraseBrowser", "EraseBrowserFailed", "KeepUserData"):
+        assert all(f"{code}.{name}=" in script for code in ("en", "kk", "ru")), name
+    assert f"{{localappdata}}\\{APP_DATA_DIR_NAME}\\browser" in script
+    # Enter must not erase anything, and an update never asks
+    assert "MB_DEFBUTTON2" in script
+    assert "or UninstallSilent()" in script
 
 
 def test_kazakh_installer_messages() -> None:
