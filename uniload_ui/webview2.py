@@ -304,6 +304,7 @@ class WebPage(BrowserPage):
     def set_zoom(self, percent: int) -> None:
         def change() -> None:
             self._controller.ZoomFactor = percent / 100
+            self._on_zoom()  # The engine reports only the changes that the user makes in the page
 
         self._run(change)
 
@@ -477,9 +478,11 @@ class WebPage(BrowserPage):
     def _on_close_wanted(self, _sender: Any, _args: Any) -> None:
         QTimer.singleShot(0, self.close_requested.emit)
 
-    def _on_zoom(self, _sender: Any, _args: Any) -> None:
-        self.zoom = round(float(self._controller.ZoomFactor) * 100)
-        self.zoom_changed.emit(self.zoom)
+    def _on_zoom(self, *_args: Any) -> None:
+        percent = round(float(self._controller.ZoomFactor) * 100)
+        if percent != self.zoom:
+            self.zoom = percent
+            self.zoom_changed.emit(percent)
 
     def _on_full_screen(self, _sender: Any, _args: Any) -> None:
         self.full_screen_changed.emit(bool(self._core.ContainsFullScreenElement))
