@@ -773,7 +773,7 @@ class UniLoadV13Window(QMainWindow):
 
     def _open_browser(self, text: str) -> bool:
         if self._browser is None:
-            browser = BrowserWindow(self.manager.db, get_local_data_dir() / "browser")
+            browser = BrowserWindow(self.manager, get_local_data_dir() / "browser")
             try:
                 browser.start()
             except (WebViewError, OSError) as exc:
@@ -781,6 +781,7 @@ class UniLoadV13Window(QMainWindow):
                 browser.deleteLater()
                 messages.warning(self, tr("browser.name"), tr("browser.no_engine"))
                 return False
+            browser.download_requested.connect(self.start_single_download)
             browser.closed.connect(self._on_browser_closed)
             self._browser = browser
             browser.open_tab(text)

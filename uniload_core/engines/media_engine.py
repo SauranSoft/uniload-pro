@@ -40,6 +40,7 @@ from uniload_core.models import (
     MediaCategory,
     ProbeResult,
     ProgressSnapshot,
+    RequestContext,
     TaskStatus,
 )
 from uniload_core.security import (
@@ -149,6 +150,18 @@ def apply_context_cookies(
         )
         installed += 1
     return installed
+
+
+def media_title(info: dict[str, Any], context: RequestContext) -> str | None:
+    """Return the title of a video.
+
+    The generic extractor makes one of the file name, which is "master" for most streams; the
+    title of the page where the user saw the video is better.
+    """
+    if context.title and info.get("extractor_key") in {None, "Generic"}:
+        return context.title
+    title = info.get("title")
+    return str(title).strip() if title else None
 
 
 def _playlist_report(failed_entries: list[str]) -> str:
@@ -421,6 +434,8 @@ class MediaEngine:
 
         def _before_video(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> None:
             """Give a video that the folder has in another quality a name of its own."""
+            if (title := media_title(info, task.context)) is not None:
+                info["title"] = title
             if category is not MediaCategory.VIDEO:
                 return
             path = Path(ydl.prepare_filename(info))

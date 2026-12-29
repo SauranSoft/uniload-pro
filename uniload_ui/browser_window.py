@@ -22,16 +22,22 @@ from PySide6.QtWidgets import (
 )
 
 from uniload_core.config import APP_NAME
-from uniload_core.database import TaskDatabase
 from uniload_core.i18n import tr
+from uniload_core.manager import DownloadManager
+from uniload_core.media_find import FoundKind, FoundMedia
+from uniload_core.models import EngineKind, ProbeResult, RequestContext
 from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
 from uniload_ui import messages
-from uniload_ui.browser_page import BrowserPage, PermissionRequest, PopupRequest
-from uniload_ui.icons import icon
+from uniload_ui.add_dialog import AddDownloadDialog
+from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
+from uniload_ui.found_dialog import FoundDialog
+from uniload_ui.icons import icon, on_accent_icon
+from uniload_ui.media_watch import MediaWatch
 from uniload_ui.theme import scaled, text_scale
 from uniload_ui.webview2 import WebEnvironment, WebPage
 from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
 from uniload_ui.window_place import restore_place, save_place
+from uniload_ui.workers import DownloadRequest, InspectWorker
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +45,8 @@ _GEOMETRY_KEY: Final[str] = "browser.geometry"
 # From this text size on the address field gets a row of its own
 _WRAP_TEXT_SCALE: Final[float] = 1.5
 _MAX_TAB_TEXT: Final[int] = 60
+# A site waits so long for the program to check its file; then the browser downloads it
+_FILE_CHECK_MS: Final[int] = 15_000
 _ZOOM_STEPS: Final[tuple[int, ...]] = (25, 50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400)
 
 
@@ -61,15 +69,17 @@ class BrowserWindow(QWidget):
     """A window of its own, so that the downloads stay in sight."""
 
     closed = Signal()
+    download_requested = Signal(object)  # DownloadRequest
 
     def __init__(
         self,
-        db: TaskDatabase,
+        manager: DownloadManager,
         data_dir: Path,
         make_page: Callable[[QWidget], BrowserPage] | None = None,
     ) -> None:
         super().__init__()
-        self._db = db
+        self._manager = manager
+        self._watches: dict[BrowserPage, MediaWatch] = {}
         self._environment: WebEnvironment | None = None
         if make_page is None:
             self._environment = WebEnvironment(data_dir, self._on_engine_failed)
@@ -81,7 +91,7 @@ class BrowserWindow(QWidget):
         self._bind_shortcuts()
         self.setWindowTitle(self._window_title(""))
         self.resize(scaled(1160), scaled(780))
-        restore_place(self, db, _GEOMETRY_KEY)
+        restore_place(self, manager.db, _GEOMETRY_KEY)
 
     def start(self) -> None:
         """Start the engine. Raises WebViewError if there is none."""
@@ -151,6 +161,13 @@ class BrowserWindow(QWidget):
         self.lbl_status = QLabel("")
         self.lbl_status.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_status.setWordWrap(True)
+        self.btn_download = QPushButton(tr("browser.download"))
+        self.btn_download.setObjectName("PrimaryButton")
+        self.btn_download.setIcon(on_accent_icon("download"))
+        describe_button(self.btn_download, tr("browser.download.accessible"))
+        self.btn_download.setEnabled(False)
+        self.btn_download.clicked.connect(self.show_found)
+        bottom_row.addWidget(self.btn_download)
         bottom_row.addWidget(self.lbl_status, 1)
         layout.addWidget(self.bottom)
 
@@ -235,6 +252,10 @@ class BrowserWindow(QWidget):
             assert self._environment is not None
             page = WebPage(self._environment, self)
         page.setAccessibleName(tr("browser.page"))
+        watch = MediaWatch(page, self._manager)
+        watch.changed.connect(lambda: self._show_found_count(page))
+        self._watches[page] = watch
+        page.file_offered.connect(lambda offer: self._on_file(page, offer))
         page.window_shortcuts = frozenset(self._commands)
         page.shortcut_pressed.connect(self._on_page_shortcut)
         page.left.connect(self._on_page_left)
@@ -289,13 +310,17 @@ class BrowserWindow(QWidget):
         had_focus = page.isAncestorOf(self.focusWidget() or self) or page.hasFocus()
         self.pages.removeWidget(page)
         self.tabs.removeTab(index)
-        page.shut_down()
+        self._shut_down(page)
         page.deleteLater()
         self._show_page(self.tabs.currentIndex())
         if had_focus and self.page is not None:
             self.page.setFocus()
         else:
             self._say_tab()
+
+    def _shut_down(self, page: BrowserPage) -> None:
+        self._watches.pop(page).stop()
+        page.shut_down()
 
     def _step_tab(self, step: int) -> None:
         count = self.tabs.count()
@@ -325,6 +350,7 @@ class BrowserWindow(QWidget):
         self.address.setText(page.address)
         self._show_page_state(page)
         self._show_title(page)
+        self._show_found_count(page)
 
     # State of the page
 
@@ -475,11 +501,13 @@ class BrowserWindow(QWidget):
         self.address.selectAll()
 
     def switch_area(self) -> None:
-        """Go from the page to the address field and back."""
+        """Go round: the page, the download button if it is on, the address field."""
         page = self.page
         if page is None:
             return
-        if page.hasFocus():
+        if page.hasFocus() and self.btn_download.isEnabled():
+            self.btn_download.setFocus()
+        elif page.hasFocus() or self.btn_download.hasFocus():
             self.focus_address()
         else:
             page.setFocus()
@@ -488,12 +516,115 @@ class BrowserWindow(QWidget):
         self._commands[sequence]()
 
     def _on_page_left(self, is_forward: bool) -> None:
-        if is_forward:
+        if is_forward and self.btn_download.isEnabled():
+            self.btn_download.setFocus(Qt.FocusReason.TabFocusReason)
+        elif is_forward:
             self.tabs.setFocus(Qt.FocusReason.TabFocusReason)
         elif self.find_bar.isVisible():
             self.btn_find_close.setFocus(Qt.FocusReason.BacktabFocusReason)
         else:
             self.address.setFocus(Qt.FocusReason.BacktabFocusReason)
+
+    # What can be downloaded
+
+    def _show_found_count(self, page: BrowserPage) -> None:
+        if page is not self.page:
+            return
+        watch = self._watches[page]
+        count = len(watch.items)
+        text = tr("browser.download.found", count=count) if count else tr("browser.download")
+        if not count and self.btn_download.hasFocus():
+            page.setFocus()
+        self.btn_download.setText(text)
+        self.btn_download.setEnabled(bool(count))
+        if count and not watch.is_announced:
+            watch.is_announced = True
+            self._say(text)
+
+    def show_found(self) -> None:
+        page = self.page
+        if page is None or not (items := self._watches[page].items):
+            return
+        watch = self._watches[page]
+        dialog = FoundDialog(items, watch.title, self)
+        if messages.run_dialog(dialog) != FoundDialog.DialogCode.Accepted or self._is_closing:
+            return
+        if (item := dialog.chosen) is not None:
+            self._download(watch, item)
+
+    def _download(self, watch: MediaWatch, item: FoundMedia) -> None:
+        context = watch.context_of(item)
+        if item.kind in {FoundKind.VIDEO, FoundKind.AUDIO}:
+            self._request(DownloadRequest(url=item.url, context=context))
+            return
+        # There are qualities to choose from
+        dialog = AddDownloadDialog(
+            self._manager,
+            initial_url=item.url,
+            auto_inspect=True,
+            probe=watch.page_probe if item.kind is FoundKind.PAGE else None,
+            context=context,
+            parent=self,
+        )
+        accepted = messages.run_dialog(dialog) == AddDownloadDialog.DialogCode.Accepted
+        if accepted and dialog.download_request is not None:
+            self._request(dialog.download_request)
+
+    def _request(self, request: DownloadRequest) -> None:
+        self.download_requested.emit(request)
+        self._tell(tr("browser.download.added"))
+
+    def _on_file(self, page: BrowserPage, offer: FileOffer) -> None:
+        """A site gives a file: to the queue, if the program gets the same file."""
+        if self._is_closing or not offer.url.startswith(("http://", "https://")):
+            self._leave_file(offer)
+            return
+        context = RequestContext(referer=page.address or None)
+        worker = InspectWorker(self._manager, offer.url, context=context)
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        is_open = True
+
+        def decide(result: object) -> None:
+            nonlocal is_open
+            if not is_open:
+                return
+            is_open = False
+            timer.deleteLater()
+            worker.cancel()
+            if (
+                not isinstance(result, ProbeResult)
+                or result.engine is not EngineKind.TURBO
+                or (offer.size is not None and result.total_bytes not in {None, offer.size})
+                or self._is_closing
+                or page not in self._watches
+            ):
+                self._leave_file(offer)
+                return
+            offer.take()
+            self._request(DownloadRequest(url=offer.url, probe=result, context=context))
+            # The site has opened a tab only for the file
+            if page.address in {"", "about:blank"} and self.pages.count() > 1:
+                self._close_page(page)
+
+        worker.probe_ready.connect(decide)
+        worker.probe_failed.connect(decide)
+        timer.timeout.connect(lambda: decide(None))
+        timer.start(_FILE_CHECK_MS)
+        worker.start()
+
+    def _leave_file(self, offer: FileOffer) -> None:
+        """Only the browser can get this file: a link for one use, or a sent form."""
+
+        def on_end(is_saved: bool) -> None:
+            if not self._is_closing:
+                key = "browser.file.saved" if is_saved else "browser.file.failed"
+                self._tell(tr(key, name=offer.name))
+
+        offer.on_end(on_end)
+        offer.leave()
+        if not self._is_closing:
+            self._tell(tr("browser.file.by_browser", name=offer.name))
 
     # What sites ask for
 
@@ -577,10 +708,10 @@ class BrowserWindow(QWidget):
         self._is_closing = True
         if self.isFullScreen():
             self._show_full_screen(False)
-        save_place(self, self._db, _GEOMETRY_KEY)
+        save_place(self, self._manager.db, _GEOMETRY_KEY)
         for index in range(self.pages.count()):
             page = self._page_at(index)
             if page is not None:
-                page.shut_down()
+                self._shut_down(page)
         super().closeEvent(event)
         self.closed.emit()

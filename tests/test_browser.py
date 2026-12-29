@@ -3,22 +3,31 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
-from uniload_core.database import TaskDatabase
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
+from uniload_core.media_find import NetworkReply
+from uniload_core.models import (
+    EngineKind,
+    MediaCategory,
+    MediaFormat,
+    ProbeResult,
+)
 from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
-from uniload_ui import browser_window, messages, v13_app, webview2
-from uniload_ui.browser_page import BrowserPage, PermissionRequest, PopupRequest
+from uniload_ui import browser_window, media_watch, messages, v13_app, webview2
+from uniload_ui.add_dialog import AddDownloadDialog
+from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
 from uniload_ui.browser_window import BrowserWindow
+from uniload_ui.found_dialog import FoundDialog
 from uniload_ui.v13_app import UniLoadV13Window
+from uniload_ui.workers import DownloadRequest
 
 
 @pytest.fixture
@@ -68,10 +77,9 @@ class FakePage(BrowserPage):
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> Iterator[TaskDatabase]:
-    database = TaskDatabase(tmp_path / "browser.sqlite3")
-    yield database
-    database.close()
+def manager(tmp_path: Path) -> Iterator[DownloadManager]:
+    with DownloadManager(base_data_dir=tmp_path / "browser-data") as opened:
+        yield opened
 
 
 @pytest.fixture
@@ -83,9 +91,9 @@ def spoken(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def window(
-    qt_app: QApplication, db: TaskDatabase, tmp_path: Path, spoken: list[str]
+    qt_app: QApplication, manager: DownloadManager, tmp_path: Path, spoken: list[str]
 ) -> Iterator[BrowserWindow]:
-    browser = BrowserWindow(db, tmp_path / "browser", FakePage)
+    browser = BrowserWindow(manager, tmp_path / "browser", FakePage)
     browser.open_tab()
     browser.show()
     browser.activateWindow()
@@ -373,7 +381,7 @@ def main_window(
     monkeypatch.setattr(
         v13_app,
         "BrowserWindow",
-        lambda db, data_dir: BrowserWindow(db, data_dir, FakePage),
+        lambda manager, data_dir: BrowserWindow(manager, data_dir, FakePage),
     )
     monkeypatch.setattr(v13_app, "get_local_data_dir", lambda: tmp_path)
     manager = DownloadManager(base_data_dir=tmp_path / "appdata")
@@ -437,3 +445,265 @@ def test_interfaces_of_the_engine_are_built_in_memory() -> None:
     # Code that another program could change must never be loaded from a cache folder
     assert sys.modules["comtypes.gen"].__path__ == [str(webview2._ASSETS)]
     assert set(webview2._ASSETS.iterdir()) == files
+
+
+# --- Downloads from pages ---------------------------------------------------------------
+
+_MB = 1024 * 1024
+
+
+def _reply(url: str, mime: str = "video/mp4", size: int = 50 * _MB) -> NetworkReply:
+    return NetworkReply(
+        url=url,
+        status=206,
+        resource_type="Media",
+        headers={"content-range": f"bytes 0-99/{size}"},
+        content_type=mime,
+        referer="https://site.example/page",
+    )
+
+
+class FakeInspector:
+    """Stands for the workers that ask servers; answers when the test says so."""
+
+    made: list[FakeInspector]
+
+    def __init__(self, _manager: object, url: str, **options: object) -> None:
+        self.url, self.options, self.is_cancelled = url, options, False
+        self.probe_ready, self.probe_failed = FakeSignal(), FakeSignal()
+        self.made.append(self)
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        self.is_cancelled = True
+
+
+class FakeSignal:
+    def __init__(self) -> None:
+        self._slots: list[Callable[..., None]] = []
+
+    def connect(self, slot: Callable[..., None]) -> None:
+        self._slots.append(slot)
+
+    def emit(self, *args: object) -> None:
+        for slot in self._slots:
+            slot(*args)
+
+
+@pytest.fixture
+def inspectors(monkeypatch: pytest.MonkeyPatch) -> list[FakeInspector]:
+    made: list[FakeInspector] = []
+    monkeypatch.setattr(FakeInspector, "made", made, raising=False)
+    monkeypatch.setattr(browser_window, "InspectWorker", FakeInspector)
+    monkeypatch.setattr(media_watch, "PageInspectWorker", FakeInspector)
+    return made
+
+
+@pytest.fixture
+def requested(window: BrowserWindow) -> list[DownloadRequest]:
+    asked: list[DownloadRequest] = []
+    window.download_requested.connect(asked.append)
+    return asked
+
+
+def _file_probe(url: str, size: int | None) -> ProbeResult:
+    return ProbeResult(
+        source_url=url,
+        final_url=url,
+        engine=EngineKind.TURBO,
+        category=MediaCategory.FILE,
+        filename="a.zip",
+        site_key="site.example",
+        total_bytes=size,
+    )
+
+
+def _video_probe(url: str) -> ProbeResult:
+    video = MediaFormat("137", "1080p (MP4)", "mp4", MediaCategory.VIDEO, height=1080, width=1920)
+    return ProbeResult(
+        source_url=url,
+        final_url=url,
+        engine=EngineKind.MEDIA,
+        category=MediaCategory.VIDEO,
+        filename="Кот.mp4",
+        site_key="Youtube",
+        title="Кот",
+        duration_sec=635,
+        formats=[video],
+    )
+
+
+def test_download_button_lights_up_and_the_first_find_is_spoken_once(
+    window: BrowserWindow, spoken: list[str]
+) -> None:
+    page = _page(window)
+    assert not window.btn_download.isEnabled()
+    assert window.btn_download.text() == tr("browser.download")
+    page.reply_seen.emit(_reply("https://cdn.example/a.mp4"))
+    page.reply_seen.emit(_reply("https://cdn.example/b.mp4"))
+    assert window.btn_download.isEnabled()
+    assert window.btn_download.text() == tr("browser.download.found", count=2)
+    assert spoken == [tr("browser.download.found", count=1)]
+    page.document_changed.emit()
+    assert not window.btn_download.isEnabled()
+    page.reply_seen.emit(_reply("https://cdn.example/c.mp4"))
+    assert spoken == [tr("browser.download.found", count=1)] * 2
+
+
+def test_button_belongs_to_the_tab_in_front(window: BrowserWindow, spoken: list[str]) -> None:
+    first = _page(window)
+    window.open_tab("example.com")
+    first.reply_seen.emit(_reply("https://cdn.example/a.mp4"))
+    assert not window.btn_download.isEnabled()
+    assert spoken == []
+    window.tabs.setCurrentIndex(0)
+    assert window.btn_download.isEnabled()
+
+
+def test_keyboard_reaches_the_lit_button_and_does_not_get_lost_with_it(
+    window: BrowserWindow,
+) -> None:
+    page = _page(window)
+    page.reply_seen.emit(_reply("https://cdn.example/a.mp4"))
+    page.setFocus()
+    window.switch_area()
+    assert window.btn_download.hasFocus()
+    window.switch_area()
+    assert window.address.hasFocus()
+    page.left.emit(True)
+    assert window.btn_download.hasFocus()
+    page.document_changed.emit()
+    assert page.hasFocus()
+
+
+def test_chosen_file_goes_to_the_downloads_with_its_referer(
+    window: BrowserWindow, requested: list[DownloadRequest], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: list[str] = []
+
+    def choose(dialog: FoundDialog) -> int:
+        lines.extend(dialog.list.item(row).text() for row in range(dialog.list.count()))
+        dialog.list.setCurrentRow(1)
+        return int(FoundDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(messages, "run_dialog", choose)
+    page = _page(window)
+    page.reply_seen.emit(_reply("https://cdn.example/a.mp4?token=1"))
+    page.reply_seen.emit(_reply("https://cdn.example/b.mp3", "audio/mpeg", 5 * _MB))
+    window.btn_download.click()
+    assert [line.split(", ")[0] for line in lines] == ["a.mp4", "b.mp3"]
+    assert "MP3" in lines[1] and "5.0" in lines[1]
+    (request,) = requested
+    assert request.url == "https://cdn.example/b.mp3"
+    assert request.context is not None
+    assert request.context.referer == "https://site.example/page"
+
+
+def test_video_of_a_known_site_is_offered_with_its_qualities(
+    window: BrowserWindow,
+    inspectors: list[FakeInspector],
+    requested: list[DownloadRequest],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = _page(window)
+    page.open("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
+    window._watches[page]._ask_about_page()
+    (worker,) = inspectors
+    probe = _video_probe(worker.url)
+    worker.probe_ready.emit(probe)
+    assert window.btn_download.isEnabled()
+    lines: list[str] = []
+
+    def run(dialog: QDialog) -> int:
+        if isinstance(dialog, FoundDialog):
+            lines.append(dialog.list.item(0).text())
+        else:
+            assert isinstance(dialog, AddDownloadDialog)
+            assert dialog.combo_format.count() == 2
+            dialog._accept_download()
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(messages, "run_dialog", run)
+    window.btn_download.click()
+    assert lines[0].startswith("Кот, ")
+    assert "1080p, 10:35" in lines[0]
+    assert requested[0].probe is probe
+    assert len(inspectors) == 1
+
+
+def test_next_video_of_the_same_document_replaces_the_previous_one(
+    window: BrowserWindow, inspectors: list[FakeInspector]
+) -> None:
+    page = _page(window)
+    page.open("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
+    watch = window._watches[page]
+    watch._ask_about_page()
+    page.open("https://www.youtube.com/watch?v=bbbbbbbbbbb")
+    assert inspectors[0].is_cancelled
+    inspectors[0].probe_ready.emit(_video_probe("https://late.example/"))
+    assert watch.items == []
+    watch._ask_about_page()
+    inspectors[1].probe_ready.emit(_video_probe(inspectors[1].url))
+    assert len(watch.items) == 1
+
+
+def _offer(url: str, calls: list[str], size: int | None = 100) -> FileOffer:
+    return FileOffer(
+        url=url,
+        name="a.zip",
+        size=size,
+        take=lambda: calls.append("take"),
+        leave=lambda: calls.append("leave"),
+        on_end=lambda function: function(True),
+    )
+
+
+def test_file_of_a_site_goes_to_the_queue_if_the_program_gets_the_same(
+    window: BrowserWindow, inspectors: list[FakeInspector], requested: list[DownloadRequest]
+) -> None:
+    calls: list[str] = []
+    url = "https://site.example/a.zip"
+    _page(window).file_offered.emit(_offer(url, calls))
+    assert calls == []
+    inspectors[0].probe_ready.emit(_file_probe(url, 100))
+    assert calls == ["take"]
+    assert [request.url for request in requested] == [url]
+
+
+@pytest.mark.parametrize("answer", ["other size", "page", "refused", "blob"])
+def test_file_that_only_the_browser_gets_stays_with_it(
+    window: BrowserWindow,
+    inspectors: list[FakeInspector],
+    requested: list[DownloadRequest],
+    spoken: list[str],
+    answer: str,
+) -> None:
+    calls: list[str] = []
+    url = "https://site.example/a.zip"
+    if answer == "blob":
+        _page(window).file_offered.emit(_offer("blob:https://site.example/1", calls))
+        assert inspectors == []
+    else:
+        _page(window).file_offered.emit(_offer(url, calls))
+        if answer == "refused":
+            inspectors[0].probe_failed.emit("403")
+        else:
+            is_page = answer == "page"
+            inspectors[0].probe_ready.emit(_video_probe(url) if is_page else _file_probe(url, 7))
+    assert calls == ["leave"]
+    assert requested == []
+    assert tr("browser.file.by_browser", name="a.zip") in spoken
+
+
+def test_request_of_the_browser_starts_in_the_main_window(
+    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[DownloadRequest] = []
+    monkeypatch.setattr(main_window, "start_single_download", asked.append)
+    main_window.btn_browser.click()
+    assert main_window._browser is not None
+    request = DownloadRequest(url="https://site.example/a.zip")
+    main_window._browser.download_requested.emit(request)
+    assert asked == [request]

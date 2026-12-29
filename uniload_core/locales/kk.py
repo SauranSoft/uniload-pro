@@ -857,4 +857,21 @@ MESSAGES: Final[dict[str, str]] = {
         "Браузер іске қосылмады. Windows жүйесінің «Microsoft Edge WebView2» компоненті "
         "орнатылғанын тексеріңіз."
     ),
+    "browser.download": "Жүктеу",
+    "browser.download.found": "Жүктеу, табылғаны: {count}",
+    "browser.download.accessible": "Беттен табылған бейне мен аудионы көрсету",
+    "browser.download.added": "Жүктеулерге қосылды",
+    "browser.found.title": "Беттен табылғандар",
+    "browser.found.label": "Нені жүктеу керек",
+    "browser.media.nameless": "Атауы жоқ бейне",
+    "browser.media.kind.page": "беттегі бейне",
+    "browser.media.kind.hls": "{container} бейне ағыны",
+    "browser.media.kind.dash": "{container} бейне ағыны",
+    "browser.media.kind.video": "{container} бейнесі",
+    "browser.media.kind.audio": "{container} аудиосы",
+    "browser.media.size_about": "шамамен {size}",
+    "browser.media.size_unknown": "көлемі белгісіз",
+    "browser.file.by_browser": "Файлды браузердің өзі жүктеп жатыр: {name}",
+    "browser.file.saved": "Файл Windows жүктеулер қалтасына сақталды: {name}",
+    "browser.file.failed": "Файл жүктелмеді: {name}",
 }

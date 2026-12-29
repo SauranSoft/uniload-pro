@@ -835,4 +835,21 @@ MESSAGES: Final[dict[str, str]] = {
         "Браузер не запустился. Проверьте, установлен ли компонент Windows «Microsoft "
         "Edge WebView2»."
     ),
+    "browser.download": "Скачать",
+    "browser.download.found": "Скачать, найдено: {count}",
+    "browser.download.accessible": "Показать видео и аудио, которые нашлись на странице",
+    "browser.download.added": "Передано в загрузки",
+    "browser.found.title": "Найдено на странице",
+    "browser.found.label": "Что скачать",
+    "browser.media.nameless": "Видео без названия",
+    "browser.media.kind.page": "видео со страницы",
+    "browser.media.kind.hls": "видеопоток {container}",
+    "browser.media.kind.dash": "видеопоток {container}",
+    "browser.media.kind.video": "видео {container}",
+    "browser.media.kind.audio": "аудио {container}",
+    "browser.media.size_about": "примерно {size}",
+    "browser.media.size_unknown": "размер неизвестен",
+    "browser.file.by_browser": "Файл скачивает сам браузер: {name}",
+    "browser.file.saved": "Файл сохранён в папке загрузок Windows: {name}",
+    "browser.file.failed": "Файл не скачался: {name}",
 }

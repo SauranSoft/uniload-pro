@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
 from uniload_core.config import QUALITY_BEST, CoreConfig
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
-from uniload_core.models import EngineKind, MediaCategory, MediaFormat, ProbeResult
+from uniload_core.models import (
+    EngineKind,
+    MediaCategory,
+    MediaFormat,
+    ProbeResult,
+    RequestContext,
+)
 from uniload_core.storage import AppPaths, get_category_root_dir
 from uniload_ui.help_window import TOPIC_ADD, install_help_key
 from uniload_ui.icons import icon, on_accent_icon
@@ -95,6 +101,8 @@ class AddDownloadDialog(QDialog):
         *,
         initial_url: str = "",
         auto_inspect: bool = False,
+        probe: ProbeResult | None = None,
+        context: RequestContext | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -105,6 +113,9 @@ class AddDownloadDialog(QDialog):
         self._inspect_seq = 0
         # The exact text the current check or its result belongs to
         self._inspected_url: str | None = None
+        # Referer and title belong to the link that the browser found, not to another one
+        self._context = context
+        self._context_url = initial_url.strip()
 
         self.setWindowTitle(tr("add.window_title"))
         self.setModal(True)
@@ -127,7 +138,10 @@ class AddDownloadDialog(QDialog):
         if seed_url:
             self.url_input.setText(seed_url)
             self.btn_start.setEnabled(True)
-            if auto_inspect:
+            if probe is not None:
+                self._inspected_url = seed_url
+                self._on_probe_ready(self._inspect_seq, probe)
+            elif auto_inspect:
                 QTimer.singleShot(50, self.start_inspection)
 
     @property
@@ -364,7 +378,9 @@ class AddDownloadDialog(QDialog):
         self.lbl_probe_status.setText(tr("add.contacting"))
 
         mode = "audio" if self.radio_audio.isChecked() else "video"
-        worker = InspectWorker(self._manager, raw_url, requested_mode=mode)
+        worker = InspectWorker(
+            self._manager, raw_url, requested_mode=mode, context=self._context_for(raw_url)
+        )
 
         def _handle_ready(res: object) -> None:
             self._on_probe_ready(current_seq, res)
@@ -497,9 +513,13 @@ class AddDownloadDialog(QDialog):
             quality_label=quality_label,
             selected_format_id=selected_id,
             probe=self._probe,
+            context=self._context_for(raw_url),
         )
         self._detach_active_worker()
         self.accept()
+
+    def _context_for(self, url: str) -> RequestContext | None:
+        return self._context if url == self._context_url else None
 
     def _detach_active_worker(self) -> None:
         """Let a running probe end by itself; its answer is no longer needed."""

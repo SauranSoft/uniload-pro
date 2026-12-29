@@ -28,6 +28,19 @@ class PermissionRequest:
     answer: Callable[[bool], None]
 
 
+@dataclass(frozen=True, slots=True)
+class FileOffer:
+    """A site gives a file. The browser waits until one of the functions is called."""
+
+    url: str
+    name: str
+    size: int | None
+    take: Callable[[], None]  # The program downloads the file
+    leave: Callable[[], None]  # The browser does
+    # Called once with True when the browser has saved the file, else with False
+    on_end: Callable[[Callable[[bool], None]], None]
+
+
 class BrowserPage(QWidget):
     """One tab. The address and the title come from the site and may hold any text."""
 
@@ -35,6 +48,10 @@ class BrowserPage(QWidget):
     title_changed = Signal(str)
     loading_changed = Signal(bool)
     history_changed = Signal()
+    document_changed = Signal()
+    reply_seen = Signal(object)  # NetworkReply with a video or a sound
+    playlist_read = Signal(object)  # Its NetworkReply and its text, or None
+    file_offered = Signal(object)
     load_failed = Signal(str)
     certificate_refused = Signal(str)
     popup_requested = Signal(object)

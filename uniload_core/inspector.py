@@ -23,6 +23,7 @@ from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import (
     apply_context_cookies,
     build_ytdlp_http_headers,
+    media_title,
 )
 from uniload_core.error_text import describe_error, describe_media_error, error_chain
 from uniload_core.file_marks import FileMarks, is_html, mime_type, parse_server_checksum
@@ -92,8 +93,8 @@ _VAGUE_MIME_TYPES: Final[frozenset[str]] = frozenset(
     {"", "application/octet-stream", "binary/octet-stream", "text/plain"}
 )
 # Playlists of pieces, which only yt-dlp can put together
-_HLS_TYPES: Final[frozenset[str]] = frozenset(
-    {"application/vnd.apple.mpegurl", "application/x-mpegurl"}
+_STREAM_TYPES: Final[frozenset[str]] = frozenset(
+    {"application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml"}
 )
 # Extensions of programs on the server: what they send is described by its type
 _SCRIPT_SUFFIXES: Final[frozenset[str]] = frozenset(
@@ -142,6 +143,11 @@ def _media_site_key(info: dict[str, Any], fallback: str) -> str:
     return sanitize_folder_name("Youtube" if key == "YoutubeTab" else key, fallback=fallback)
 
 
+def _duration(info: dict[str, Any]) -> float | None:
+    seconds = info.get("duration")
+    return float(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else None
+
+
 def _derive_site_key(url: str) -> str:
     """Extract a clean folder-safe site key from a URL hostname."""
     host = urllib.parse.urlsplit(url).hostname or "General"
@@ -168,7 +174,7 @@ def _with_extension(filename: str, content_type: str | None) -> str:
     return sanitize_filename(f"{filename}{extension}") if extension else filename
 
 
-def _derive_filename(
+def derive_filename(
     final_url: str,
     content_disposition: str | None,
     content_type: str | None,
@@ -185,15 +191,15 @@ def _derive_filename(
     return sanitize_filename(f"download{_extension_for(content_type) or '.bin'}")
 
 
-def _is_hls(probe: ProbeResult) -> bool:
-    """True for the playlist of an HLS video, but not for a .m3u list of radio stations."""
+def _is_stream(probe: ProbeResult) -> bool:
+    """True for the playlist of an HLS or DASH video, but not for a .m3u list of stations."""
     suffixes = {
         Path(name).suffix.lower()
         for name in (probe.filename, urllib.parse.urlsplit(probe.final_url).path)
     }
     if ".m3u" in suffixes:
         return False
-    return ".m3u8" in suffixes or mime_type(probe.content_type) in _HLS_TYPES
+    return bool(suffixes & {".m3u8", ".mpd"}) or mime_type(probe.content_type) in _STREAM_TYPES
 
 
 def _build_request_headers(
@@ -351,7 +357,7 @@ class LinkInspector:
                 ctx,
                 requested_mode=requested_mode,
             )
-        if _is_hls(http_result):
+        if _is_stream(http_result):
             try:
                 return await self._probe_media_on_page(
                     http_result.final_url, ctx, requested_mode=requested_mode
@@ -401,7 +407,7 @@ class LinkInspector:
         supports_ranges = status_code == 206 and total_bytes is not None
         checksum_algo, checksum_value = parse_server_checksum(lowered)
 
-        filename = _derive_filename(final_url, content_disposition, content_type)
+        filename = derive_filename(final_url, content_disposition, content_type)
         category = classify_media_category(filename, content_type=content_type)
         # The site of the link itself: after a redirect it is often a nameless storage server
         site_key = _derive_site_key(validated_url)
@@ -559,6 +565,7 @@ class LinkInspector:
             filename=filename,
             site_key=extractor_key,
             title=title,
+            duration_sec=_duration(info),
             formats=formats,
             is_playlist=is_playlist,
             playlist_count=playlist_count,
@@ -583,7 +590,7 @@ class LinkInspector:
         if not formats and not info.get("entries") and not info.get("url"):
             raise WebPageError(tr("core.inspect.page_without_video"))
 
-        title = str(info.get("title") or _derive_site_key(url)).strip()
+        title = media_title(info, context) or _derive_site_key(url)
         category = (
             MediaCategory.AUDIO if requested_mode == "audio" else MediaCategory.VIDEO
         )
@@ -596,6 +603,7 @@ class LinkInspector:
             filename=sanitize_filename(f"{title}.{ext}", fallback=f"media.{ext}"),
             site_key=_media_site_key(info, _derive_site_key(url)),
             title=title,
+            duration_sec=_duration(info),
             formats=formats,
             is_playlist=info.get("_type") == "playlist",
         )

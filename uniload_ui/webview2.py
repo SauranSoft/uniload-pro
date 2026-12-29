@@ -5,6 +5,7 @@ Everything here runs in the window's thread: the engine calls back through its m
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import logging
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import types
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from ctypes import wintypes
 from functools import cache, lru_cache
 from pathlib import Path
@@ -29,7 +30,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from uniload_ui.browser_page import BrowserPage, PermissionRequest, PopupRequest
+from uniload_core.media_find import MAX_PLAYLIST_CHARS, NetworkReply, is_playlist
+from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
 from uniload_ui.theme import active_palette
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,19 @@ _BROWSER_EXITED, _RENDERER_EXITED = 0, 1
 # COREWEBVIEW2_WEB_ERROR_STATUS: unknown, a wrong certificate (told apart), aborted, cancelled
 _NOT_FAILURES: Final[frozenset[int]] = frozenset({0, 1, 2, 4, 5, 9, 14})
 _LIGHT, _DARK = 1, 2
+_DOWNLOAD_RUNS, _DOWNLOAD_DONE = 0, 2
+
+_DATA_REQUESTS: Final[tuple[str, ...]] = ('"type":"Media"', '"type":"XHR"', '"type":"Fetch"')
+_MEDIA_MARKS: Final[tuple[str, ...]] = (
+    "video/",
+    "audio/",
+    "mpegurl",
+    "mpegURL",
+    "dash+xml",
+    ".m3u8",
+    ".mpd",
+)
+_MAX_REQUESTS: Final[int] = 500
 
 # COREWEBVIEW2_PERMISSION_KIND: what the user is asked about, and what needs no question
 _DEVICES: Final[dict[int, str]] = {1: "microphone", 2: "camera", 3: "location", 6: "clipboard"}
@@ -116,12 +131,17 @@ def _take_text(pointer: ctypes.c_wchar_p) -> str:
 
 def _text(source: Any, interface: str, name: str) -> str:
     """Read a text property; comtypes itself would never free the text."""
+    kind: Any = type(source)
+    pointer = ctypes.c_wchar_p()
+    getattr(source, _getter(kind, interface, name))(ctypes.byref(pointer))
+    return _take_text(pointer)
+
+
+@cache
+def _getter(kind: Any, interface: str, name: str) -> str:
     wanted = f"_{interface}__com__get_{name}".lower()
     # A type library knows one spelling of a word: Uri here is uri in some interfaces
-    method = next(item for item in dir(type(source)) if item.lower() == wanted)
-    pointer = ctypes.c_wchar_p()
-    getattr(source, method)(ctypes.byref(pointer))
-    return _take_text(pointer)
+    return next(item for item in dir(kind) if item.lower() == wanted)
 
 
 def _as(source: Any, interface: str) -> Any:
@@ -245,6 +265,10 @@ class WebPage(BrowserPage):
         self._find_text = ""
         self._is_shut_down = False
         self._target = ""
+        # Requests for data whose reply has not come yet: who has asked
+        self._referers: dict[tuple[str, str], str] = {}
+        self._playlists: dict[tuple[str, str], NetworkReply] = {}
+        self._receivers: list[Any] = []
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
         environment.add_page(int(self.winId()), self._on_controller)
@@ -339,6 +363,7 @@ class WebPage(BrowserPage):
         self._controller, self._core = controller, controller.CoreWebView2
         self._set_up()
         self._listen()
+        self._watch_network()
         self._fit()
         controller.IsVisible = self.isVisible()
         waiting, self._when_ready = self._when_ready, []
@@ -365,6 +390,7 @@ class WebPage(BrowserPage):
             (core, "HistoryChanged", "HistoryChanged", self._on_history),
             (core, "NavigationStarting", "NavigationStarting", self._on_started),
             (core, "NavigationCompleted", "NavigationCompleted", self._on_completed),
+            (core, "ContentLoading", "ContentLoading", self._on_document),
             (core, "NewWindowRequested", "NewWindowRequested", self._on_popup),
             (core, "PermissionRequested", "PermissionRequested", self._on_permission),
             (core, "ProcessFailed", "ProcessFailed", self._on_process_failed),
@@ -381,6 +407,12 @@ class WebPage(BrowserPage):
                 "ServerCertificateErrorDetected",
                 self._on_certificate_error,
             ),
+            (
+                _as(core, "ICoreWebView2_4"),
+                "DownloadStarting",
+                "DownloadStarting",
+                self._on_download,
+            ),
             (controller, "ZoomFactorChanged", "ZoomFactorChanged", self._on_zoom),
             (controller, "GotFocus", "FocusChanged", self._on_got_focus),
             (controller, "LostFocus", "FocusChanged", self._on_lost_focus),
@@ -390,6 +422,156 @@ class WebPage(BrowserPage):
             getattr(source, f"add_{event}")(
                 _handler(f"ICoreWebView2{handler}EventHandler", function)
             )
+
+    # Network
+
+    def _watch_network(self) -> None:
+        """Listen to the replies of the page, of the players built into it and of its workers.
+
+        Only the DevTools protocol sees them all: every frame of another site and every
+        worker is a session of its own.
+        """
+        for event, function in (
+            ("Target.attachedToTarget", self._on_part_attached),
+            ("Network.requestWillBeSent", self._on_request),
+            ("Network.responseReceived", self._on_response),
+            ("Network.loadingFinished", self._on_loaded),
+            ("Network.loadingFailed", self._on_loaded),
+        ):
+            receiver = self._core.GetDevToolsProtocolEventReceiver(event)
+            receiver.add_DevToolsProtocolEventReceived(
+                _handler("ICoreWebView2DevToolsProtocolEventReceivedEventHandler", function)
+            )
+            self._receivers.append(receiver)
+        self._watch_part("")
+
+    def _watch_part(self, session: str) -> None:
+        self._call(session, "Network.enable", {"maxPostDataSize": 0})
+        attach = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}
+        self._call(session, "Target.setAutoAttach", attach)
+
+    def _call(
+        self,
+        session: str,
+        method: str,
+        params: Mapping[str, object],
+        done: Callable[[int, str], None] | None = None,
+    ) -> None:
+        if self._core is None:
+            return
+        _as(self._core, "ICoreWebView2_11").CallDevToolsProtocolMethodForSession(
+            session,
+            method,
+            json.dumps(params),
+            _handler(
+                "ICoreWebView2CallDevToolsProtocolMethodCompletedHandler",
+                done or (lambda _code, _result: None),
+            ),
+        )
+
+    @staticmethod
+    def _event(args: Any) -> str:
+        interface = "ICoreWebView2DevToolsProtocolEventReceivedEventArgs"
+        return _text(args, interface, "ParameterObjectAsJson")
+
+    @staticmethod
+    def _session(args: Any) -> str:
+        interface = "ICoreWebView2DevToolsProtocolEventReceivedEventArgs2"
+        return _text(_as(args, interface), interface, "SessionId")
+
+    def _on_part_attached(self, _sender: Any, args: Any) -> None:
+        session = json.loads(self._event(args))["sessionId"]
+        try:
+            self._watch_part(session)
+        finally:
+            # It waits for this, so that not one of its requests is missed
+            self._call(session, "Runtime.runIfWaitingForDebugger", {})
+
+    def _on_request(self, _sender: Any, args: Any) -> None:
+        text = self._event(args)
+        # There are hundreds of others on a page; reading them all would slow the window down
+        if not any(kind in text for kind in _DATA_REQUESTS):
+            return
+        data = json.loads(text)
+        headers = data["request"].get("headers", {})
+        referer = headers.get("Referer") or data.get("documentURL", "").partition("#")[0]
+        self._referers[self._session(args), data["requestId"]] = referer
+        while len(self._referers) > _MAX_REQUESTS:
+            self._referers.pop(next(iter(self._referers)))
+
+    def _on_response(self, _sender: Any, args: Any) -> None:
+        text = self._event(args)
+        if not any(mark in text for mark in _MEDIA_MARKS):
+            return
+        data = json.loads(text)
+        response = data["response"]
+        key = (self._session(args), data["requestId"])
+        reply = NetworkReply(
+            url=response["url"],
+            status=int(response["status"]),
+            resource_type=data.get("type", ""),
+            headers={name.lower(): value for name, value in response["headers"].items()},
+            content_type=response["headers"].get("content-type") or response.get("mimeType", ""),
+            referer=self._referers.get(key, ""),
+        )
+        if is_playlist(reply):
+            self._playlists[key] = reply
+            while len(self._playlists) > _MAX_REQUESTS:
+                self._playlists.pop(next(iter(self._playlists)))
+        else:
+            self.reply_seen.emit(reply)
+
+    def _on_loaded(self, _sender: Any, args: Any) -> None:
+        if not self._playlists:
+            return
+        request = json.loads(self._event(args))["requestId"]
+        session = self._session(args)
+        reply = self._playlists.pop((session, request), None)
+        if reply is None:
+            return
+
+        def on_body(code: int, result: str) -> None:
+            text = None
+            if code >= 0 and result and len(result) <= MAX_PLAYLIST_CHARS:
+                answer = json.loads(result)
+                text = answer.get("body", "")
+                if answer.get("base64Encoded"):
+                    text = base64.b64decode(text).decode("utf-8", "replace")
+            self.playlist_read.emit((reply, text))
+
+        self._call(session, "Network.getResponseBody", {"requestId": request}, on_body)
+
+    def _on_document(self, _sender: Any, _args: Any) -> None:
+        self.document_changed.emit()
+
+    def _on_download(self, _sender: Any, args: Any) -> None:
+        args.Handled = True  # The browser's own list of downloads stays hidden
+        deferral = args.GetDeferral()
+        operation = args.DownloadOperation
+        interface = "ICoreWebView2DownloadOperation"
+        size = int(operation.TotalBytesToReceive)
+
+        def take() -> None:
+            args.Cancel = True
+            deferral.Complete()
+
+        def on_end(function: Callable[[bool], None]) -> None:
+            def on_state(_sender: Any, _args: Any) -> None:
+                state = int(operation.State)
+                if state != _DOWNLOAD_RUNS:
+                    function(state == _DOWNLOAD_DONE)
+
+            operation.add_StateChanged(_handler("ICoreWebView2StateChangedEventHandler", on_state))
+
+        offer = FileOffer(
+            url=_text(operation, interface, "Uri"),
+            name=Path(_text(operation, interface, "ResultFilePath")).name,
+            size=size if size > 0 else None,
+            take=take,
+            leave=deferral.Complete,
+            on_end=on_end,
+        )
+        QTimer.singleShot(0, lambda: self.file_offered.emit(offer))
 
     # Events of the page
 

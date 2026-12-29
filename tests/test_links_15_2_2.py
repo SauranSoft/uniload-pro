@@ -13,7 +13,7 @@ import pytest
 from tests.file_site import OLD, Answer, Site, content_of, download, open_manager, running_site
 from uniload_core.error_text import describe_media_error
 from uniload_core.i18n import tr
-from uniload_core.inspector import _derive_filename
+from uniload_core.inspector import derive_filename
 from uniload_core.manager import DownloadManager
 from uniload_core.models import EngineKind, TaskStatus
 from uniload_core.security import complete_url, extract_filename_from_disposition
@@ -71,7 +71,7 @@ def test_names_from_the_server(header: str, name: str | None) -> None:
     ],
 )
 def test_names_of_files(url: str, header: str | None, mime: str, name: str) -> None:
-    assert _derive_filename(url, header, mime) == name
+    assert derive_filename(url, header, mime) == name
 
 
 @pytest.mark.parametrize(

@@ -28,7 +28,7 @@ from uniload_core.engines import DownloadController, EngineError, MediaEngine
 from uniload_core.engines.base import ProgressThrottler
 from uniload_core.error_text import describe_error, describe_media_error, error_chain
 from uniload_core.i18n import active_language, set_language, tr
-from uniload_core.inspector import _derive_filename, _media_site_key
+from uniload_core.inspector import _media_site_key, derive_filename
 from uniload_core.manager import DownloadManager, load_urls_from_text_file
 from uniload_core.models import (
     DownloadTask,
@@ -519,7 +519,7 @@ def test_link_lists_of_every_windows_editor(tmp_path: Path, encoding: str) -> No
 def test_extension_comes_from_the_content_type(
     path: str, disposition: str | None, mime: str | None, expected: str
 ) -> None:
-    assert _derive_filename(f"https://example.com{path}", disposition, mime) == expected
+    assert derive_filename(f"https://example.com{path}", disposition, mime) == expected
 
 
 @pytest.mark.parametrize(

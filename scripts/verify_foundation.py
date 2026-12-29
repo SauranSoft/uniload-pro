@@ -98,6 +98,7 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_help.py",
     "tests/test_app_update.py",
     "tests/test_browser.py",
+    "tests/test_media_find.py",
     "tests/test_core_15_1.py",
     "tests/test_core_15_2.py",
     "tests/test_core_15_2_1.py",

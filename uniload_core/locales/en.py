@@ -856,4 +856,21 @@ MESSAGES: Final[dict[str, str]] = {
         "The browser did not start. Check that the Windows component “Microsoft Edge "
         "WebView2” is installed."
     ),
+    "browser.download": "Download",
+    "browser.download.found": "Download, found: {count}",
+    "browser.download.accessible": "Show the video and audio found on the page",
+    "browser.download.added": "Added to the downloads",
+    "browser.found.title": "Found on the page",
+    "browser.found.label": "What to download",
+    "browser.media.nameless": "Video without a title",
+    "browser.media.kind.page": "video of the page",
+    "browser.media.kind.hls": "{container} stream",
+    "browser.media.kind.dash": "{container} stream",
+    "browser.media.kind.video": "{container} video",
+    "browser.media.kind.audio": "{container} audio",
+    "browser.media.size_about": "about {size}",
+    "browser.media.size_unknown": "size unknown",
+    "browser.file.by_browser": "The browser itself downloads the file: {name}",
+    "browser.file.saved": "The file is saved in the Windows downloads folder: {name}",
+    "browser.file.failed": "The file was not downloaded: {name}",
 }

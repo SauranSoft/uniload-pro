@@ -60,6 +60,8 @@ class RequestContext:
     cookies: dict[str, str] = field(default_factory=dict)
     headers: dict[str, str] = field(default_factory=dict)
     referer: str | None = None
+    # Title of the page with the video, for streams that have no name of their own
+    title: str | None = None
     impersonate: str = DEFAULT_IMPERSONATE
     proxy: str | None = None
 
@@ -94,6 +96,7 @@ class ProbeResult:
     filename: str
     site_key: str
     title: str | None = None
+    duration_sec: float | None = None
     content_type: str | None = None
     total_bytes: int | None = None
     supports_ranges: bool = False
