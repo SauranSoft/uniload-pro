@@ -269,6 +269,7 @@ class WebPage(BrowserPage):
         self._referers: dict[tuple[str, str], str] = {}
         self._playlists: dict[tuple[str, str], NetworkReply] = {}
         self._receivers: list[Any] = []
+        self._document = 0  # Number of the document that the page shows
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
         environment.add_page(int(self.winId()), self._on_controller)
@@ -506,6 +507,8 @@ class WebPage(BrowserPage):
         data = json.loads(text)
         response = data["response"]
         key = (self._session(args), data["requestId"])
+        if key not in self._referers and f'"type":"{data.get("type")}"' in _DATA_REQUESTS:
+            return  # Asked for by the document that was here before
         reply = NetworkReply(
             url=response["url"],
             status=int(response["status"]),
@@ -530,7 +533,11 @@ class WebPage(BrowserPage):
         if reply is None:
             return
 
+        document = self._document
+
         def on_body(code: int, result: str) -> None:
+            if document != self._document:
+                return
             text = None
             if code >= 0 and result and len(result) <= MAX_PLAYLIST_CHARS:
                 answer = json.loads(result)
@@ -542,6 +549,9 @@ class WebPage(BrowserPage):
         self._call(session, "Network.getResponseBody", {"requestId": request}, on_body)
 
     def _on_document(self, _sender: Any, _args: Any) -> None:
+        self._document += 1
+        self._referers.clear()
+        self._playlists.clear()
         self.document_changed.emit()
 
     def _on_download(self, _sender: Any, args: Any) -> None:
