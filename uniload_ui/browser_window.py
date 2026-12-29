@@ -26,7 +26,7 @@ from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.media_find import FoundKind, FoundMedia
 from uniload_core.models import EngineKind, ProbeResult, RequestContext
-from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
+from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open, is_web_address
 from uniload_ui import messages
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
@@ -37,7 +37,7 @@ from uniload_ui.theme import scaled, text_scale
 from uniload_ui.webview2 import WebEnvironment, WebPage
 from uniload_ui.widgets import FlowLayout, IconLineEdit, announce, describe_button
 from uniload_ui.window_place import restore_place, save_place
-from uniload_ui.workers import DownloadRequest, InspectWorker
+from uniload_ui.workers import DownloadRequest, InspectWorker, LoginSource
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ _GEOMETRY_KEY: Final[str] = "browser.geometry"
 # From this text size on the address field gets a row of its own
 _WRAP_TEXT_SCALE: Final[float] = 1.5
 _MAX_TAB_TEXT: Final[int] = 60
-# A site waits so long for the program to check its file; then the browser downloads it
+# The browser waits so long for the program to check a file; then it gets the file itself
 _FILE_CHECK_MS: Final[int] = 15_000
 _ZOOM_STEPS: Final[tuple[int, ...]] = (25, 50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400)
 
@@ -69,6 +69,7 @@ class BrowserWindow(QWidget):
     """A window of its own, so that the downloads stay in sight."""
 
     closed = Signal()
+    files_ended = Signal()  # The closed window is not needed any more
     download_requested = Signal(object)  # DownloadRequest
 
     def __init__(
@@ -76,9 +77,13 @@ class BrowserWindow(QWidget):
         manager: DownloadManager,
         data_dir: Path,
         make_page: Callable[[QWidget], BrowserPage] | None = None,
+        login: LoginSource | None = None,
     ) -> None:
         super().__init__()
         self._manager = manager
+        self._login = login
+        # Closed tabs whose file is not complete yet: the engine downloads only with its page
+        self._resting: set[BrowserPage] = set()
         self._watches: dict[BrowserPage, MediaWatch] = {}
         self._environment: WebEnvironment | None = None
         if make_page is None:
@@ -252,7 +257,7 @@ class BrowserWindow(QWidget):
             assert self._environment is not None
             page = WebPage(self._environment, self)
         page.setAccessibleName(tr("browser.page"))
-        watch = MediaWatch(page, self._manager)
+        watch = MediaWatch(page, self._manager, self._login)
         watch.changed.connect(lambda: self._show_found_count(page))
         self._watches[page] = watch
         page.file_offered.connect(lambda offer: self._on_file(page, offer))
@@ -311,7 +316,6 @@ class BrowserWindow(QWidget):
         self.pages.removeWidget(page)
         self.tabs.removeTab(index)
         self._shut_down(page)
-        page.deleteLater()
         self._show_page(self.tabs.currentIndex())
         if had_focus and self.page is not None:
             self.page.setFocus()
@@ -320,7 +324,34 @@ class BrowserWindow(QWidget):
 
     def _shut_down(self, page: BrowserPage) -> None:
         self._watches.pop(page).stop()
+        if page.has_files:
+            self._resting.add(page)
+            page.files_ended.connect(lambda: self._let_go(page))
+            page.rest()
+            return
         page.shut_down()
+        page.deleteLater()
+
+    def _let_go(self, page: BrowserPage) -> None:
+        if page not in self._resting:
+            return
+        self._resting.remove(page)
+        # Not from inside a call of the page
+        QTimer.singleShot(0, page.shut_down)
+        QTimer.singleShot(0, page.deleteLater)
+        if not self._resting:
+            QTimer.singleShot(0, self.files_ended.emit)
+
+    @property
+    def has_files(self) -> bool:
+        """Tell if a closed window still downloads something for the queue."""
+        return bool(self._resting)
+
+    def stop_files(self) -> None:
+        """The program ends: nobody waits for the files any more."""
+        for page in self._resting:
+            page.shut_down()
+        self._resting.clear()
 
     def _step_tab(self, step: int) -> None:
         count = self.tabs.count()
@@ -564,6 +595,7 @@ class BrowserWindow(QWidget):
             auto_inspect=True,
             probe=watch.probe_of(item),
             context=context,
+            login=self._login,
             parent=self,
         )
         accepted = messages.run_dialog(dialog) == AddDownloadDialog.DialogCode.Accepted
@@ -572,15 +604,16 @@ class BrowserWindow(QWidget):
 
     def _request(self, request: DownloadRequest) -> None:
         self.download_requested.emit(request)
-        self._tell(tr("browser.download.added"))
+        if not self._is_closing:
+            self._tell(tr("browser.download.added"))
 
     def _on_file(self, page: BrowserPage, offer: FileOffer) -> None:
-        """A site gives a file: to the queue, if the program gets the same file."""
-        if self._is_closing or not offer.url.startswith(("http://", "https://")):
-            self._leave_file(offer)
+        """A site gives a file. The program downloads it if it gets the same by the link."""
+        if offer.is_form or not is_web_address(offer.url):
+            self._receive(page, offer)
             return
-        context = RequestContext(referer=page.address or None)
-        worker = InspectWorker(self._manager, offer.url, context=context)
+        context = self._context(page)
+        worker = InspectWorker(self._manager, offer.url, context=context, login=self._login)
         timer = QTimer(self)
         timer.setSingleShot(True)
         is_open = True
@@ -596,15 +629,14 @@ class BrowserWindow(QWidget):
                 not isinstance(result, ProbeResult)
                 or result.engine is not EngineKind.TURBO
                 or (offer.size is not None and result.total_bytes not in {None, offer.size})
-                or self._is_closing
-                or page not in self._watches
             ):
-                self._leave_file(offer)
-                return
-            offer.take()
-            self._request(DownloadRequest(url=offer.url, probe=result, context=context))
+                self._receive(page, offer)
+            else:
+                offer.refuse()
+                self._request(DownloadRequest(url=offer.url, probe=result, context=context))
             # The site has opened a tab only for the file
-            if page.address in {"", "about:blank"} and self.pages.count() > 1:
+            is_empty = page.address in {"", "about:blank"}
+            if is_empty and self.pages.count() > 1 and page in self._watches:
                 self._close_page(page)
 
         worker.probe_ready.connect(decide)
@@ -613,18 +645,23 @@ class BrowserWindow(QWidget):
         timer.start(_FILE_CHECK_MS)
         worker.start()
 
-    def _leave_file(self, offer: FileOffer) -> None:
-        """Only the browser can get this file: a link for one use, or a sent form."""
+    def _receive(self, page: BrowserPage, offer: FileOffer) -> None:
+        """Only the browser can get this file, so it does that for the queue."""
+        address = next(
+            (
+                text
+                for text in (offer.url, page.address, offer.url.removeprefix("blob:"))
+                if is_web_address(text)
+            ),
+            offer.url,
+        )
+        file = offer.hand_over(address)
+        self._request(DownloadRequest(url=address, context=self._context(page), browser_file=file))
 
-        def on_end(is_saved: bool) -> None:
-            if not self._is_closing:
-                key = "browser.file.saved" if is_saved else "browser.file.failed"
-                self._tell(tr(key, name=offer.name))
-
-        offer.on_end(on_end)
-        offer.leave()
-        if not self._is_closing:
-            self._tell(tr("browser.file.by_browser", name=offer.name))
+    @staticmethod
+    def _context(page: BrowserPage) -> RequestContext:
+        referer = page.address if is_web_address(page.address) else None
+        return RequestContext(referer=referer, from_browser=True)
 
     # What sites ask for
 
@@ -650,7 +687,7 @@ class BrowserWindow(QWidget):
         request.answer(messages.ask_yes_no(self, tr("browser.name"), text))
 
     def _on_crashed(self, page: BrowserPage, is_whole: bool) -> None:
-        if self._is_closing:
+        if self._is_closing or page not in self._watches:
             return
         if is_whole:
             self._on_engine_failed("")
@@ -709,9 +746,7 @@ class BrowserWindow(QWidget):
         if self.isFullScreen():
             self._show_full_screen(False)
         save_place(self, self._manager.db, _GEOMETRY_KEY)
-        for index in range(self.pages.count()):
-            page = self._page_at(index)
-            if page is not None:
-                self._shut_down(page)
+        for page in list(self._watches):
+            self._shut_down(page)
         super().closeEvent(event)
         self.closed.emit()

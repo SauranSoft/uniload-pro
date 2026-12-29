@@ -375,6 +375,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The file on the server has changed, so the download started over."
     ),
     "core.turbo.moving": "Moving to the folder: {name}",
+    "core.turbo.browser_failed": (
+        "The browser did not get the whole file. Open the page in the browser and download the "
+        "file again."
+    ),
     "core.turbo.file_busy": "Another program is using {name}, trying to move it again.",
     "core.turbo.other_file": (
         "The new link leads to another file. The previous link was kept."
@@ -459,6 +463,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.status.ready": "Ready",
     "main.status.disk_free": "Free: {free}  |  ",
     "main.busy_title": "Download in progress",
+    "main.link.checking": "Checking the link...",
     "main.starting": "Starting download...",
     "main.moving": "Moving the finished file...",
     "main.save_elsewhere_title": "Where to save {name}",
@@ -847,6 +852,7 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.device.camera": "camera",
     "browser.device.location": "location",
     "browser.device.clipboard": "reading the clipboard",
+    "browser.device.downloads": "downloading several files",
     "browser.page_crashed": "The page has stopped working. Open it again?",
     "browser.engine_crashed": (
         "The browser has stopped working and its window was closed. Open the browser "
@@ -871,7 +877,4 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.media.kind.audio": "{container} audio",
     "browser.media.size_about": "about {size}",
     "browser.media.size_unknown": "size unknown",
-    "browser.file.by_browser": "The browser itself downloads the file: {name}",
-    "browser.file.saved": "The file is saved in the Windows downloads folder: {name}",
-    "browser.file.failed": "The file was not downloaded: {name}",
 }

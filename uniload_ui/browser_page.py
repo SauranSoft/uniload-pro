@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
+
+from uniload_core.browser_file import BrowserFile
+from uniload_core.models import SiteCookie
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,10 +38,18 @@ class FileOffer:
     url: str
     name: str
     size: int | None
-    take: Callable[[], None]  # The program downloads the file
-    leave: Callable[[], None]  # The browser does
-    # Called once with True when the browser has saved the file, else with False
-    on_end: Callable[[Callable[[bool], None]], None]
+    is_form: bool  # The reply to a form: the link alone does not give it
+    refuse: Callable[[], None]  # The program gets the file by its link, or nobody does
+    # The browser gets it for the program; the argument is the address to remember
+    hand_over: Callable[[str], BrowserFile]
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserSession:
+    """How the sites know the browser."""
+
+    cookies: tuple[SiteCookie, ...] = field(default=(), repr=False)
+    user_agent: str = ""
 
 
 class BrowserPage(QWidget):
@@ -53,6 +64,7 @@ class BrowserPage(QWidget):
     reply_seen = Signal(object)  # NetworkReply with a video or a sound
     playlist_read = Signal(object)  # Its NetworkReply and its text, or None
     file_offered = Signal(object)
+    files_ended = Signal()  # The engine downloads nothing any more
     load_failed = Signal(str)
     certificate_refused = Signal(str)
     popup_requested = Signal(object)
@@ -71,6 +83,7 @@ class BrowserPage(QWidget):
     title: str = ""
     is_loading: bool = False
     zoom: int = 100
+    has_files: bool = False  # The engine downloads a file, or waits for the answer to an offer
     can_go_back: bool = False
     can_go_forward: bool = False
     # Keys of the window that the page must pass on, such as "Ctrl+T"
@@ -100,6 +113,14 @@ class BrowserPage(QWidget):
 
     def say(self, text: str) -> None:
         """Have a screen reader speak a text while the page has the keyboard."""
+        raise NotImplementedError
+
+    def read_session(self, done: Callable[[BrowserSession], None]) -> None:
+        """Read the cookies of all sites and the name of the browser."""
+        raise NotImplementedError
+
+    def rest(self) -> None:
+        """Become silent and empty, but go on downloading: the tab is closed."""
         raise NotImplementedError
 
     def window_moved(self) -> None:

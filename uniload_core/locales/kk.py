@@ -378,6 +378,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.turbo.file_changed": "Сервердегі файл өзгерді, жүктеу басынан басталды.",
     "core.turbo.moving": "Қалтаға көшіп жатыр: {name}",
+    "core.turbo.browser_failed": (
+        "Файл толық жүктелмеді: браузер жүктеуді үзді. Бетті браузерде ашып, файлды қайта "
+        "жүктеңіз."
+    ),
     "core.turbo.file_busy": "{name} файлын басқа бағдарлама ашып тұр, көшіру қайталанады.",
     "core.turbo.other_file": (
         "Жаңа сілтеме басқа файлға апарады. Бұрынғы сілтеме өзгерген жоқ."
@@ -465,6 +469,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.status.ready": "Жұмысқа дайын",
     "main.status.disk_free": "Бос орын: {free}  |  ",
     "main.busy_title": "Жүктеу жүріп жатыр",
+    "main.link.checking": "Сілтеме тексеріліп жатыр...",
     "main.starting": "Жүктеу басталуда...",
     "main.moving": "Дайын файл қалтаға көшіп жатыр...",
     "main.save_elsewhere_title": "{name} файлын қайда сақтау керек",
@@ -851,6 +856,7 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.device.camera": "камера",
     "browser.device.location": "орналасқан жер",
     "browser.device.clipboard": "алмасу буферін оқу",
+    "browser.device.downloads": "бірнеше файлды жүктеу",
     "browser.page_crashed": "Бет жұмысын тоқтатты. Оны қайта ашу керек пе?",
     "browser.engine_crashed": "Браузер жұмысын тоқтатты, терезесі жабылды. Браузерді қайта ашыңыз.",
     "browser.no_engine": (
@@ -872,7 +878,4 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.media.kind.audio": "{container} аудиосы",
     "browser.media.size_about": "шамамен {size}",
     "browser.media.size_unknown": "көлемі белгісіз",
-    "browser.file.by_browser": "Файлды браузердің өзі жүктеп жатыр: {name}",
-    "browser.file.saved": "Файл Windows жүктеулер қалтасына сақталды: {name}",
-    "browser.file.failed": "Файл жүктелмеді: {name}",
 }

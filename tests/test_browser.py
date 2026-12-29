@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
+from uniload_core.browser_file import BrowserFile
 from uniload_core.i18n import tr
 from uniload_core.manager import DownloadManager
 from uniload_core.media_find import NetworkReply
@@ -19,11 +20,18 @@ from uniload_core.models import (
     MediaCategory,
     MediaFormat,
     ProbeResult,
+    SiteCookie,
 )
 from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
 from uniload_ui import browser_window, media_watch, messages, v13_app, webview2
 from uniload_ui.add_dialog import AddDownloadDialog
-from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
+from uniload_ui.browser_page import (
+    BrowserPage,
+    BrowserSession,
+    FileOffer,
+    PermissionRequest,
+    PopupRequest,
+)
 from uniload_ui.browser_window import BrowserWindow
 from uniload_ui.found_dialog import FoundDialog
 from uniload_ui.v13_app import UniLoadV13Window
@@ -44,6 +52,7 @@ class FakePage(BrowserPage):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.calls: list[tuple[object, ...]] = []
+        self.cookies: tuple[SiteCookie, ...] = ()
 
     def open(self, address: str) -> None:
         self.calls.append(("open", address))
@@ -71,6 +80,13 @@ class FakePage(BrowserPage):
 
     def say(self, text: str) -> None:
         self.calls.append(("say", text))
+
+    def read_session(self, done: Callable[[BrowserSession], None]) -> None:
+        self.calls.append(("read_session",))
+        done(BrowserSession(self.cookies, "Browser/1"))
+
+    def rest(self) -> None:
+        self.calls.append(("rest",))
 
     def shut_down(self) -> None:
         self.calls.append(("shut_down",))
@@ -381,7 +397,7 @@ def main_window(
     monkeypatch.setattr(
         v13_app,
         "BrowserWindow",
-        lambda manager, data_dir: BrowserWindow(manager, data_dir, FakePage),
+        lambda manager, data_dir, login: BrowserWindow(manager, data_dir, FakePage, login),
     )
     monkeypatch.setattr(v13_app, "get_local_data_dir", lambda: tmp_path)
     manager = DownloadManager(base_data_dir=tmp_path / "appdata")
@@ -671,15 +687,14 @@ def test_players_of_other_sites_are_asked_about_after_the_page(
     assert watch.items == []
 
 
-def _offer(url: str, calls: list[str], size: int | None = 100) -> FileOffer:
-    return FileOffer(
-        url=url,
-        name="a.zip",
-        size=size,
-        take=lambda: calls.append("take"),
-        leave=lambda: calls.append("leave"),
-        on_end=lambda function: function(True),
-    )
+def _offer(
+    url: str, calls: list[str], *, size: int | None = 100, is_form: bool = False
+) -> FileOffer:
+    def hand_over(address: str) -> BrowserFile:
+        calls.append("hand_over")
+        return BrowserFile("a.zip", address, size)
+
+    return FileOffer(url, "a.zip", size, is_form, lambda: calls.append("refuse"), hand_over)
 
 
 def test_file_of_a_site_goes_to_the_queue_if_the_program_gets_the_same(
@@ -690,12 +705,15 @@ def test_file_of_a_site_goes_to_the_queue_if_the_program_gets_the_same(
     _page(window).file_offered.emit(_offer(url, calls))
     assert calls == []
     inspectors[0].probe_ready.emit(_file_probe(url, 100))
-    assert calls == ["take"]
-    assert [request.url for request in requested] == [url]
+    assert calls == ["refuse"]
+    (request,) = requested
+    assert request.url == url
+    assert request.browser_file is None
+    assert request.context is not None and request.context.from_browser
 
 
-@pytest.mark.parametrize("answer", ["other size", "page", "refused", "blob"])
-def test_file_that_only_the_browser_gets_stays_with_it(
+@pytest.mark.parametrize("answer", ["other size", "page", "refused", "blob", "form"])
+def test_file_that_only_the_browser_gets_goes_to_the_queue_too(
     window: BrowserWindow,
     inspectors: list[FakeInspector],
     requested: list[DownloadRequest],
@@ -704,19 +722,44 @@ def test_file_that_only_the_browser_gets_stays_with_it(
 ) -> None:
     calls: list[str] = []
     url = "https://site.example/a.zip"
+    page = _page(window)
+    page.open("https://site.example/page")
     if answer == "blob":
-        _page(window).file_offered.emit(_offer("blob:https://site.example/1", calls))
-        assert inspectors == []
+        page.file_offered.emit(_offer("blob:https://site.example/1", calls))
     else:
-        _page(window).file_offered.emit(_offer(url, calls))
-        if answer == "refused":
-            inspectors[0].probe_failed.emit("403")
-        else:
-            is_page = answer == "page"
-            inspectors[0].probe_ready.emit(_video_probe(url) if is_page else _file_probe(url, 7))
-    assert calls == ["leave"]
-    assert requested == []
-    assert tr("browser.file.by_browser", name="a.zip") in spoken
+        page.file_offered.emit(_offer(url, calls, is_form=answer == "form"))
+    if answer in {"blob", "form"}:
+        assert inspectors == []
+    elif answer == "refused":
+        inspectors[0].probe_failed.emit("403")
+    else:
+        is_page = answer == "page"
+        inspectors[0].probe_ready.emit(_video_probe(url) if is_page else _file_probe(url, 7))
+    assert calls == ["hand_over"]
+    (request,) = requested
+    assert request.url == ("https://site.example/page" if answer == "blob" else url)
+    assert request.browser_file is not None
+    assert request.browser_file.address == request.url
+    assert tr("browser.download.added") in spoken
+
+
+def test_closed_tab_stays_until_its_file_is_complete(window: BrowserWindow) -> None:
+    window.open_tab("example.com")
+    page = _page(window)
+    page.has_files = True
+    window.close_current_tab()
+    assert window.tabs.count() == 1
+    assert page.calls[-1] == ("rest",)
+    ended: list[bool] = []
+    window.files_ended.connect(lambda: ended.append(True))
+    window.close()
+    assert window.has_files
+    page.has_files = False
+    page.files_ended.emit()
+    assert not window.has_files
+    QTest.qWait(20)
+    assert page.calls[-1] == ("shut_down",)
+    assert ended == [True]
 
 
 def test_request_of_the_browser_starts_in_the_main_window(

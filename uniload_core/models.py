@@ -53,15 +53,30 @@ class SavedData(StrEnum):
     FINISHED = "finished"  # The whole, checked file: it only has to get to its folder
 
 
+@dataclass(frozen=True, slots=True)
+class SiteCookie:
+    """A cookie of the browser. A domain with a dot in front includes the subdomains."""
+
+    name: str
+    value: str = field(repr=False)
+    domain: str
+    path: str = "/"
+    secure: bool = False
+    expires: int | None = None
+
+
 @dataclass(slots=True)
 class RequestContext:
-    """Optional session metadata passed from CLI, UI, or future built-in browser."""
+    """What a server needs to know besides the link itself."""
 
-    cookies: dict[str, str] = field(default_factory=dict)
+    cookies: tuple[SiteCookie, ...] = field(default=(), repr=False)
     headers: dict[str, str] = field(default_factory=dict)
     referer: str | None = None
     # Title of the page with the video, for streams that have no name of their own
     title: str | None = None
+    # The download comes from the browser: its cookies are read when it starts
+    from_browser: bool = False
+    user_agent: str | None = None
     impersonate: str = DEFAULT_IMPERSONATE
     proxy: str | None = None
 
@@ -157,6 +172,9 @@ class DownloadTask:
     error_message: str | None = None
     # Place among the waiting downloads; the smallest one is next
     queue_order: int | None = None
+    # Set if the browser has handed the download over: the page, "" if unknown, and its title
+    page_url: str | None = None
+    page_title: str | None = None
     context: RequestContext = field(default_factory=RequestContext)
     # Not stored: the reason of the failure would stop the next downloads as well
     blocks_queue: bool = False

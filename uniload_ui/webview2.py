@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 import tempfile
+import time
 import types
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -19,7 +20,7 @@ from functools import cache, lru_cache
 from pathlib import Path
 from typing import Any, Final
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleEvent,
@@ -30,8 +31,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
+from uniload_core.browser_file import BrowserFile, BrowserFileState, Wish
 from uniload_core.media_find import MAX_PLAYLIST_CHARS, NetworkReply, is_playlist
-from uniload_ui.browser_page import BrowserPage, FileOffer, PermissionRequest, PopupRequest
+from uniload_core.models import SiteCookie
+from uniload_ui.browser_page import (
+    BrowserPage,
+    BrowserSession,
+    FileOffer,
+    PermissionRequest,
+    PopupRequest,
+)
 from uniload_ui.theme import active_palette
 
 logger = logging.getLogger(__name__)
@@ -47,8 +56,14 @@ _BROWSER_EXITED, _RENDERER_EXITED = 0, 1
 _NOT_FAILURES: Final[frozenset[int]] = frozenset({0, 1, 2, 4, 5, 9, 14})
 _LIGHT, _DARK = 1, 2
 _DOWNLOAD_RUNS, _DOWNLOAD_DONE = 0, 2
+# COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON
+_NO_SPACE, _PAUSED = 3, 28
+_CONNECTION_LOST: Final[frozenset[int]] = frozenset({12, 13, 14, 15})
+_TRANSFER_LOOK_MS: Final[int] = 200
+_RESUME_SEC: Final[float] = 5.0
 
 _DATA_REQUESTS: Final[tuple[str, ...]] = ('"type":"Media"', '"type":"XHR"', '"type":"Fetch"')
+_PAGE_REQUEST: Final[str] = '"type":"Document"'
 _MEDIA_MARKS: Final[tuple[str, ...]] = (
     "video/",
     "audio/",
@@ -61,8 +76,14 @@ _MEDIA_MARKS: Final[tuple[str, ...]] = (
 _MAX_REQUESTS: Final[int] = 500
 
 # COREWEBVIEW2_PERMISSION_KIND: what the user is asked about, and what needs no question
-_DEVICES: Final[dict[int, str]] = {1: "microphone", 2: "camera", 3: "location", 6: "clipboard"}
-_HARMLESS_PERMISSIONS: Final[frozenset[int]] = frozenset({7, 9, 13})
+_DEVICES: Final[dict[int, str]] = {
+    1: "microphone",
+    2: "camera",
+    3: "location",
+    6: "clipboard",
+    7: "downloads",
+}
+_HARMLESS_PERMISSIONS: Final[frozenset[int]] = frozenset({9, 13})
 
 _KEY_NAMES: Final[dict[int, str]] = {
     0x09: "Tab",
@@ -148,6 +169,18 @@ def _as(source: Any, interface: str) -> Any:
     return source.QueryInterface(getattr(_api(), interface))
 
 
+def _cookie(source: Any) -> SiteCookie:
+    interface = "ICoreWebView2Cookie"
+    return SiteCookie(
+        name=_text(source, interface, "Name"),
+        value=_text(source, interface, "Value"),
+        domain=_text(source, interface, "Domain"),
+        path=_text(source, interface, "Path") or "/",
+        secure=bool(source.IsSecure),
+        expires=None if source.IsSession else int(source.Expires),
+    )
+
+
 def _handler(interface: str, function: Callable[..., None]) -> Any:
     """Make the COM object that the engine calls; it lives as long as the engine holds it."""
     handler = _handler_class(interface)()
@@ -184,7 +217,7 @@ class WebEnvironment:
     """The engine with its folder of cookies and other data; the tabs share it."""
 
     def __init__(self, data_dir: Path, on_failed: Callable[[str], None]) -> None:
-        self._data_dir = data_dir
+        self.data_dir = data_dir
         self._on_failed = on_failed
         self._environment: Any = None
         self._waiting: list[tuple[int, Callable[[Any], None]]] = []
@@ -194,8 +227,8 @@ class WebEnvironment:
         version = runtime_version()
         if version is None:
             raise WebViewError("The WebView2 runtime is not installed.")
-        logger.info("WebView2 %s, data in %s.", version, self._data_dir)
-        self._data_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("WebView2 %s, data in %s.", version, self.data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
         done = _handler(
             "ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler", self._on_environment
         )
@@ -207,7 +240,7 @@ class WebEnvironment:
             ctypes.POINTER(_api().ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler),
         ]
         create.restype = ctypes.c_long
-        self._check(create(None, str(self._data_dir), None, done))
+        self._check(create(None, str(self.data_dir), None, done))
 
     def find_options(self) -> Any:
         return _as(self._environment, "ICoreWebView2Environment15").CreateFindOptions()
@@ -249,6 +282,93 @@ class WebEnvironment:
         QTimer.singleShot(0, lambda: self._on_failed(reason))
 
 
+class _Transfer(QObject):
+    """A file that the engine downloads for the program."""
+
+    ended = Signal()
+
+    def __init__(self, args: Any, parent: QObject) -> None:
+        super().__init__(parent)
+        self._args = args
+        self._deferral = args.GetDeferral()
+        self._operation = args.DownloadOperation
+        interface = "ICoreWebView2DownloadOperation"
+        size = int(self._operation.TotalBytesToReceive)
+        self.file = BrowserFile(
+            name=Path(_text(self._operation, interface, "ResultFilePath")).name,
+            address="",
+            size=size if size > 0 else None,
+            content_type=_text(self._operation, interface, "MimeType") or None,
+            begin=self._begin,
+            refuse=self.refuse,
+            stop=self._look,
+        )
+        self._resume_at = 0.0
+        self._is_over = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(_TRANSFER_LOOK_MS)
+        self._timer.timeout.connect(self._look)
+
+    def refuse(self) -> None:
+        self._is_over = True
+        self._args.Cancel = True
+        self._deferral.Complete()
+        self.ended.emit()
+
+    def _begin(self, path: Path) -> None:
+        self._args.ResultFilePath = str(path)
+        self._deferral.Complete()
+        self._timer.start()
+
+    def _look(self) -> None:
+        """Pass on how far the engine is, and to the engine what the download wants."""
+        if self._is_over:
+            return
+        try:
+            state = self._follow()
+        except Exception:  # The engine is gone, and its objects with it
+            logger.exception("The browser does not answer about a file.")
+            state = BrowserFileState.FAILED
+        self.file.state = state
+        if not self.file.is_active:
+            self._is_over = True
+            self._timer.stop()
+            self.ended.emit()
+
+    def close(self) -> None:
+        """The page is closing, and the engine stops with it."""
+        self._is_over = True
+        if self.file.is_active:
+            self.file.state = BrowserFileState.FAILED
+
+    def _follow(self) -> BrowserFileState:
+        file, operation = self.file, self._operation
+        if file.wish is Wish.CANCEL:
+            operation.Cancel()
+            return BrowserFileState.FAILED
+        state = int(operation.State)
+        file.received = int(operation.BytesReceived)
+        if state == _DOWNLOAD_DONE:
+            return BrowserFileState.DONE
+        if state == _DOWNLOAD_RUNS:
+            if file.wish is Wish.PAUSE:
+                operation.Pause()
+            return BrowserFileState.RUNS
+        reason = int(operation.InterruptReason)
+        if reason == _PAUSED:
+            if file.wish is Wish.GO_ON:
+                operation.Resume()
+            return BrowserFileState.RUNS
+        if reason in _CONNECTION_LOST and operation.CanResume:
+            if file.wish is Wish.GO_ON and time.monotonic() >= self._resume_at:
+                self._resume_at = time.monotonic() + _RESUME_SEC
+                operation.Resume()
+            return BrowserFileState.WAITS
+        logger.error("The browser did not download a file: reason %d.", reason)
+        file.is_disk_full = reason == _NO_SPACE
+        return BrowserFileState.FAILED
+
+
 class WebPage(BrowserPage):
     """A tab with a page of WebView2."""
 
@@ -269,6 +389,8 @@ class WebPage(BrowserPage):
         self._referers: dict[tuple[str, str], str] = {}
         self._playlists: dict[tuple[str, str], NetworkReply] = {}
         self._receivers: list[Any] = []
+        self._sent_forms: set[str] = set()
+        self._transfers: set[_Transfer] = set()
         self._document = 0  # Number of the document that the page shows
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
@@ -340,10 +462,39 @@ class WebPage(BrowserPage):
         script = f"document.ariaNotify?.({json.dumps(text)}, {{priority: 'high'}})"
         self._run(lambda: self._core.ExecuteScript(script, None))
 
+    def read_session(self, done: Callable[[BrowserSession], None]) -> None:
+        interface = "ICoreWebView2Settings2"
+
+        def on_cookies(code: int, items: Any) -> None:
+            if code < 0:
+                logger.warning("The cookies were not read: 0x%08X.", code & 0xFFFFFFFF)
+            count = int(items.Count) if items else 0
+            cookies = tuple(_cookie(items.GetValueAtIndex(i)) for i in range(count))
+            settings = _as(self._core.Settings, interface)
+            done(BrowserSession(cookies, _text(settings, interface, "UserAgent")))
+
+        def read() -> None:
+            manager = _as(self._core, "ICoreWebView2_2").CookieManager
+            manager.GetCookies("", _handler("ICoreWebView2GetCookiesCompletedHandler", on_cookies))
+
+        self._run(read)
+
+    def rest(self) -> None:
+        def leave() -> None:
+            try:
+                _as(self._core, "ICoreWebView2_8").IsMuted = True
+                self._core.Navigate("about:blank")
+            except Exception:  # The whole engine has stopped
+                logger.exception("The closed page is not silent.")
+
+        self._run(leave)
+
     def shut_down(self) -> None:
         self._is_shut_down = True
         self._find = None
         self._when_ready.clear()
+        for transfer in self._transfers:
+            transfer.close()
         controller, self._controller, self._core = self._controller, None, None
         if controller is not None:
             controller.Close()
@@ -381,6 +532,9 @@ class WebPage(BrowserPage):
         settings.AreDevToolsEnabled = False
         settings.IsStatusBarEnabled = False
         profile = _as(self._core, "ICoreWebView2_13").Profile
+        # Nothing is written there. The engine gives a file another name if the folder has
+        # one like it, so it must not look into that of the user
+        profile.DefaultDownloadFolderPath = str(self._environment.data_dir / "files")
         profile.PreferredColorScheme = _DARK if active_palette().is_dark else _LIGHT
 
     def _listen(self) -> None:
@@ -491,6 +645,11 @@ class WebPage(BrowserPage):
 
     def _on_request(self, _sender: Any, args: Any) -> None:
         text = self._event(args)
+        if _PAGE_REQUEST in text:
+            request = json.loads(text)["request"]
+            is_form = request["method"] != "GET"
+            (self._sent_forms.add if is_form else self._sent_forms.discard)(request["url"])
+            return
         # There are hundreds of others on a page; reading them all would slow the window down
         if not any(kind in text for kind in _DATA_REQUESTS):
             return
@@ -557,36 +716,38 @@ class WebPage(BrowserPage):
         self._document += 1
         self._referers.clear()
         self._playlists.clear()
+        self._sent_forms.clear()
         self.document_changed.emit()
 
     def _on_download(self, _sender: Any, args: Any) -> None:
         args.Handled = True  # The browser's own list of downloads stays hidden
-        deferral = args.GetDeferral()
-        operation = args.DownloadOperation
         interface = "ICoreWebView2DownloadOperation"
-        size = int(operation.TotalBytesToReceive)
+        address = _text(args.DownloadOperation, interface, "Uri")
+        transfer = _Transfer(args, self)
+        transfer.ended.connect(lambda: self._on_transfer_ended(transfer))
+        self._transfers.add(transfer)
+        self.has_files = True
 
-        def take() -> None:
-            args.Cancel = True
-            deferral.Complete()
-
-        def on_end(function: Callable[[bool], None]) -> None:
-            def on_state(_sender: Any, _args: Any) -> None:
-                state = int(operation.State)
-                if state != _DOWNLOAD_RUNS:
-                    function(state == _DOWNLOAD_DONE)
-
-            operation.add_StateChanged(_handler("ICoreWebView2StateChangedEventHandler", on_state))
+        def hand_over(source: str) -> BrowserFile:
+            transfer.file.address = source
+            return transfer.file
 
         offer = FileOffer(
-            url=_text(operation, interface, "Uri"),
-            name=Path(_text(operation, interface, "ResultFilePath")).name,
-            size=size if size > 0 else None,
-            take=take,
-            leave=deferral.Complete,
-            on_end=on_end,
+            url=address,
+            name=transfer.file.name,
+            size=transfer.file.size,
+            is_form=address in self._sent_forms,
+            refuse=transfer.refuse,
+            hand_over=hand_over,
         )
         QTimer.singleShot(0, lambda: self.file_offered.emit(offer))
+
+    def _on_transfer_ended(self, transfer: _Transfer) -> None:
+        self._transfers.discard(transfer)
+        transfer.deleteLater()
+        if not self._transfers:
+            self.has_files = False
+            self.files_ended.emit()
 
     # Events of the page
 

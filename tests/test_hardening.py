@@ -19,16 +19,15 @@ import uniload_ui.v13_app as app_module
 from uniload_core.components import ComponentError
 from uniload_core.engines.media_engine import build_ytdlp_http_headers
 from uniload_core.manager import DownloadManager
-from uniload_core.models import TaskStatus
-from uniload_core.netpin import apply_scoped_cookies
+from uniload_core.models import SiteCookie, TaskStatus
 from uniload_core.security import (
     _is_forbidden_ip,
-    cookie_domain_for_url,
     sanitize_filename,
     sanitize_url_for_log,
     strip_credentials_on_redirect,
     validate_media_info_urls,
 )
+from uniload_core.site_session import fill_cookie_jar
 from uniload_core.ytdlp_guard import (
     SSRFConnectionBlocked,
     _GuardedCurlSession,
@@ -109,16 +108,11 @@ def test_credentials_dropped_only_on_origin_change() -> None:
     assert "Authorization" not in downgrade_port
 
 
-def test_cookie_domain_scoping_rules() -> None:
-    assert cookie_domain_for_url("https://www.example.com/x") == (".example.com", True)
-    assert cookie_domain_for_url("http://media.example.com/x") == (".media.example.com", False)
-    assert cookie_domain_for_url("http://192.168.1.5/x") == ("192.168.1.5", False)
-    assert cookie_domain_for_url("http://nas/x") == ("nas", False)
-
-
 async def test_curl_session_cookies_are_bound_to_site() -> None:
     async with AsyncSession() as session:
-        assert apply_scoped_cookies(session, "https://www.example.com/f", {"sid": "1"}) == 1
+        fill_cookie_jar(
+            session.cookies.jar, [SiteCookie("sid", "1", ".example.com", secure=True)]
+        )
         (cookie,) = list(session.cookies.jar)
         assert cookie.domain == ".example.com"
         assert cookie.secure is True

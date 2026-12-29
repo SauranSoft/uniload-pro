@@ -365,6 +365,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.turbo.file_changed": "Файл на сервере изменился, загрузка начата заново.",
     "core.turbo.moving": "Перенос в папку: {name}",
+    "core.turbo.browser_failed": (
+        "Файл не получен до конца: браузеру пришлось прервать загрузку. Откройте страницу в "
+        "браузере и скачайте файл ещё раз."
+    ),
     "core.turbo.file_busy": "Файл {name} занят другой программой, перенос повторяется.",
     "core.turbo.other_file": (
         "Новая ссылка ведёт к другому файлу. Прежняя ссылка осталась без изменений."
@@ -448,6 +452,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.status.ready": "Готово к работе",
     "main.status.disk_free": "Свободно: {free}  |  ",
     "main.busy_title": "Загрузка активна",
+    "main.link.checking": "Проверка ссылки...",
     "main.starting": "Запуск загрузки...",
     "main.moving": "Перенос готового файла...",
     "main.save_elsewhere_title": "Куда сохранить файл {name}",
@@ -827,6 +832,7 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.device.camera": "камера",
     "browser.device.location": "местоположение",
     "browser.device.clipboard": "чтение буфера обмена",
+    "browser.device.downloads": "скачивание нескольких файлов",
     "browser.page_crashed": "Страница перестала работать. Открыть её заново?",
     "browser.engine_crashed": (
         "Браузер перестал работать, его окно закрыто. Откройте браузер ещё раз."
@@ -850,7 +856,4 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.media.kind.audio": "аудио {container}",
     "browser.media.size_about": "примерно {size}",
     "browser.media.size_unknown": "размер неизвестен",
-    "browser.file.by_browser": "Файл скачивает сам браузер: {name}",
-    "browser.file.saved": "Файл сохранён в папке загрузок Windows: {name}",
-    "browser.file.failed": "Файл не скачался: {name}",
 }

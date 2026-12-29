@@ -44,7 +44,13 @@ from uniload_ui.widgets import (
     fit_dialog,
     scroll_page,
 )
-from uniload_ui.workers import DownloadRequest, InspectWorker, format_bytes, play_ui_sound
+from uniload_ui.workers import (
+    DownloadRequest,
+    InspectWorker,
+    LoginSource,
+    format_bytes,
+    play_ui_sound,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +109,7 @@ class AddDownloadDialog(QDialog):
         auto_inspect: bool = False,
         probe: ProbeResult | None = None,
         context: RequestContext | None = None,
+        login: LoginSource | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -115,6 +122,7 @@ class AddDownloadDialog(QDialog):
         self._inspected_url: str | None = None
         # Referer and title belong to the link that the browser found, not to another one
         self._context = context
+        self._login = login
         self._context_url = initial_url.strip()
 
         self.setWindowTitle(tr("add.window_title"))
@@ -379,7 +387,11 @@ class AddDownloadDialog(QDialog):
 
         mode = "audio" if self.radio_audio.isChecked() else "video"
         worker = InspectWorker(
-            self._manager, raw_url, requested_mode=mode, context=self._context_for(raw_url)
+            self._manager,
+            raw_url,
+            requested_mode=mode,
+            context=self._context_for(raw_url),
+            login=self._login,
         )
 
         def _handle_ready(res: object) -> None:

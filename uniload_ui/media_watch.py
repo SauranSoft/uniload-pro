@@ -7,6 +7,7 @@ import logging
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from uniload_core.i18n import tr
+from uniload_core.inspector import InspectionError
 from uniload_core.manager import DownloadManager
 from uniload_core.media_find import (
     FoundKind,
@@ -17,7 +18,7 @@ from uniload_core.media_find import (
 )
 from uniload_core.models import EngineKind, MediaCategory, ProbeResult, RequestContext
 from uniload_ui.browser_page import BrowserPage
-from uniload_ui.workers import InspectWorker, format_bytes
+from uniload_ui.workers import InspectWorker, LoginSource, format_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +38,28 @@ class PageInspectWorker(InspectWorker):
         self._url = address
         super().run()
 
+    def _ask(self) -> ProbeResult:
+        """Nobody has pressed a button yet, so the login is used only if it is needed."""
+        try:
+            return self._inspect(self._context)
+        except InspectionError:
+            if self._login is None:
+                raise
+        return self._inspect(self._signed_in())
+
 
 class MediaWatch(QObject):
     """Follows one page. What it finds belongs to the document that the page shows."""
 
     changed = Signal()
 
-    def __init__(self, page: BrowserPage, manager: DownloadManager) -> None:
+    def __init__(
+        self, page: BrowserPage, manager: DownloadManager, login: LoginSource | None = None
+    ) -> None:
         super().__init__(page)
         self._page = page
         self._manager = manager
+        self._login = login
         self._finder = MediaFinder()
         self._worker: InspectWorker | None = None
         self._current = ""  # Address that the worker asks about
@@ -75,6 +88,7 @@ class MediaWatch(QObject):
         return RequestContext(
             referer=item.referer or None,
             title=self.title if is_stream else None,
+            from_browser=True,
         )
 
     @property
@@ -156,8 +170,8 @@ class MediaWatch(QObject):
                 return
 
     def _ask(self, address: str) -> None:
-        context = RequestContext(referer=self._page.address or None)
-        worker = PageInspectWorker(self._manager, address, context=context)
+        context = RequestContext(referer=self._page.address or None, from_browser=True)
+        worker = PageInspectWorker(self._manager, address, context=context, login=self._login)
         worker.probe_ready.connect(lambda result: self._on_probe(worker, result))
         worker.probe_failed.connect(lambda reason: self._on_probe_failed(worker, reason))
         self._worker = worker

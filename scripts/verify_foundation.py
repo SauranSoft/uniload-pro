@@ -327,9 +327,9 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     if quality_limit("720p") != 720 or "bestaudio" not in build_ytdlp_format_selector("video"):
         errors.append("Нарушен селектор качества 720p в MediaEngine.")
 
-    ctx = models.RequestContext(cookies={"sid": "1"}, referer="https://example.com")
-    if not ctx.cookies or not ctx.referer:
-        errors.append("Нарушен контракт RequestContext для будущего браузера.")
+    ctx = models.RequestContext(cookies=(models.SiteCookie("sid", "1", "example.com"),))
+    if not ctx.cookies or "sid" in repr(ctx):
+        errors.append("Нарушен контракт RequestContext для браузера.")
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)

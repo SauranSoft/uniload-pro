@@ -27,6 +27,12 @@ def is_web_address(text: str) -> bool:
         return False
 
 
+def is_site_address(address: str) -> bool:
+    """Tell if an address names only a site, so that nothing in it can be a file or a video."""
+    parsed = urllib.parse.urlsplit(address)
+    return parsed.path in {"", "/"} and not parsed.query
+
+
 def address_to_open(text: str, engine: str = DEFAULT_SEARCH_ENGINE) -> str | None:
     """Return the address for a typed text: its own, or that of a search for it.
 

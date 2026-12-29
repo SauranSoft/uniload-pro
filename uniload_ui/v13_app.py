@@ -79,7 +79,9 @@ from uniload_core.models import (
     DownloadTask,
     EngineKind,
     MediaCategory,
+    ProbeResult,
     ProgressSnapshot,
+    RequestContext,
     SavedData,
     TaskStatus,
 )
@@ -90,10 +92,12 @@ from uniload_core.storage import (
     get_local_data_dir,
     unreachable_folder,
 )
+from uniload_core.web_address import is_site_address, is_web_address
 from uniload_ui import messages
 from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
+from uniload_ui.browser_login import BrowserLogin
 from uniload_ui.browser_window import BrowserWindow
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.details_panel import DetailsPanel
@@ -130,6 +134,7 @@ from uniload_ui.window_place import restore_place, save_place
 from uniload_ui.workers import (
     ComponentTaskWorker,
     DownloadRequest,
+    InspectWorker,
     SingleDownloadWorker,
     format_bytes,
     play_ui_sound,
@@ -162,6 +167,14 @@ class UniLoadV13Window(QMainWindow):
         self._owns_manager = owns_manager
         self._active_worker: SingleDownloadWorker | None = None
         self._browser: BrowserWindow | None = None
+        # Closed browser windows that still get files for the queue
+        self._former_browsers: set[BrowserWindow] = set()
+        self._login = BrowserLogin(
+            get_local_data_dir() / "browser",
+            lambda: self._browser.page if self._browser is not None else None,
+            self,
+        )
+        self._link_check: InspectWorker | None = None
         self._update_worker: ComponentTaskWorker | None = None
         self._active_task_id: str | None = None
         self._active_request: DownloadRequest | None = None
@@ -491,6 +504,7 @@ class UniLoadV13Window(QMainWindow):
         self.quick_url_input.setFocus()
 
     def _bind_signals(self) -> None:
+        self.quick_url_input.textEdited.connect(self._drop_link_check)
         self.quick_url_input.returnPressed.connect(self.open_add_dialog_from_quick_bar)
         self.btn_add.clicked.connect(self.open_add_dialog_from_quick_bar)
         self.btn_browser.clicked.connect(self.open_browser_from_quick_bar)
@@ -761,19 +775,54 @@ class UniLoadV13Window(QMainWindow):
         self._launch_add_dialog(initial_url="", auto_inspect=False)
 
     def open_add_dialog_from_quick_bar(self) -> None:
-        """Open AddDownloadDialog using the quick bar URL and immediately probe it."""
-        typed_url = self.quick_url_input.text().strip()
-        self._launch_add_dialog(initial_url=typed_url, auto_inspect=bool(typed_url))
+        """Offer the video or the file of the typed link; an ordinary page opens in the browser."""
+        typed = self.quick_url_input.text().strip()
+        address = complete_url(typed)
+        if self._link_check is not None:
+            return  # The answer is on its way
+        if not is_web_address(address):
+            self._launch_add_dialog(initial_url=typed, auto_inspect=bool(typed))
+        elif is_site_address(address):
+            self.open_browser_from_quick_bar()
+        else:
+            worker = InspectWorker(self.manager, typed)
+            worker.probe_ready.connect(lambda probe: self._on_link_checked(worker, typed, probe))
+            worker.probe_failed.connect(lambda _text: self._on_link_checked(worker, typed, None))
+            self._link_check = worker
+            self._show_status_message(tr("main.link.checking"), 0)
+            worker.start()
+
+    def _on_link_checked(self, worker: InspectWorker, typed: str, probe: object) -> None:
+        if worker is not self._link_check:
+            return
+        self._link_check = None
+        self.statusBar().clearMessage()
+        if QApplication.activeModalWidget() is not None:
+            return  # The user does something else meanwhile; the link stays in its field
+        if worker.is_for_browser:
+            self.open_browser_from_quick_bar()
+            return
+        found = probe if isinstance(probe, ProbeResult) else None
+        self._launch_add_dialog(initial_url=typed, auto_inspect=True, probe=found)
+
+    def _drop_link_check(self) -> None:
+        worker, self._link_check = self._link_check, None
+        if worker is not None:
+            worker.cancel()
+            self.statusBar().clearMessage()
 
     def open_browser_from_quick_bar(self) -> None:
         """Open the browser with what is in the link field, or as it was left."""
+        self._drop_link_check()
         typed = self.quick_url_input.text().strip()
         if self._open_browser(typed):
             self.quick_url_input.clear()
 
     def _open_browser(self, text: str) -> bool:
         if self._browser is None:
-            browser = BrowserWindow(self.manager, get_local_data_dir() / "browser")
+            browser = BrowserWindow(
+                self.manager, get_local_data_dir() / "browser", login=self._login
+            )
             try:
                 browser.start()
             except (WebViewError, OSError) as exc:
@@ -791,15 +840,28 @@ class UniLoadV13Window(QMainWindow):
         return True
 
     def _on_browser_closed(self) -> None:
-        if self._browser is not None:
-            self._browser.deleteLater()
-            self._browser = None
+        browser, self._browser = self._browser, None
+        if browser is None:
+            return
+        if browser.has_files:
+            self._former_browsers.add(browser)
+            browser.files_ended.connect(lambda: self._forget_browser(browser))
+        else:
+            browser.deleteLater()
 
-    def _launch_add_dialog(self, *, initial_url: str, auto_inspect: bool) -> None:
+    def _forget_browser(self, browser: BrowserWindow) -> None:
+        self._former_browsers.discard(browser)
+        browser.deleteLater()
+
+    def _launch_add_dialog(
+        self, *, initial_url: str, auto_inspect: bool, probe: ProbeResult | None = None
+    ) -> None:
+        self._drop_link_check()
         dialog = AddDownloadDialog(
             self.manager,
             initial_url=initial_url,
             auto_inspect=auto_inspect,
+            probe=probe,
             parent=self,
         )
         if messages.run_dialog(dialog) == AddDownloadDialog.DialogCode.Accepted:
@@ -822,7 +884,11 @@ class UniLoadV13Window(QMainWindow):
                 requested_mode=request.requested_mode,
                 quality_label=request.quality_label,
                 selected_format_id=request.selected_format_id,
+                context=request.context,
             )
+            if (file := request.browser_file) is not None:
+                self.manager.describe_browser_file(task, file)
+                file.start(self.manager.staging_dir_of(task.task_id))
         else:
             row = self.manager.enqueue_again(request.task_id)
             if row is None:
@@ -871,6 +937,11 @@ class UniLoadV13Window(QMainWindow):
             requested_mode=task.requested_mode,
             quality_label=task.quality_label or QUALITY_BEST,
             selected_format_id=task.selected_format_id,
+            context=None
+            if task.page_url is None
+            else RequestContext(
+                referer=task.page_url or None, title=task.page_title, from_browser=True
+            ),
             task_id=task.task_id,
             folder=folder,
         )
@@ -901,6 +972,7 @@ class UniLoadV13Window(QMainWindow):
             request,
             item_index=self._started_count,
             item_count=self._started_count + len(self._queue),
+            login=self._login,
         )
         worker.progress_updated.connect(self._on_worker_progress)
         worker.task_finished.connect(self._on_single_finished)
@@ -920,7 +992,9 @@ class UniLoadV13Window(QMainWindow):
         self._queue = deque(task_id for task_id in self._queue if task_id not in gone)
         self._held = [task_id for task_id in self._held if task_id not in gone]
         for task_id in gone:
-            self._requests.pop(task_id, None)
+            request = self._requests.pop(task_id, None)
+            if request is not None and request.browser_file is not None:
+                request.browser_file.discard()
         self._update_command_buttons()
 
     def cancel_waiting_downloads(self) -> None:
@@ -1128,6 +1202,7 @@ class UniLoadV13Window(QMainWindow):
         task_id = self._active_task_id
         if self._pending_restart and task_id is not None:
             self._pending_restart = False
+            self._request_by_link(task_id)
             self.manager.return_to_queue([task_id])
             self._queue.appendleft(task_id)
             self._started_count -= 1
@@ -1157,6 +1232,12 @@ class UniLoadV13Window(QMainWindow):
         elif task is not None:
             self._report_single(task)
 
+    def _request_by_link(self, task_id: str) -> None:
+        """Try again without the browser: what it has got of the file is gone."""
+        request = self._requests.get(task_id)
+        if request is not None and request.browser_file is not None:
+            self._requests[task_id] = dataclasses.replace(request, browser_file=None)
+
     def _hold_queue(self, task: DownloadTask) -> None:
         """Stop the queue: the next downloads would fail for the same reason."""
         waiting = list(self._queue)
@@ -1164,6 +1245,7 @@ class UniLoadV13Window(QMainWindow):
         if self.manager.saved_data(task.task_id) is SavedData.FINISHED:
             self._summary.add(task)  # The row offers to move the file
         else:
+            self._request_by_link(task.task_id)
             self.manager.return_to_queue([task.task_id])
             waiting.insert(0, task.task_id)
         self._held += waiting
@@ -1667,14 +1749,11 @@ class UniLoadV13Window(QMainWindow):
             self._update_worker.cancel()
             self._update_worker = None
         save_place(self, self.manager.db, _GEOMETRY_KEY)
+        if self._active_worker is None and self._gets_files and not self._confirm_exit():
+            event.ignore()
+            return
         if self._active_worker is not None and self._active_worker.isRunning():
-            if not messages.confirm_destructive(
-                self,
-                tr("main.busy_title"),
-                tr("main.close_busy_text"),
-                confirm_label=tr("main.close_busy_yes"),
-                keep_label=tr("main.confirm_keep"),
-            ):
+            if not self._confirm_exit():
                 event.ignore()
                 return
             if self._active_worker is None:
@@ -1688,6 +1767,10 @@ class UniLoadV13Window(QMainWindow):
             self._show_status_message(tr("main.closing"))
             # Keep partial data so "Скачать заново" can resume after the next launch
             self._active_worker.cancel(wipe=False)
+            request = self._active_request
+            file = request.browser_file if request is not None else None
+            if file is not None and file.is_active:
+                file.discard()  # The browser could not be told while the window waits below
 
             if self._active_worker.wait(2500):
                 self._keep_for_next_start()
@@ -1698,9 +1781,32 @@ class UniLoadV13Window(QMainWindow):
 
         self._end(event)
 
+    @property
+    def _gets_files(self) -> bool:
+        """Tell if the browser still gets a file for a row that waits."""
+        files = (request.browser_file for request in self._requests.values())
+        return any(file is not None and file.is_active for file in files)
+
+    def _confirm_exit(self) -> bool:
+        return messages.confirm_destructive(
+            self,
+            tr("main.busy_title"),
+            tr("main.close_busy_text"),
+            confirm_label=tr("main.close_busy_yes"),
+            keep_label=tr("main.confirm_keep"),
+        )
+
     def _end(self, event: QCloseEvent) -> None:
+        self._drop_link_check()
+        for request in self._requests.values():
+            if request.browser_file is not None:
+                request.browser_file.keep()
         if self._browser is not None:
             self._browser.close()
+        for browser in list(self._former_browsers):
+            browser.stop_files()
+            self._forget_browser(browser)
+        self._login.close()
         self._taskbar.release()
         self._awake.hold(False)
         if self._owns_manager:
