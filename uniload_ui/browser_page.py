@@ -80,6 +80,10 @@ class BrowserPage(QWidget):
     def set_zoom(self, percent: int) -> None:
         raise NotImplementedError
 
+    def say(self, text: str) -> None:
+        """Have a screen reader speak a text while the page has the keyboard."""
+        raise NotImplementedError
+
     def window_moved(self) -> None:
         """Let the lists and menus of the page follow the window."""
 

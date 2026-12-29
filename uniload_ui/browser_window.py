@@ -294,6 +294,8 @@ class BrowserWindow(QWidget):
         self._show_page(self.tabs.currentIndex())
         if had_focus and self.page is not None:
             self.page.setFocus()
+        else:
+            self._say_tab()
 
     def _step_tab(self, step: int) -> None:
         count = self.tabs.count()
@@ -305,7 +307,7 @@ class BrowserWindow(QWidget):
         if in_page and self.page is not None:
             self.page.setFocus()
         else:
-            announce(self.tabs, self.tabs.tabText(self.tabs.currentIndex()).replace("&&", "&"))
+            self._say_tab()
 
     def _on_tab_changed(self, index: int) -> None:
         if index < self.pages.count():
@@ -361,7 +363,17 @@ class BrowserWindow(QWidget):
 
     def _tell(self, text: str) -> None:
         self.lbl_status.setText(text)
-        announce(self, text)
+        self._say(text)
+
+    def _say(self, text: str) -> None:
+        page = self.page
+        if page is not None and page.hasFocus():
+            page.say(text)
+        else:
+            announce(self, text)
+
+    def _say_tab(self) -> None:
+        self._say(self.tabs.tabText(self.tabs.currentIndex()).replace("&&", "&"))
 
     # Commands
 
@@ -454,7 +466,7 @@ class BrowserWindow(QWidget):
 
     def _say_found(self, text: str) -> None:
         if self.lbl_found.text() == text:
-            announce(self, text)
+            self._say(text)
 
     # Keyboard
 

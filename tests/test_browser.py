@@ -60,6 +60,9 @@ class FakePage(BrowserPage):
         self.zoom = percent
         self.zoom_changed.emit(percent)
 
+    def say(self, text: str) -> None:
+        self.calls.append(("say", text))
+
     def shut_down(self) -> None:
         self.calls.append(("shut_down",))
 
@@ -86,6 +89,7 @@ def window(
     browser.open_tab()
     browser.show()
     browser.activateWindow()
+    browser.focus_address()
     qt_app.processEvents()
     yield browser
     browser.close()
@@ -170,6 +174,27 @@ def test_tabs_and_pages_stay_together(window: BrowserWindow) -> None:
     assert ("shut_down",) in first.calls
     assert window.tabs.count() == window.pages.count() == 1
     assert window.address.text() == "https://example.com"
+
+
+def test_the_page_speaks_while_it_has_the_keyboard(
+    window: BrowserWindow, spoken: list[str]
+) -> None:
+    page = _page(window)
+    page.setFocus()
+    page.certificate_refused.emit("bad.example")
+    assert page.calls[-1] == ("say", tr("browser.certificate", host="bad.example"))
+    assert spoken == []
+
+
+def test_closing_a_tab_from_the_address_field_names_the_next_one(
+    window: BrowserWindow, spoken: list[str]
+) -> None:
+    first = _page(window)
+    first.title = "Mail & news"
+    first.title_changed.emit(first.title)
+    window.new_tab()
+    window.close_current_tab()
+    assert spoken == ["Mail & news"]
 
 
 def test_closing_the_last_tab_closes_the_window(window: BrowserWindow) -> None:

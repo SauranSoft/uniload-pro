@@ -6,6 +6,7 @@ Everything here runs in the window's thread: the engine calls back through its m
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import sys
 import tempfile
@@ -307,6 +308,12 @@ class WebPage(BrowserPage):
             self._on_zoom()  # The engine reports only the changes that the user makes in the page
 
         self._run(change)
+
+    def say(self, text: str) -> None:
+        # Readers ignore what a program says while the keyboard is in another process, and
+        # the page is one. So the page itself has to say it.
+        script = f"document.ariaNotify?.({json.dumps(text)}, {{priority: 'high'}})"
+        self._run(lambda: self._core.ExecuteScript(script, None))
 
     def shut_down(self) -> None:
         self._is_shut_down = True
