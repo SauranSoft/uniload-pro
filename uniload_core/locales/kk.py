@@ -865,6 +865,7 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.found.label": "Нені жүктеу керек",
     "browser.media.nameless": "Атауы жоқ бейне",
     "browser.media.kind.page": "беттегі бейне",
+    "browser.media.kind.page_audio": "беттегі аудио",
     "browser.media.kind.hls": "{container} бейне ағыны",
     "browser.media.kind.dash": "{container} бейне ағыны",
     "browser.media.kind.video": "{container} бейнесі",

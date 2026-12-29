@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 # Sites change the address several times while a page opens
 _SETTLE_MS = 1500
+_MAX_FRAMES = 40
 
 
 class PageInspectWorker(InspectWorker):
@@ -48,8 +49,11 @@ class MediaWatch(QObject):
         self._manager = manager
         self._finder = MediaFinder()
         self._worker: InspectWorker | None = None
-        self._asked = ""
-        self.page_probe: ProbeResult | None = None
+        self._current = ""  # Address that the worker asks about
+        self._asked = ""  # Address of the page, once it was asked about
+        self._page_url = ""  # Address of the video that was found by it
+        self._frames: dict[str, bool] = {}  # Players and other frames: was it asked about?
+        self._probes: dict[str, ProbeResult] = {}
         self.is_announced = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -57,6 +61,7 @@ class MediaWatch(QObject):
         self._timer.timeout.connect(self._ask_about_page)
         page.document_changed.connect(self._on_document)
         page.address_changed.connect(lambda _address: self._on_address())
+        page.frame_opened.connect(self._on_frame)
         page.reply_seen.connect(self._on_reply)
         page.playlist_read.connect(self._on_playlist)
 
@@ -76,22 +81,37 @@ class MediaWatch(QObject):
     def title(self) -> str:
         return " ".join(self._page.title.split()) or tr("browser.media.nameless")
 
+    def probe_of(self, item: FoundMedia) -> ProbeResult | None:
+        """What yt-dlp has already told about a page."""
+        return self._probes.get(item.url)
+
     def stop(self) -> None:
         """The tab is closing: nothing more is needed."""
         self._timer.stop()
+        self._forget_all()
+
+    def _forget_all(self) -> None:
+        self._frames.clear()
+        self._probes.clear()
         self._forget_page()
+        self._drop_worker()
+        self._finder.clear()
 
     def _forget_page(self) -> None:
+        if self._asked and self._current == self._asked:
+            self._drop_worker()
+        if self._page_url:
+            self._finder.remove_page(self._page_url)
+        self._asked = self._page_url = ""
+
+    def _drop_worker(self) -> None:
         worker, self._worker = self._worker, None
+        self._current = ""
         if worker is not None:
             worker.cancel()
-        self._asked = ""
-        self.page_probe = None
-        self._finder.set_page(None)
 
     def _on_document(self) -> None:
-        self._forget_page()
-        self._finder.clear()
+        self._forget_all()
         self.is_announced = False
         self._timer.start()
         self.changed.emit()
@@ -101,52 +121,90 @@ class MediaWatch(QObject):
         address = self._page.address.partition("#")[0]
         if address == self._asked:
             return
-        if self.page_probe is not None or self._worker is not None:
+        if self._asked:
             self._forget_page()
             self.is_announced = bool(self.items)
             self.changed.emit()
         self._timer.start()
 
+    def _on_frame(self, address: str) -> None:
+        """A player of another site may be built into the page."""
+        if (
+            address.startswith(("http://", "https://"))
+            and address not in self._frames
+            and len(self._frames) < _MAX_FRAMES
+        ):
+            self._frames[address] = False
+            if self._asked:
+                self._ask_next()
+
     def _ask_about_page(self) -> None:
         address = self._page.address.partition("#")[0]
-        if not address.startswith(("http://", "https://")) or address == self._asked:
+        if address.startswith(("http://", "https://")) and address != self._asked:
+            self._asked = address
+            self._drop_worker()
+            self._ask(address)
+
+    def _ask_next(self) -> None:
+        """One at a time: most of the frames are advertisements and take no time."""
+        if self._worker is not None:
             return
-        self._asked = address
-        worker = PageInspectWorker(self._manager, address)
+        for address, is_asked in self._frames.items():
+            if not is_asked:
+                self._frames[address] = True
+                self._ask(address)
+                return
+
+    def _ask(self, address: str) -> None:
+        context = RequestContext(referer=self._page.address or None)
+        worker = PageInspectWorker(self._manager, address, context=context)
         worker.probe_ready.connect(lambda result: self._on_probe(worker, result))
         worker.probe_failed.connect(lambda reason: self._on_probe_failed(worker, reason))
         self._worker = worker
+        self._current = address
         worker.start()
 
     def _on_probe(self, worker: InspectWorker, result: object) -> None:
-        if worker is not self._worker or not isinstance(result, ProbeResult):
+        if worker is not self._worker:
             return
+        is_page = self._current == self._asked
         self._worker = None
-        if result.engine is not EngineKind.MEDIA or not (result.formats or result.title):
-            return
-        self.page_probe = result
+        if (
+            isinstance(result, ProbeResult)
+            and result.engine is EngineKind.MEDIA
+            and (result.formats or result.title)
+        ):
+            self._probes[result.source_url] = result
+            if is_page:
+                self._page_url = result.source_url
+            self._finder.add_page(self._describe(result))
+            self.changed.emit()
+        self._ask_next()
+
+    def _describe(self, result: ProbeResult) -> FoundMedia:
         videos = [item for item in result.formats if item.category is MediaCategory.VIDEO]
         best = next(iter(videos or result.formats), None)
-        self._finder.set_page(
-            FoundMedia(
-                url=result.source_url,
-                kind=FoundKind.PAGE,
-                name=result.title or "",
-                height=min(best.height, best.width or best.height)
-                if best is not None and best.height
-                else None,
-                duration_sec=result.duration_sec,
-                size_bytes=(best.filesize_bytes or best.filesize_approx_bytes) if best else None,
-                is_size_exact=False,
-            )
+        height = best.height if best is not None else None
+        width = best.width if best is not None else None
+        return FoundMedia(
+            url=result.source_url,
+            kind=FoundKind.PAGE,
+            name=result.title or "",
+            height=min(height, width or height) if height else None,
+            duration_sec=result.duration_sec,
+            size_bytes=(best.filesize_bytes or best.filesize_approx_bytes) if best else None,
+            is_size_exact=False,
+            is_audio=best is not None and not videos,
+            referer=self._page.address,
         )
-        self.changed.emit()
 
     def _on_probe_failed(self, worker: InspectWorker, reason: str) -> None:
-        if worker is self._worker:
-            self._worker = None
-            if reason:
-                logger.info("yt-dlp found nothing on the page: %s", reason)
+        if worker is not self._worker:
+            return
+        self._worker = None
+        if reason:
+            logger.info("yt-dlp found nothing on the page: %s", reason)
+        self._ask_next()
 
     def _on_reply(self, reply: NetworkReply) -> None:
         count = len(self.items)
@@ -171,7 +229,8 @@ def describe_media(item: FoundMedia, title: str) -> str:
     size = format_bytes(item.size_bytes) if item.size_bytes else tr("browser.media.size_unknown")
     if item.size_bytes and not item.is_size_exact:
         size = tr("browser.media.size_about", size=size)
-    kind = tr(f"browser.media.kind.{item.kind.value}", container=item.container).strip()
+    name = "page_audio" if item.is_audio else item.kind.value
+    kind = tr(f"browser.media.kind.{name}", container=item.container).strip()
     parts = [
         " ".join((item.name or title).split()),
         kind,

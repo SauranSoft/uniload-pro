@@ -49,6 +49,7 @@ class BrowserPage(QWidget):
     loading_changed = Signal(bool)
     history_changed = Signal()
     document_changed = Signal()
+    frame_opened = Signal(str)  # Address of a page inside the page
     reply_seen = Signal(object)  # NetworkReply with a video or a sound
     playlist_read = Signal(object)  # Its NetworkReply and its text, or None
     file_offered = Signal(object)

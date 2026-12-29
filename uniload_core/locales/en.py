@@ -864,6 +864,7 @@ MESSAGES: Final[dict[str, str]] = {
     "browser.found.label": "What to download",
     "browser.media.nameless": "Video without a title",
     "browser.media.kind.page": "video of the page",
+    "browser.media.kind.page_audio": "audio of the page",
     "browser.media.kind.hls": "{container} stream",
     "browser.media.kind.dash": "{container} stream",
     "browser.media.kind.video": "{container} video",

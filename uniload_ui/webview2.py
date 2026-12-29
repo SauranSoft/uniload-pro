@@ -392,6 +392,7 @@ class WebPage(BrowserPage):
             (core, "NavigationStarting", "NavigationStarting", self._on_started),
             (core, "NavigationCompleted", "NavigationCompleted", self._on_completed),
             (core, "ContentLoading", "ContentLoading", self._on_document),
+            (core, "FrameNavigationStarting", "NavigationStarting", self._on_frame),
             (core, "NewWindowRequested", "NewWindowRequested", self._on_popup),
             (core, "PermissionRequested", "PermissionRequested", self._on_permission),
             (core, "ProcessFailed", "ProcessFailed", self._on_process_failed),
@@ -547,6 +548,10 @@ class WebPage(BrowserPage):
             self.playlist_read.emit((reply, text))
 
         self._call(session, "Network.getResponseBody", {"requestId": request}, on_body)
+
+    def _on_frame(self, _sender: Any, args: Any) -> None:
+        interface = "ICoreWebView2NavigationStartingEventArgs"
+        self.frame_opened.emit(_text(args, interface, "Uri"))
 
     def _on_document(self, _sender: Any, _args: Any) -> None:
         self._document += 1

@@ -42,6 +42,7 @@ _PIECE_TYPES: Final[frozenset[str]] = frozenset({"video/mp2t", "video/iso.segmen
 _PIECE_NAME_RE: Final = re.compile(
     r"(?:^|[-_./])(?:seg|segment|chunk|frag|fragment|init|part)[-_.]?\d*(?=[-_./]|$)", re.I
 )
+_VIMEO_PATH_RE: Final = re.compile(r"/(\d+)(?:/([0-9a-f]+))?/?")
 # So many files whose addresses differ only in numbers are pieces of one recording
 _MAX_ALIKE: Final[int] = 2
 # Sites where one post is one video, though yt-dlp does not promise it
@@ -90,6 +91,7 @@ class FoundMedia:
     duration_sec: float | None = None
     size_bytes: int | None = None
     is_size_exact: bool = True
+    is_audio: bool = False  # A page of music; files have a kind of their own
     referer: str = ""
 
 
@@ -197,7 +199,7 @@ class MediaFinder:
 
     def __init__(self) -> None:
         self._items: dict[str, FoundMedia] = {}
-        self._page: FoundMedia | None = None
+        self._pages: dict[str, FoundMedia] = {}
         self._parts: dict[str, str] = {}  # The list of a quality -> the list of all
         self._bandwidth: dict[str, int] = {}
         self._refused: set[str] = set()
@@ -208,18 +210,23 @@ class MediaFinder:
         """What can be downloaded, the best source first."""
         order = {FoundKind.PAGE: 0, FoundKind.HLS: 1, FoundKind.DASH: 1, FoundKind.VIDEO: 2}
         found = sorted(self._items.values(), key=lambda item: order.get(item.kind, 3))
-        return [self._page, *found] if self._page is not None else found
+        return [*self._pages.values(), *found]
 
     def clear(self) -> None:
         """The browser shows another page."""
         self._items.clear()
-        self._page = None
-        for known in (self._parts, self._bandwidth, self._refused, self._alike):
+        for known in (self._pages, self._parts, self._bandwidth, self._refused, self._alike):
             known.clear()
 
-    def set_page(self, page: FoundMedia | None) -> None:
-        """Set what yt-dlp found by the address of the page."""
-        self._page = page
+    def add_page(self, page: FoundMedia) -> None:
+        """Add what yt-dlp found by the address of the page or of a player built into it."""
+        same = (page.name, page.duration_sec)
+        if same not in {(item.name, item.duration_sec) for item in self._pages.values()}:
+            self._pages[page.url] = page
+
+    def remove_page(self, url: str) -> None:
+        """The page has moved on to another video."""
+        self._pages.pop(url, None)
 
     def add_reply(self, reply: NetworkReply) -> None:
         """Look at a reply that is not the list of a stream."""
@@ -330,8 +337,12 @@ def video_page_address(url: str) -> str | None:
     host = (parts.hostname or "").removeprefix("www.").removeprefix("m.")
     if host == "youtube.com" and parts.path == "/watch":
         # Out of a playlist only the video that is on the screen
-        video = urllib.parse.parse_qs(parts.query).get("v")
-        return f"https://www.youtube.com/watch?v={video[0]}" if video else None
+        shown = urllib.parse.parse_qs(parts.query).get("v")
+        return f"https://www.youtube.com/watch?v={shown[0]}" if shown else None
+    if host == "vimeo.com" and (video := _VIMEO_PATH_RE.fullmatch(parts.path)):
+        # The page itself is read only after a login, its player without one
+        secret = f"?h={video[2]}" if video[2] else ""
+        return f"https://player.vimeo.com/video/{video[1]}{secret}"
     for extractor in gen_extractor_classes():
         if extractor.suitable(url):
             name = str(extractor.IE_NAME)

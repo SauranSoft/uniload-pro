@@ -562,7 +562,7 @@ class BrowserWindow(QWidget):
             self._manager,
             initial_url=item.url,
             auto_inspect=True,
-            probe=watch.page_probe if item.kind is FoundKind.PAGE else None,
+            probe=watch.probe_of(item),
             context=context,
             parent=self,
         )

@@ -649,6 +649,28 @@ def test_next_video_of_the_same_document_replaces_the_previous_one(
     assert len(watch.items) == 1
 
 
+def test_players_of_other_sites_are_asked_about_after_the_page(
+    window: BrowserWindow, inspectors: list[FakeInspector]
+) -> None:
+    page = _page(window)
+    page.open("https://blog.example/post")
+    first, second = "https://ads.example/1", "https://www.youtube.com/embed/aqz-KE-bpKQ"
+    for address in (first, second, first, "about:blank"):
+        page.frame_opened.emit(address)
+    assert inspectors == []
+    watch = window._watches[page]
+    watch._ask_about_page()
+    inspectors[0].probe_failed.emit("")
+    inspectors[1].probe_failed.emit("")
+    inspectors[2].probe_ready.emit(_video_probe(second))
+    assert [worker.url for worker in inspectors] == ["https://blog.example/post", first, second]
+    (item,) = watch.items
+    assert item.referer == "https://blog.example/post"
+    assert watch.probe_of(item) is not None
+    page.document_changed.emit()
+    assert watch.items == []
+
+
 def _offer(url: str, calls: list[str], size: int | None = 100) -> FileOffer:
     return FileOffer(
         url=url,
