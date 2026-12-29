@@ -40,7 +40,8 @@ _KEY_DOWN, _SYSTEM_KEY_DOWN = 0, 2
 _PERMISSION_DEFAULT, _PERMISSION_ALLOW, _PERMISSION_DENY = 0, 1, 2
 _CERTIFICATE_CANCEL: Final[int] = 1
 _BROWSER_EXITED, _RENDERER_EXITED = 0, 1
-_CONNECTION_ABORTED, _OPERATION_CANCELED = 9, 14
+# COREWEBVIEW2_WEB_ERROR_STATUS: unknown, a wrong certificate (told apart), aborted, cancelled
+_NOT_FAILURES: Final[frozenset[int]] = frozenset({0, 1, 2, 4, 5, 9, 14})
 _LIGHT, _DARK = 1, 2
 
 # COREWEBVIEW2_PERMISSION_KIND: what the user is asked about, and what needs no question
@@ -242,7 +243,7 @@ class WebPage(BrowserPage):
         self._find: Any = None
         self._find_text = ""
         self._is_shut_down = False
-        self._has_keyboard = False
+        self._target = ""
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
         environment.add_page(int(self.winId()), self._on_controller)
@@ -397,16 +398,17 @@ class WebPage(BrowserPage):
         self.can_go_forward = bool(self._core.CanGoForward)
         self.history_changed.emit()
 
-    def _on_started(self, _sender: Any, _args: Any) -> None:
+    def _on_started(self, _sender: Any, args: Any) -> None:
+        self._target = _text(args, "ICoreWebView2NavigationStartingEventArgs", "Uri")
         self._set_loading(True)
 
     def _on_completed(self, _sender: Any, args: Any) -> None:
         self._set_loading(False)
         status = int(args.WebErrorStatus)
         # A link pressed while the page was loading, or a file instead of a page
-        if not args.IsSuccess and status not in {_CONNECTION_ABORTED, _OPERATION_CANCELED, 0}:
+        if not args.IsSuccess and status not in _NOT_FAILURES:
             logger.info("A page did not open: status %d.", status)
-            self.load_failed.emit(self.address)
+            self.load_failed.emit(self._target)
 
     def _set_loading(self, is_loading: bool) -> None:
         self.is_loading = is_loading
@@ -463,7 +465,7 @@ class WebPage(BrowserPage):
         address = _text(args, "ICoreWebView2ServerCertificateErrorDetectedEventArgs", "RequestUri")
         host = urllib.parse.urlsplit(address).hostname or ""
         logger.warning("The certificate of %s is not valid.", host)
-        if host == (urllib.parse.urlsplit(self.address).hostname or ""):
+        if host == (urllib.parse.urlsplit(self._target).hostname or ""):
             self.certificate_refused.emit(host)
 
     def _on_process_failed(self, _sender: Any, args: Any) -> None:
@@ -484,13 +486,20 @@ class WebPage(BrowserPage):
 
     # Keyboard
 
+    def _holds_keyboard(self) -> bool:
+        """Ask Windows: the engine tells about its focus late, and sometimes not at all."""
+        if self._controller is None:
+            return False
+        user32 = _windll("user32")
+        user32.GetFocus.restype = wintypes.HWND
+        focused = wintypes.HWND(user32.GetFocus())
+        return bool(user32.IsChild(wintypes.HWND(int(self.winId())), focused))
+
     def _on_got_focus(self, _sender: Any, _args: Any) -> None:
-        self._has_keyboard = True
         if not self.hasFocus():  # A click into the page: Qt does not see it
             self.setFocus()
 
     def _on_lost_focus(self, _sender: Any, _args: Any) -> None:
-        self._has_keyboard = False
         QTimer.singleShot(_FOCUS_REMINDER_MS, self._remind_of_focus)
 
     def _remind_of_focus(self) -> None:
@@ -500,7 +509,7 @@ class WebPage(BrowserPage):
         reader would go on reading the page while the user types into a field.
         """
         widget = QApplication.focusWidget()
-        if widget is not None and widget is not self and not self._has_keyboard:
+        if widget is not None and widget is not self and not self._holds_keyboard():
             QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Focus))
 
     def _on_leaving(self, _sender: Any, args: Any) -> None:
@@ -534,12 +543,12 @@ class WebPage(BrowserPage):
         }.get(event.reason(), _FOCUS_PROGRAMMATIC)
         if self._controller is None:
             self._wanted_focus = reason
-        elif not self._has_keyboard:
+        elif not self._holds_keyboard():
             self._controller.MoveFocus(reason)
 
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusOutEvent(event)
-        if self._has_keyboard and event.reason() is not Qt.FocusReason.ActiveWindowFocusReason:
+        if self._holds_keyboard() and event.reason() is not Qt.FocusReason.ActiveWindowFocusReason:
             # Qt moves the focus between its widgets only; Windows still sends the keys here
             _windll("user32").SetFocus(wintypes.HWND(int(self.window().winId())))
 
