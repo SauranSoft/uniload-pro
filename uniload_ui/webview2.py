@@ -422,6 +422,8 @@ class WebPage(BrowserPage):
         self._document = 0  # Number of the document that the page shows
         self._wanted_focus: int | None = None
         self._when_ready: list[Callable[[], None]] = []
+        self._is_focus_new = False  # It has come from outside, and nobody has been told
+        self._is_focus_lost = False  # A file came instead of a page and hid the focus event
         self._focus_timer = QTimer(self, singleShot=True, interval=_DOCUMENT_REMINDER_MS)
         self._focus_timer.timeout.connect(self._remind_of_document)
         environment.add_page(int(self.winId()), self._on_controller)
@@ -833,7 +835,8 @@ class WebPage(BrowserPage):
         if not args.IsSuccess and status not in _NOT_FAILURES:
             logger.info("A page did not open: status %d.", status)
             self.load_failed.emit(self._target)
-        if not args.IsSuccess and self.hasFocus():  # The old document stays
+        if self._is_focus_new:
+            self._is_focus_lost = not args.IsSuccess  # The old document stays
             self._focus_timer.start()
 
     def _set_loading(self, is_loading: bool) -> None:
@@ -942,12 +945,15 @@ class WebPage(BrowserPage):
         Without this the reader stays at the empty widget around the page and says nothing
         while the user presses the arrows.
         """
-        if not QAccessible.isActive() or self._core is None or self.is_loading:
+        if self._core is None or self.is_loading:
+            return
+        is_lost, self._is_focus_lost, self._is_focus_new = self._is_focus_lost, False, False
+        if not QAccessible.isActive():
             return
 
         def on_answer(code: int, answer: str | None) -> None:
-            # A focused field or link is a better place than the document around it
-            if code >= 0 and answer == "true" and self._holds_keyboard():
+            # The engine does report a focused field or link, unless a file came
+            if (is_lost or (code >= 0 and answer == "true")) and self._holds_keyboard():
                 window = self._document_window()
                 if window is not None:
                     _windll("user32").NotifyWinEvent(
@@ -1003,6 +1009,7 @@ class WebPage(BrowserPage):
         # refuses it in a disabled window. The page gets it again when the dialog closes
         if _windll("user32").IsWindowEnabled(wintypes.HWND(int(self.window().winId()))):
             self._controller.MoveFocus(reason)
+            self._is_focus_new = True
             self._focus_timer.start()
 
     def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
