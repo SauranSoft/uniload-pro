@@ -272,10 +272,10 @@ class BrowserWindow(QWidget):
         page.loading_changed.connect(lambda _on: self._on_loading(page))
         page.title_changed.connect(lambda _text: self._show_title(page))
         page.load_failed.connect(
-            lambda address: self._tell(tr("browser.load_failed", host=_host(address) or address))
+            lambda address: self.tell(tr("browser.load_failed", host=_host(address) or address))
         )
         page.certificate_refused.connect(
-            lambda host: self._tell(tr("browser.certificate", host=host))
+            lambda host: self.tell(tr("browser.certificate", host=host))
         )
         page.popup_requested.connect(self._on_popup)
         page.permission_requested.connect(self._on_permission)
@@ -283,7 +283,7 @@ class BrowserWindow(QWidget):
         page.crashed.connect(lambda is_whole: self._on_crashed(page, is_whole))
         page.full_screen_changed.connect(self._show_full_screen)
         page.found.connect(self._on_found)
-        page.zoom_changed.connect(lambda percent: self._tell(tr("browser.zoom", percent=percent)))
+        page.zoom_changed.connect(lambda percent: self.tell(tr("browser.zoom", percent=percent)))
         index = self.pages.addWidget(page)
         self.tabs.addTab(tr("browser.new_tab"))
         self.tabs.setCurrentIndex(index)
@@ -432,7 +432,8 @@ class BrowserWindow(QWidget):
         name = f"{tr('browser.name')} {APP_NAME}"
         return f"{' '.join(title.split())} - {name}" if title else name
 
-    def _tell(self, text: str) -> None:
+    def tell(self, text: str) -> None:
+        """Show a message and have a screen reader speak it, also in the page."""
         self.lbl_status.setText(text)
         self._say(text)
 
@@ -491,7 +492,7 @@ class BrowserWindow(QWidget):
         else:
             percent = 100
         if percent == page.zoom:
-            self._tell(tr("browser.zoom", percent=percent))
+            self.tell(tr("browser.zoom", percent=percent))
         else:
             page.set_zoom(percent)
 
@@ -619,7 +620,7 @@ class BrowserWindow(QWidget):
     def _request(self, request: DownloadRequest) -> None:
         self.download_requested.emit(request)
         if not self._is_closing:
-            self._tell(tr("browser.download.added"))
+            self.tell(tr("browser.download.added"))
 
     def _on_file(self, page: BrowserPage, offer: FileOffer) -> None:
         """A site gives a file. The program downloads it if it gets the same by the link."""
@@ -683,7 +684,7 @@ class BrowserWindow(QWidget):
         if self._is_closing or not request.is_wanted:
             request.refuse()
             if not self._is_closing:
-                self._tell(tr("browser.popup_refused"))
+                self.tell(tr("browser.popup_refused"))
             return
         page = self._add_page()
         request.show_in(page)

@@ -577,6 +577,16 @@ class UniLoadV13Window(QMainWindow):
         # The status bar never takes focus, so screen readers have to be told
         announce(self, text)
 
+    @property
+    def _is_browsing(self) -> bool:
+        return self._browser is not None and self._browser.isActiveWindow()
+
+    def _show_result(self, text: str, timeout_ms: int = 4000) -> None:
+        """Tell how a download has ended, in the browser if the user is there."""
+        self._show_status_message(text, timeout_ms)
+        if self._browser is not None and self._is_browsing:
+            self._browser.tell(text)
+
     def _refresh_environment_status(self) -> None:
         files_root = get_category_root_dir(self.manager.paths, MediaCategory.FILE)
         self._free_space.ask(files_root, self.manager.paths.downloads_dir)
@@ -1306,7 +1316,7 @@ class UniLoadV13Window(QMainWindow):
         now = time.monotonic()
         if now - self._last_news_at >= _QUEUE_NEWS_SEC:
             self._last_news_at = now
-            self._show_status_message(text)
+            self._show_result(text)
         else:
             self.statusBar().showMessage(text, 4000)
 
@@ -1314,8 +1324,8 @@ class UniLoadV13Window(QMainWindow):
         """Show a result in a box, but never on top of what the user is doing."""
         play_ui_sound("error" if is_problem else "success")
         is_typing = self.focusWidget() is self.quick_url_input and self.quick_url_input.text()
-        if is_typing or QApplication.activeModalWidget() is not None:
-            self._show_status_message(f"{title}. {text}", 15000)
+        if is_typing or self._is_browsing or QApplication.activeModalWidget() is not None:
+            self._show_result(f"{title}. {text}", 15000)
             return
         (messages.warning if is_problem else messages.info)(self, title, text)
 
@@ -1332,7 +1342,7 @@ class UniLoadV13Window(QMainWindow):
             play_ui_sound("error")
             if self.downloads_table.selected_task_id == task.task_id:
                 self.details_panel.set_expanded(True)
-        self._show_status_message(self._result_text(task))
+        self._show_result(self._result_text(task))
 
     def _queue_counts(self) -> str:
         """Return the results of the queue, one in a line."""

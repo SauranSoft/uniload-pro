@@ -438,7 +438,10 @@ MESSAGES: Final[dict[str, str]] = {
     # Main window
     "main.url.placeholder": "Paste a link to a file, video or music and press Enter...",
     "main.url.accessible": "Quick link input for downloading",
-    "main.url.description": "Paste a link and press Enter to check it and choose the quality.",
+    "main.url.description": (
+        "Paste a link and press Enter. A video or a file can be downloaded, an ordinary page "
+        "opens in the browser."
+    ),
     "main.add": "Check and download",
     "main.add.accessible": "Check the link and start downloading",
     "main.add.tooltip": "Open the link check window (Ctrl+N)",

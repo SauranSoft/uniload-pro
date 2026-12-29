@@ -455,6 +455,24 @@ def test_login_of_a_closed_browser_stays_for_the_queue(main_window: UniLoadV13Wi
     assert main_window._page_with_login() is None
 
 
+def test_results_reach_the_user_in_the_browser(
+    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    boxes: list[str] = []
+    monkeypatch.setattr(messages, "info", lambda _parent, title, _text: boxes.append(title))
+    monkeypatch.setattr(v13_app, "play_ui_sound", lambda _name: None)
+    main_window.btn_browser.click()
+    browser = main_window._browser
+    assert browser is not None
+    monkeypatch.setattr(browser, "isActiveWindow", lambda: True)
+    main_window._report("Done", "2 files", is_problem=False)
+    assert boxes == []
+    assert browser.lbl_status.text() == "Done. 2 files"
+    monkeypatch.setattr(browser, "isActiveWindow", lambda: False)
+    main_window._report("Done", "2 files", is_problem=False)
+    assert boxes == ["Done"]
+
+
 def test_missing_engine_is_explained(
     main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
 ) -> None:
