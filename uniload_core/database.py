@@ -26,7 +26,7 @@ from uniload_core.storage import retry_while_busy
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION: Final[int] = 3
+_SCHEMA_VERSION: Final[int] = 4
 # How long a change waits for another program that holds the file. The window waits too, and
 # nothing is lost: records that were not written are written later.
 _BUSY_TIMEOUT_MS: Final[int] = 1000
@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     error_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    queue_order INTEGER
+    queue_order INTEGER,
+    page_url TEXT,
+    page_title TEXT
 );
 """
 
@@ -84,12 +86,12 @@ INSERT INTO tasks (
     task_id, url, final_url, engine, category, status, filename, site_key,
     target_path, staging_dir, quality_label, selected_format_id, requested_mode,
     total_bytes, downloaded_bytes, etag, last_modified, sha256, error_message,
-    created_at, updated_at, queue_order
+    created_at, updated_at, queue_order, page_url, page_title
 ) VALUES (
     :task_id, :url, :final_url, :engine, :category, :status, :filename, :site_key,
     :target_path, :staging_dir, :quality_label, :selected_format_id, :requested_mode,
     :total_bytes, :downloaded_bytes, :etag, :last_modified, :sha256, :error_message,
-    :created_at, :updated_at, :queue_order
+    :created_at, :updated_at, :queue_order, :page_url, :page_title
 )
 ON CONFLICT(task_id) DO UPDATE SET
     url = excluded.url,
@@ -111,7 +113,9 @@ ON CONFLICT(task_id) DO UPDATE SET
     sha256 = excluded.sha256,
     error_message = excluded.error_message,
     updated_at = excluded.updated_at,
-    queue_order = excluded.queue_order;
+    queue_order = excluded.queue_order,
+    page_url = excluded.page_url,
+    page_title = excluded.page_title;
 """
 
 _SQL_GET_TASK: Final[str] = "SELECT * FROM tasks WHERE task_id = ?;"
@@ -224,6 +228,8 @@ def _row_of(task: DownloadTask) -> dict[str, Any]:
         "created_at": task.created_at,
         "updated_at": task.updated_at,
         "queue_order": task.queue_order,
+        "page_url": task.page_url,
+        "page_title": task.page_title,
     }
     return {name: _storable(value) for name, value in values.items()}
 
@@ -328,8 +334,11 @@ class TaskDatabase:
         conn.execute(_SQL_CREATE_TASKS)
         conn.execute(_SQL_CREATE_SETTINGS)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks);")}
-        if "queue_order" not in columns:  # A file of a version before 15.3
-            conn.execute("ALTER TABLE tasks ADD COLUMN queue_order INTEGER;")
+        # Files of versions before 15.3 and before 16.0
+        added = {"queue_order": "INTEGER", "page_url": "TEXT", "page_title": "TEXT"}
+        for name, kind in added.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind};")
         for idx_sql in _SQL_CREATE_INDEXES:
             conn.execute(idx_sql)
         if conn.execute("PRAGMA user_version;").fetchone()[0] != _SCHEMA_VERSION:
@@ -627,6 +636,8 @@ class TaskDatabase:
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
             queue_order=_as_int(row["queue_order"]),
+            page_url=row["page_url"],
+            page_title=row["page_title"],
         )
 
     def get_task(self, task_id: str) -> DownloadTask | None:

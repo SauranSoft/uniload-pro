@@ -213,6 +213,24 @@ MESSAGES: Final[dict[str, str]] = {
         "Интерфейс тілі қайта іске қосқаннан кейін өзгереді. UniLoad Pro бағдарламасын "
         "қазір қайта іске қосу керек пе?"
     ),
+    "settings.section.browser": "Браузер",
+    "settings.browser.home": "&Басты бет:",
+    "settings.browser.home.hint": "Өріс бос болса, таңдалған іздеу жүйесінің басты беті ашылады.",
+    "settings.browser.home.wrong": "Басты беттің мекенжайында қате бар. Мысалы: example.com",
+    "settings.browser.search": "&Іздеу жүйесі:",
+    "settings.browser.search.accessible": "Іздеу жүйесі",
+    "settings.browser.search.duckduckgo": "DuckDuckGo",
+    "settings.browser.search.google": "Google",
+    "settings.browser.search.bing": "Bing",
+    "settings.browser.search.yandex": "Яндекс",
+    "settings.browser.login": "Сайтқа кіру деректерін &жүктеулерге беру",
+    "settings.browser.login.hint": (
+        "Браузерден басталған жүктеу өз сайтының cookies файлдарын алады, сондықтан "
+        "кіргеннен кейін ғана ашылатын файлдар да жүктеледі. Бұл өшірулі болса, ондай "
+        "файлдарды браузердің өзі алады, ал бейнелер жүктелмеуі мүмкін."
+    ),
+    "settings.browser.passwords": "Құпия &сөздерді сақтауды ұсыну",
+    "settings.browser.clear": "Браузер деректерін &тазалау…",
     "settings.section.updates": "Жаңартулар",
     "settings.updates.check_at_start": "Іске қосылғанда жаңартуларды &тексеру",
     "settings.updates.hint": (
@@ -240,16 +258,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "{version} нұсқасындағы жаңалықтар",
     "about.whats_new_accessible": "Осы нұсқадағы өзгерістер тізімі",
     "about.whats_new_body": (
-        "15.3.1\n"
-        "• Бейне: бірдей өлшемнің ең сапалы нұсқасы алынады, басқа сапа бөлек файлға "
-        "сақталады, тік бейне таңдалған өлшемде жүктеледі.\n"
-        "• Музыка үшін MP3 320, MP3 192 және WAV әрдайым қолжетімді.\n"
-        "• Жүктеу жүріп жатқанда компьютер ұйқы режиміне кетпейді.\n"
-        "• Диск ажыратылса немесе толып кетсе, кезек тоқтап, «Жалғастыру» батырмасын күтеді.\n"
-        "• Тізімдегі қайталанған сілтемелер өткізіледі, «Жоқ» деп жауап берсеңіз де, үзілген "
-        "жүктеулер жоғалмайды.\n"
-        "• Баптаулар жүктеу кезінде де ашылады, мәліметтер таңдалған жазбаны көрсетеді.\n"
-        "• Байланыс үзілсе, FFmpeg тоқтаған жерінен жүктеледі, үзіліс оны да тоқтатады."
+        "16.0.0\n"
+        "• Кірістірілген браузер: «Тексеру және жүктеу» батырмасының жанында «Браузер» "
+        "батырмасы бар. Онда қойындылар, іздеу, бетбелгілер және тарих бар.\n"
+        "• Браузердің төменгі жағындағы «Жүктеу» батырмасы беттен табылған бейне мен "
+        "аудионы көрсетеді.\n"
+        "• Сайттағы файлдар бірден бағдарлама кезегіне түседі, соның ішінде кіргеннен "
+        "кейін ғана ашылатындары да.\n"
+        "• Сілтеме өрісі өзі шешеді: бейне мен файл жүктеледі, кәдімгі бет браузерде "
+        "ашылады.\n"
+        "• Баптауларда «Браузер» бөлімі пайда болды: басты бет, іздеу жүйесі, құпия "
+        "сөздер, деректерді тазалау."
     ),
     "about.third_party_heading": "Үшінші тарап құрамдастары",
     "about.third_party_body": (
@@ -378,6 +397,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.turbo.file_changed": "Сервердегі файл өзгерді, жүктеу басынан басталды.",
     "core.turbo.moving": "Қалтаға көшіп жатыр: {name}",
+    "core.turbo.browser_failed": (
+        "Файл толық жүктелмеді: браузер жүктеуді үзді. Бетті браузерде ашып, файлды қайта "
+        "жүктеңіз."
+    ),
     "core.turbo.file_busy": "{name} файлын басқа бағдарлама ашып тұр, көшіру қайталанады.",
     "core.turbo.other_file": (
         "Жаңа сілтеме басқа файлға апарады. Бұрынғы сілтеме өзгерген жоқ."
@@ -438,12 +461,14 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "main.url.accessible": "Жүктеуге арналған сілтемені жылдам енгізу",
     "main.url.description": (
-        "Сілтемені қойып, Enter пернесін басыңыз: бағдарлама оны тексеріп, сапаны таңдауды "
-        "ұсынады."
+        "Сілтемені қойып, Enter пернесін басыңыз. Бейнені немесе файлды жүктеуге болады, ал "
+        "кәдімгі бет браузерде ашылады."
     ),
     "main.add": "Тексеру және жүктеу",
     "main.add.accessible": "Сілтемені тексеріп, жүктеуді бастау",
     "main.add.tooltip": "Сілтемені тексеру терезесін ашу (Ctrl+N)",
+    "main.browser": "Браузер",
+    "main.browser.accessible": "Кіріктірілген браузерді ашу. Өрісте сілтеме болса, сол ашылады",
     "main.import": "Импорт (.txt)",
     "main.import.accessible": "Мәтіндік файлдан сілтемелер тізімін импорттау",
     "main.import.tooltip": "Сілтемелер тізімін импорттау (Ctrl+O)",
@@ -463,6 +488,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.status.ready": "Жұмысқа дайын",
     "main.status.disk_free": "Бос орын: {free}  |  ",
     "main.busy_title": "Жүктеу жүріп жатыр",
+    "main.link.checking": "Сілтеме тексеріліп жатыр...",
     "main.starting": "Жүктеу басталуда...",
     "main.moving": "Дайын файл қалтаға көшіп жатыр...",
     "main.save_elsewhere_title": "{name} файлын қайда сақтау керек",
@@ -821,4 +847,112 @@ MESSAGES: Final[dict[str, str]] = {
         "Бағдарламаны ағымдағы жүктеу аяқталғаннан кейін немесе одан бас тартқаннан кейін "
         "жаңартуға болады."
     ),
+    # Browser
+    "browser.name": "Браузер",
+    "browser.back": "Артқа",
+    "browser.forward": "Алға",
+    "browser.reload": "Жаңарту",
+    "browser.stop": "Тоқтату",
+    "browser.home": "Басты бет",
+    "browser.address": "Мекенжай немесе іздеу",
+    "browser.address.description": "Сайт мекенжайын немесе іздейтін сөзді жазып, Enter басыңыз",
+    "browser.tabs": "Қойындылар",
+    "browser.new_tab": "Жаңа қойынды",
+    "browser.page": "Бет",
+    "browser.loading": "Бет жүктеліп жатыр",
+    "browser.load_failed": "Бет ашылмады: {host}",
+    "browser.certificate": "{host} сайты бұғатталды: сертификаты жарамсыз",
+    "browser.popup_refused": "Сайт жаңа терезені өзі ашпақ болды, браузер оны ашпады",
+    "browser.zoom": "Масштаб {percent} %",
+    "browser.find": "Беттен іздеу",
+    "browser.find.next": "Келесі",
+    "browser.find.previous": "Алдыңғы",
+    "browser.find.close": "Іздеуді жабу",
+    "browser.find.result": "{count} сәйкестіктің {number}-сі",
+    "browser.find.nothing": "Ештеңе табылмады",
+    "browser.permission": "{host} сайты рұқсат сұрап тұр: {device}. Рұқсат бересіз бе?",
+    "browser.device.microphone": "микрофон",
+    "browser.device.camera": "камера",
+    "browser.device.location": "орналасқан жер",
+    "browser.device.clipboard": "алмасу буферін оқу",
+    "browser.device.downloads": "бірнеше файлды жүктеу",
+    "browser.page_crashed": "Бет жұмысын тоқтатты. Оны қайта ашу керек пе?",
+    "browser.engine_crashed": "Браузер жұмысын тоқтатты, терезесі жабылды. Браузерді қайта ашыңыз.",
+    "browser.no_engine": (
+        "Браузер іске қосылмады. Windows жүйесінің «Microsoft Edge WebView2» компоненті "
+        "орнатылғанын тексеріңіз."
+    ),
+    "browser.download": "Жүктеу",
+    "browser.download.found": "Жүктеу, табылғаны: {count}",
+    "browser.download.accessible": "Беттен табылған бейне мен аудионы көрсету",
+    "browser.download.added": "Жүктеулерге қосылды",
+    "browser.menu": "Мәзір",
+    "browser.bookmark.add": "Бетбелгі қосу",
+    "browser.bookmark.remove": "Бетбелгіні жою",
+    "browser.bookmark.added": "Бетбелгі қосылды",
+    "browser.bookmark.removed": "Бетбелгі жойылды",
+    "browser.bookmark.failed": "Бетбелгілер өзгерген жоқ: файлға қол жетпейді",
+    "browser.bookmarks": "Бетбелгілер",
+    "browser.history": "Тарих",
+    "browser.settings": "Браузер баптаулары",
+    "browser.help": "Анықтама",
+    "browser.places.search": "Атауы мен мекенжайы арқылы іздеу",
+    "browser.places.empty": "Ештеңе табылмады",
+    "browser.places.open": "Ашу",
+    "browser.places.delete": "Жою",
+    "browser.places.deleted": "Жойылды",
+    "browser.places.delete_all": "Бәрін жою",
+    "browser.places.delete_all.question": (
+        "Кірген беттер тарихын толық жою керек пе? Бетбелгілер қалады."
+    ),
+    "browser.places.not_deleted": "Жою мүмкін болмады: файлға қол жетпейді. Қайталап көріңіз.",
+    "browser.clear.title": "Браузер деректерін тазалау",
+    "browser.clear.label": "Нені жою керек:",
+    "browser.clear.history": "&Кірген беттер тарихы",
+    "browser.clear.sites": "&Cookies файлдары мен сайт деректері, соның ішінде кіру деректері",
+    "browser.clear.passwords": "&Сақталған құпия сөздер мен форма деректері",
+    "browser.clear.cache": "Беттердің &уақытша файлдары",
+    "browser.clear.hint": (
+        "Cookies жойылса, сайттарға қайта кіресіз, ал кезектегі жүктеулер кіру "
+        "деректерінен айырылады. Бетбелгілер мен жүктелген файлдар жойылмайды."
+    ),
+    "browser.clear.button": "Жою",
+    "browser.clear.working": "Деректер жойылып жатыр",
+    "browser.clear.done": "Браузер деректері жойылды.",
+    "browser.clear.failed": (
+        "Деректерді толық жою мүмкін болмады. Браузерді жауып, қайталап көріңіз."
+    ),
+    "browser.account_warning": (
+        "Сіз Google аккаунтына кіріп жатырсыз. Кіргеннен кейін YouTube бейнелері осы "
+        "аккаунт атынан жүктеледі, сондықтан YouTube оны шектеуі немесе бұғаттауы "
+        "мүмкін. Ашық бейнелер аккаунтсыз да жүктеледі. Кіру деректерін жүктеулерге "
+        "беруді браузер баптауларында өшіруге болады."
+    ),
+    "browser.setup.title": "Браузерге керек құрамдас",
+    "browser.setup.text": (
+        "Браузерге Windows жүйесінің «Microsoft Edge WebView2» құрамдасы керек, бұл "
+        "компьютерде ол жоқ. Бағдарлама орнатушыны Microsoft сайтынан жүктеп (шамамен 2 "
+        "МБ), оның қолтаңбасын тексереді. Құрамдастың өзін орнатушы бөлек жүктейді."
+    ),
+    "browser.setup.install": "Жүктеп, орнату",
+    "browser.setup.downloading": "Microsoft орнатушысы жүктеліп жатыр",
+    "browser.setup.verifying": "Microsoft қолтаңбасы тексеріліп жатыр",
+    "browser.setup.installing": "Құрамдас орнатылып жатыр, бұл бірнеше минут алуы мүмкін",
+    "browser.setup.bad_signature": (
+        "Файлда Microsoft компаниясының жарамды қолтаңбасы жоқ. Файл жойылды, ештеңе "
+        "орнатылған жоқ."
+    ),
+    "browser.setup.download_failed": "Орнатушы жүктелмеді: {error}",
+    "browser.setup.failed": "Құрамдас орнатылмады: {error}",
+    "browser.found.title": "Беттен табылғандар",
+    "browser.found.label": "Нені жүктеу керек",
+    "browser.media.nameless": "Атауы жоқ бейне",
+    "browser.media.kind.page": "беттегі бейне",
+    "browser.media.kind.page_audio": "беттегі аудио",
+    "browser.media.kind.hls": "{container} бейне ағыны",
+    "browser.media.kind.dash": "{container} бейне ағыны",
+    "browser.media.kind.video": "{container} бейнесі",
+    "browser.media.kind.audio": "{container} аудиосы",
+    "browser.media.size_about": "шамамен {size}",
+    "browser.media.size_unknown": "көлемі белгісіз",
 }

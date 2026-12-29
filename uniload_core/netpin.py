@@ -1,13 +1,10 @@
-"""curl_cffi session helpers: DNS pinning (anti DNS-rebinding) and site-scoped cookies."""
+"""curl_cffi session helper: DNS pinning (anti DNS-rebinding)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from curl_cffi import CurlOpt
-
-from uniload_core.security import cookie_domain_for_url
 
 
 def _pin_key(entry: str) -> str:
@@ -33,24 +30,3 @@ def apply_resolve_pins(session: Any, pins: list[str]) -> None:
     for entry in pins:
         merged[_pin_key(entry)] = entry
     options[CurlOpt.RESOLVE] = list(merged.values())
-
-
-def apply_scoped_cookies(session: Any, url: str, cookies: Mapping[str, str]) -> int:
-    """Install caller cookies into a curl_cffi session, bound to the URL's site only.
-
-    A plain ``Session(cookies=dict)`` stores cookies without a domain, so libcurl sends
-    them to every host, including redirect targets on other sites. Here each cookie is
-    scoped to the site (and subdomains) and marked Secure for https URLs.
-    """
-    if not cookies:
-        return 0
-    domain, secure = cookie_domain_for_url(url)
-    if not domain:
-        return 0
-    installed = 0
-    for name, value in cookies.items():
-        if not name:
-            continue
-        session.cookies.set(str(name), str(value), domain=domain, path="/", secure=secure)
-        installed += 1
-    return installed

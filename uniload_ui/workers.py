@@ -10,26 +10,32 @@ import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Protocol
 
 from PySide6.QtCore import QThread, QTimer, Signal, SignalInstance
 
+from uniload_core.browser_file import BrowserFile
 from uniload_core.config import QUALITY_BEST
 from uniload_core.engines import DownloadController, EngineCancelledError
 from uniload_core.engines.cancellation import CANCEL_GRACE_SEC, until_cancelled
 from uniload_core.error_text import describe_error
 from uniload_core.i18n import tr
-from uniload_core.inspector import InspectionError
+from uniload_core.inspector import InspectionError, RefusedError, WebPageError
 from uniload_core.manager import DownloadManager
 from uniload_core.models import (
     ProbeResult,
     ProgressSnapshot,
     RequestContext,
+    SavedData,
 )
 from uniload_core.security import SecurityError
 from uniload_core.transfer import TransferCancelledError, TransferMonitor
 
 logger = logging.getLogger(__name__)
+
+
+# A site that refuses the program often opens in the browser
+_REFUSALS: Final[frozenset[int]] = frozenset({401, 403})
 
 
 def _run_async_coro[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -90,6 +96,15 @@ class DownloadRequest:
     context: RequestContext | None = None
     task_id: str | None = None  # Existing history row to retry/restart in place
     folder: Path | None = None  # Move the finished file of that row to this folder
+    browser_file: BrowserFile | None = None  # The browser itself gets the file
+
+
+class LoginSource(Protocol):
+    """Knows how the sites know the browser."""
+
+    def add_to(
+        self, context: RequestContext, url: str, controller: DownloadController
+    ) -> RequestContext: ...
 
 
 # Every started worker is kept here until its thread has really ended. A window drops its own
@@ -141,36 +156,56 @@ class InspectWorker(BackgroundWorker):
         *,
         requested_mode: str = "video",
         context: RequestContext | None = None,
+        login: LoginSource | None = None,
     ) -> None:
         super().__init__()
         self._manager = manager
         self._url = url
         self._requested_mode = requested_mode
         self._context = context
+        self._login = login
+        # After a failure: the link leads to a page for a person, not for a download
+        self.is_for_browser = False
         self._controller = DownloadController()
 
     def cancel(self) -> None:
         """The answer is no longer needed: end soon and emit nothing."""
         self._controller.request_cancel()
 
+    def _signed_in(self) -> RequestContext | None:
+        """The context with the login of the browser, if the link comes from there."""
+        context = self._context
+        if context is None or not context.from_browser or self._login is None:
+            return context
+        return self._login.add_to(context, self._url, self._controller)
+
+    def _inspect(self, context: RequestContext | None) -> ProbeResult:
+        return _run_async_coro(
+            until_cancelled(
+                self._manager.inspect_url(
+                    self._url,
+                    context=context,
+                    requested_mode=self._requested_mode,
+                    fetch_media_formats=True,
+                ),
+                self._controller,
+            )
+        )
+
+    def _ask(self) -> ProbeResult:
+        return self._inspect(self._signed_in())
+
     def run(self) -> None:
         """Probe the target URL and emit either ProbeResult or a Russian error message."""
         try:
-            result = _run_async_coro(
-                until_cancelled(
-                    self._manager.inspect_url(
-                        self._url,
-                        context=self._context,
-                        requested_mode=self._requested_mode,
-                        fetch_media_formats=True,
-                    ),
-                    self._controller,
-                )
-            )
+            result = self._ask()
             self.probe_ready.emit(result)
         except EngineCancelledError:
             return
         except (InspectionError, SecurityError, OSError) as exc:
+            self.is_for_browser = (
+                isinstance(exc, WebPageError) and exc.is_ordinary_page
+            ) or (isinstance(exc, RefusedError) and exc.status in _REFUSALS)
             self.probe_failed.emit(describe_error(exc))
         except Exception as exc:
             logger.exception("Unexpected error during URL inspection")
@@ -191,10 +226,12 @@ class SingleDownloadWorker(BackgroundWorker):
         *,
         item_index: int = 1,
         item_count: int = 1,
+        login: LoginSource | None = None,
     ) -> None:
         super().__init__()
         self._manager = manager
         self._request = request
+        self._login = login
         self._item_index = item_index
         self._item_count = item_count
         self.controller = DownloadController()
@@ -215,6 +252,20 @@ class SingleDownloadWorker(BackgroundWorker):
     def _on_snapshot(self, snapshot: ProgressSnapshot) -> None:
         self.progress_updated.emit(snapshot)
 
+    def _context(self) -> RequestContext | None:
+        """What the server needs to know; the login of the browser as it is now."""
+        request = self._request
+        context, task_id = request.context, request.task_id
+        if (
+            context is None
+            or not context.from_browser
+            or self._login is None
+            or request.browser_file is not None
+            or (task_id and self._manager.saved_data(task_id) is SavedData.FINISHED)
+        ):
+            return context
+        return self._login.add_to(context, request.url, self.controller)
+
     def run(self) -> None:
         """Run the single download task inside a SelectorEventLoop."""
         try:
@@ -224,12 +275,13 @@ class SingleDownloadWorker(BackgroundWorker):
                     requested_mode=self._request.requested_mode,
                     quality_label=self._request.quality_label,
                     selected_format_id=self._request.selected_format_id,
-                    context=self._request.context,
+                    context=self._context(),
                     controller=self.controller,
                     progress_callback=self._on_snapshot,
                     probe=self._request.probe,
                     task_id=self._request.task_id,
                     folder=self._request.folder,
+                    browser_file=self._request.browser_file,
                     item_index=self._item_index,
                     item_count=self._item_count,
                 )

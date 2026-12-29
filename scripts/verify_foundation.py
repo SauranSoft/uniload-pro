@@ -97,6 +97,8 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "tests/test_components_update.py",
     "tests/test_help.py",
     "tests/test_app_update.py",
+    "tests/test_browser.py",
+    "tests/test_media_find.py",
     "tests/test_core_15_1.py",
     "tests/test_core_15_2.py",
     "tests/test_core_15_2_1.py",
@@ -112,6 +114,10 @@ EXPECTED_FILES: Final[tuple[str, ...]] = (
     "licenses/QT_LGPL_NOTICE.txt",
     "licenses/LGPL-3.0.txt",
     "licenses/GPL-3.0.txt",
+    "licenses/WebView2-LICENSE.txt",
+    "licenses/comtypes-LICENSE.txt",
+    "uniload_ui/assets/webview2/WebView2.tlb",
+    "uniload_ui/assets/webview2/WebView2Loader.dll",
     "tests/test_hardening.py",
     "scripts/build_exe.py",
     "scripts/verify_foundation.py",
@@ -289,8 +295,8 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     from uniload_core.inspector import LinkInspector
     from uniload_core.manager import DownloadManager
 
-    if config.APP_VERSION_NUMBER != "15.3.1":
-        errors.append(f"Ожидалась версия 15.3.1, найдена {config.APP_VERSION_NUMBER}.")
+    if config.APP_VERSION_NUMBER != "16.0.0":
+        errors.append(f"Ожидалась версия 16.0.0, найдена {config.APP_VERSION_NUMBER}.")
     if config.DEFAULT_CONFIG.threads != 8 or settings.AppSettings().threads != 8:
         errors.append("Нарушен контракт: число потоков по умолчанию не равно 8.")
     if config.MAX_THREADS != 32 or settings.clamp_threads(1000) != config.MAX_THREADS:
@@ -321,9 +327,9 @@ def check_architecture_contracts() -> tuple[list[str], list[str]]:
     if quality_limit("720p") != 720 or "bestaudio" not in build_ytdlp_format_selector("video"):
         errors.append("Нарушен селектор качества 720p в MediaEngine.")
 
-    ctx = models.RequestContext(cookies={"sid": "1"}, referer="https://example.com")
-    if not ctx.cookies or not ctx.referer:
-        errors.append("Нарушен контракт RequestContext для будущего браузера.")
+    ctx = models.RequestContext(cookies=(models.SiteCookie("sid", "1", "example.com"),))
+    if not ctx.cookies or "sid" in repr(ctx):
+        errors.append("Нарушен контракт RequestContext для браузера.")
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final, NamedTuple, Self
 
+from uniload_core.browser_file import BrowserFile
 from uniload_core.components import (
     ComponentError,
     ComponentManager,
@@ -44,7 +45,12 @@ from uniload_core.engines.cancellation import (
 from uniload_core.engines.connection import pause_before_next_check, wait_for_internet_async
 from uniload_core.error_text import describe_error, error_chain
 from uniload_core.i18n import set_language, tr
-from uniload_core.inspector import InspectionError, LinkInspector, WebPageError
+from uniload_core.inspector import (
+    InspectionError,
+    LinkInspector,
+    WebPageError,
+    derive_site_key,
+)
 from uniload_core.models import (
     BatchSummary,
     DownloadTask,
@@ -59,6 +65,7 @@ from uniload_core.models import (
 from uniload_core.security import (
     SecurityError,
     complete_url,
+    sanitize_filename,
     sanitize_log_text,
     sanitize_url_for_log,
 )
@@ -68,6 +75,7 @@ from uniload_core.storage import (
     FolderUnavailableError,
     InsufficientDiskSpaceError,
     apply_folder_overrides,
+    classify_media_category,
     cleanup_orphaned_staging,
     cleanup_staging_dir,
     close_logging,
@@ -164,6 +172,7 @@ def _take_over_row(task: DownloadTask, row: DownloadTask) -> None:
     task.last_modified = row.last_modified
     task.queue_order = row.queue_order
     task.sha256 = row.sha256
+    task.page_url, task.page_title = row.page_url, row.page_title
     if row.status not in {TaskStatus.COMPLETED, TaskStatus.SKIPPED}:
         task.downloaded_bytes = row.downloaded_bytes
 
@@ -368,6 +377,7 @@ class DownloadManager:
         item_count: int = 1,
         task_id: str | None = None,
         folder: Path | None = None,
+        browser_file: BrowserFile | None = None,
     ) -> DownloadTask:
         """Inspect, route, persist, and download a single URL using the appropriate engine.
 
@@ -415,6 +425,23 @@ class DownloadManager:
                 self._db.upsert_task(task)
                 return task
 
+            if browser_file is None and not is_new_link:
+                browser_file = BrowserFile.kept_in(
+                    self.staging_dir_of(task.task_id), task.filename, link
+                )
+            if browser_file is not None:
+                task = await turbo.take_from_browser(
+                    task,
+                    browser_file,
+                    active_controller,
+                    progress_callback=progress_callback,
+                    item_index=item_index,
+                    item_count=item_count,
+                )
+                self._had_file.pop(task.task_id, None)
+                self._db.upsert_task(task)
+                return task
+
             if probe is None:
                 _emit(
                     ProgressSnapshot(
@@ -430,7 +457,7 @@ class DownloadManager:
                     link, task, active_controller, _emit, item_index, item_count
                 )
 
-            if probe.engine == EngineKind.MEDIA and self.saved_bytes(task.task_id):
+            if probe.engine == EngineKind.MEDIA and self._was_file(task):
                 raise EngineError(tr("core.turbo.page_instead"))
             if is_new_link:
                 await turbo.check_new_link(task, probe, active_controller)
@@ -546,12 +573,29 @@ class DownloadManager:
                 failures += 1
                 pause = pause_before_next_check(exc, failures, self._config)
                 if pause is None:
-                    if isinstance(exc, WebPageError) and self.saved_bytes(task.task_id):
+                    if isinstance(exc, WebPageError) and self._was_file(task):
                         # It used to be a file: more likely the login page of a network
                         raise EngineError(tr("core.turbo.page_instead")) from exc
                     raise
                 logger.info("The check of the link failed, next try in %.0f s: %s", pause, exc)
             await until_cancelled(asyncio.sleep(pause), controller)
+
+    def _was_file(self, task: DownloadTask) -> bool:
+        """Tell if the link of a row is known to have led to a file and not to a page."""
+        if self.saved_bytes(task.task_id):
+            return True
+        is_from_browser = task.page_url is not None and bool(task.filename)
+        return is_from_browser and task.engine is EngineKind.TURBO
+
+    def describe_browser_file(self, task: DownloadTask, file: BrowserFile) -> None:
+        """Write to a waiting row what the browser knows about its file."""
+        task.engine = EngineKind.TURBO
+        task.final_url = file.address
+        task.filename = sanitize_filename(file.name)
+        task.category = classify_media_category(task.filename, content_type=file.content_type)
+        task.site_key = derive_site_key(file.address)
+        task.total_bytes = file.size
+        self._db.upsert_task(task)
 
     def _apply_probe(self, task: DownloadTask, probe: ProbeResult) -> None:
         """Write to the row what the server said about the link."""
@@ -746,14 +790,20 @@ class DownloadManager:
         requested_mode: str = "video",
         quality_label: str = QUALITY_BEST,
         selected_format_id: str | None = None,
+        context: RequestContext | None = None,
     ) -> list[DownloadTask]:
         """Write new downloads to the history as waiting, before any of them starts."""
+        page_url = page_title = None
+        if context is not None and context.from_browser:
+            page_url, page_title = context.referer or "", context.title
         tasks = [
             DownloadTask(
                 url=complete_url(url.strip()),
                 requested_mode=requested_mode,
                 quality_label=quality_label,
                 selected_format_id=selected_format_id,
+                page_url=page_url,
+                page_title=page_title,
             )
             for url in urls
         ]
@@ -848,6 +898,10 @@ class DownloadManager:
     def saved_data(self, task_id: str) -> SavedData:
         """Tell what is already downloaded for a row that is not finished."""
         return self._turbo.saved_data(task_id)
+
+    def staging_dir_of(self, task_id: str) -> Path:
+        """Return the temporary folder of a download."""
+        return staging_dir_for(self._paths, task_id)
 
     def saved_bytes(self, task_id: str | None = None) -> int:
         """Return how much unfinished downloads have on the disk: one of them, or all."""

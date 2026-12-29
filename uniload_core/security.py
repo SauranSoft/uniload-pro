@@ -518,14 +518,14 @@ def is_content_encoded(header_value: str | None) -> bool:
 
 
 def strip_credentials_on_redirect(
-    headers: Mapping[str, str],
+    headers: Mapping[str, str | None],
     previous_url: str,
     next_url: str,
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     """Return headers for a redirect hop, dropping credentials when the origin changes.
 
     Mirrors browser/curl behaviour: Authorization, Proxy-Authorization and Cookie set by
-    the caller (e.g. the future built-in browser) must not leak to a different host.
+    the caller must not leak to a different host.
     """
     result = dict(headers)
     if _origin_of(previous_url) != _origin_of(next_url):
@@ -533,28 +533,6 @@ def strip_credentials_on_redirect(
             if key.lower() in _CREDENTIAL_HEADERS:
                 del result[key]
     return result
-
-
-def cookie_domain_for_url(url: str) -> tuple[str, bool]:
-    """Return (cookie_domain, secure_only) that scopes caller cookies to the URL's site.
-
-    Hostnames get a leading dot (site and its subdomains, without "www."); IP literals and
-    single-label hosts are bound exactly. Cookies for an https URL are marked Secure.
-    """
-    parsed = urllib.parse.urlsplit(url)
-    host = (parsed.hostname or "").lower()
-    secure = parsed.scheme.lower() == "https"
-    if not host:
-        return "", secure
-    try:
-        ipaddress.ip_address(host)
-        return host, secure
-    except ValueError:
-        pass
-    if "." not in host:
-        return host, secure
-    domain = host[4:] if host.startswith("www.") else host
-    return f".{domain}", secure
 
 
 def host_matches_domain(hostname: str | None, domain: str) -> bool:

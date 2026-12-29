@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -17,6 +18,7 @@ from curl_cffi import CurlECode, CurlHttpVersion
 from curl_cffi.curl import CurlError
 from curl_cffi.requests import AsyncSession
 
+from uniload_core.browser_file import BrowserFile, BrowserFileState, Wish
 from uniload_core.config import (
     DEFAULT_ACCEPT_LANGUAGE,
     DEFAULT_CONFIG,
@@ -55,9 +57,11 @@ from uniload_core.models import (
     SavedData,
     TaskStatus,
 )
-from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
+from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
+    InvalidURLError,
     SecurityError,
+    SSRFBlockedError,
     compute_file_sha256,
     is_content_encoded,
     prepare_request_target,
@@ -65,8 +69,10 @@ from uniload_core.security import (
     sanitize_url_for_log,
     strip_credentials_on_redirect,
     validate_redirect,
+    validate_url,
     verify_file_checksum,
 )
+from uniload_core.site_session import fill_cookie_jar, identity_headers
 from uniload_core.storage import (
     AppPaths,
     InsufficientDiskSpaceError,
@@ -100,6 +106,8 @@ _SAMPLE_BYTES: Final[int] = 64 * 1024
 _MAX_STRANGE_REPLIES: Final[int] = 3
 # How often the window hears of a download that brings no data
 _SILENCE_REPORT_SEC: Final[float] = 1.0
+_BROWSER_LOOK_SEC: Final[float] = 0.2
+_BROWSER_STOP_SEC: Final[float] = 3.0
 
 
 class _RangeRejectedError(EngineError):
@@ -239,11 +247,12 @@ class _AdaptiveLimiter:
             return self.current_limit
 
 
-def _build_session_headers(context: RequestContext) -> dict[str, str]:
+def _build_session_headers(context: RequestContext) -> dict[str, str | None]:
     """Build consistent browser headers shared by all segments in one task."""
-    headers: dict[str, str] = {
+    headers: dict[str, str | None] = {
         "Accept": "*/*",
         "Accept-Language": DEFAULT_ACCEPT_LANGUAGE,
+        **identity_headers(context),
     }
     if context.referer:
         headers["Referer"] = context.referer
@@ -733,6 +742,104 @@ class TurboEngine:
     def _most_segments(self, total: int) -> int:
         return max(1, total // self._config.min_split_size_bytes)
 
+    # --- A file that the browser downloads -----------------------------------------------
+
+    async def take_from_browser(
+        self,
+        task: DownloadTask,
+        file: BrowserFile,
+        controller: DownloadController,
+        *,
+        progress_callback: ProgressCallback | None = None,
+        item_index: int = 1,
+        item_count: int = 1,
+    ) -> DownloadTask:
+        """Wait for the browser to bring a file, then check it and put it into its folder."""
+        await self._refuse_home_network(file)
+        job = _Job(
+            task=task,
+            url=file.address,
+            marks=FileMarks(size=file.size, mime=mime_type(file.content_type)),
+            staging=self._staging_of(task.task_id),
+            controller=controller,
+            throttler=ProgressThrottler(
+                progress_callback, controller, min_interval_sec=self._config.progress_throttle_sec
+            ),
+            item_index=item_index,
+            item_count=item_count,
+        )
+        job.throttler.reset_clock()
+        task.status = TaskStatus.DOWNLOADING
+        return await self._supervise(job, self._take(job, file))
+
+    async def _refuse_home_network(self, file: BrowserFile) -> None:
+        """Hold the browser to the rule that every link of the program obeys."""
+        if self._config.allow_private_ips:
+            return
+        proxy = await run_detached(proxy_for, file.address)
+        try:
+            await run_detached(validate_url, file.address, via_proxy=proxy is not None)
+        except SSRFBlockedError:
+            await self._stop_browser(file)
+            if file.path is not None:
+                with suppress(OSError):
+                    file.path.unlink(missing_ok=True)
+            raise
+        except InvalidURLError as exc:  # No network now: the browser already has the file
+            logger.info("The address of the file was not checked: %s", exc)
+
+    @staticmethod
+    async def _stop_browser(file: BrowserFile) -> None:
+        """Stop the browser; until then it holds the file, which could not be deleted."""
+        file.wish = Wish.CANCEL
+        until = time.monotonic() + _BROWSER_STOP_SEC
+        while file.is_active and time.monotonic() < until:
+            await asyncio.sleep(_BROWSER_LOOK_SEC)
+
+    async def _take(self, job: _Job, file: BrowserFile) -> DownloadTask:
+        controller, task = job.controller, job.task
+        while file.is_active:
+            if controller.is_cancelled:
+                await self._stop_browser(file)
+                raise EngineCancelledError(tr("core.cancelled_by_user"))
+            file.wish = Wish.PAUSE if controller.is_paused else Wish.GO_ON
+            if file.state is BrowserFileState.WAITS and not controller.is_paused:
+                job.show_offline()
+            elif not controller.is_paused:
+                job.report(file.received, 1)
+            await asyncio.sleep(_BROWSER_LOOK_SEC)
+        if controller.is_cancelled:
+            raise EngineCancelledError(tr("core.cancelled_by_user"))
+        if file.is_disk_full:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        if file.state is BrowserFileState.FAILED or file.path is None:
+            raise EngineError(tr("core.turbo.browser_failed"))
+        payload, source = job.staging.payload, PartFile(file.path)
+        if not source.size:
+            raise EngineError(tr("core.turbo.browser_failed"))
+        task.status = TaskStatus.ASSEMBLING
+        job.emit(
+            TaskStatus.ASSEMBLING,
+            tr("core.turbo.verifying", name=_short_name(task, 32)),
+            percent=100,
+            downloaded_bytes=source.size,
+            total_bytes=source.size,
+        )
+        # The browser has compared the size with the reply
+        digest = await asyncio.to_thread(
+            retry_while_busy, functools.partial(compute_file_sha256, source.path)
+        )
+        if controller.is_cancelled:
+            raise EngineCancelledError(tr("core.cancelled_by_user"))
+        await asyncio.to_thread(payload.delete)
+        await asyncio.to_thread(source.become, payload)
+        await asyncio.to_thread(job.staging.mark_ready, digest)
+        target_dir = prepare_target_directory(self._paths, task.category, task.site_key)
+        if not is_same_volume(job.staging.path, target_dir):
+            ensure_disk_space(target_dir, payload.size)
+        target_path, _ = resolve_unique_target_path(target_dir, task.filename)
+        return await self._deliver(job, target_path, digest)
+
     # --- The end of a download ----------------------------------------------------------
 
     async def move_finished(
@@ -1011,7 +1118,6 @@ class TurboEngine:
                     logger.info("The direct address does not work; following the link again.")
                     url = job.url = start_url = str(job.source_url)
                     headers = dict(original_headers)
-                    apply_scoped_cookies(session, url, context.cookies)
                     continue
                 self._raise_for_status(status, resp.headers)
                 yield status, resp
@@ -1039,7 +1145,7 @@ class TurboEngine:
         async with AsyncSession(
             impersonate=context.impersonate or self._config.impersonate_profile,
         ) as session:
-            apply_scoped_cookies(session, job.url, context.cookies)
+            fill_cookie_jar(session.cookies.jar, context.cookies)
             yield session
 
     async def _fetch(self, job: _Job, segments: list[_Segment]) -> None:

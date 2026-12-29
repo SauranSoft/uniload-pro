@@ -80,7 +80,7 @@ def test_every_language_formats_every_key() -> None:
         "minutes": 2, "seconds": 3, "actual": 1, "expected": 2, "algo": "md5",
         "threads": 4, "size": 1, "total": 2, "downloaded": 1, "free": "1 MB",
         "success": 1, "skipped": 0, "failed": 0, "source": "s", "value": "1.0", "code": 7,
-        "limit": 9,
+        "limit": 9, "number": 1, "device": "d", "percent": 100, "container": "MP4",
         "order": "o", "folder": "f", "ffmpeg": "yes", "deno": "yes",
     }  # fmt: skip
     for code in i18n.supported_languages():
@@ -274,12 +274,15 @@ def test_link_field_has_its_own_row(qapp: QApplication, tmp_path: Path) -> None:
                     window, window.quick_url_input.rect().bottomLeft()
                 ).y()
                 assert button.mapTo(window, button.rect().topLeft()).y() > url_bottom
-            # The first row holds only the link field and its two buttons, so the field
+            # The first row holds only the link field and its three buttons, so the field
             # takes all the width they leave
             row_width = (
-                window.quick_url_input.width() + window.btn_add.width() + window.btn_import.width()
+                window.quick_url_input.width()
+                + window.btn_add.width()
+                + window.btn_browser.width()
+                + window.btn_import.width()
             )
-            assert row_width >= window.width() - 60
+            assert row_width >= window.width() - 70
         finally:
             window.close()
 

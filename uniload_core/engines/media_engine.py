@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import errno
-import http.cookiejar
 import logging
 import re
 import threading
@@ -40,17 +39,18 @@ from uniload_core.models import (
     MediaCategory,
     ProbeResult,
     ProgressSnapshot,
+    RequestContext,
     TaskStatus,
 )
 from uniload_core.security import (
     SecurityError,
     compute_file_sha256,
-    cookie_domain_for_url,
     sanitize_log_text,
     sanitize_url_for_log,
     validate_media_info_urls,
     validate_url,
 )
+from uniload_core.site_session import fill_cookie_jar
 from uniload_core.storage import (
     AppPaths,
     InsufficientDiskSpaceError,
@@ -98,6 +98,7 @@ _CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
 def build_ytdlp_http_headers(
     headers: Mapping[str, str],
     referer: str | None,
+    user_agent: str | None = None,
 ) -> dict[str, str]:
     """Return headers safe to hand to yt-dlp, which sends them to every host it contacts."""
     safe = {
@@ -107,48 +108,21 @@ def build_ytdlp_http_headers(
     }
     if referer:
         safe["Referer"] = referer
+    if user_agent:
+        safe["User-Agent"] = user_agent
     return safe
 
 
-def apply_context_cookies(
-    cookiejar: http.cookiejar.CookieJar,
-    url: str,
-    cookies: Mapping[str, str],
-) -> int:
-    """Install RequestContext cookies into a yt-dlp cookie jar scoped to the URL's site.
+def media_title(info: dict[str, Any], context: RequestContext) -> str | None:
+    """Return the title of a video.
 
-    Cookies are bound to the registrable host of the URL (and its subdomains) so they
-    are not leaked to unrelated CDN or third-party hosts yt-dlp may contact.
+    The generic extractor makes one of the file name, which is "master" for most streams; the
+    title of the page where the user saw the video is better.
     """
-    domain, secure = cookie_domain_for_url(url)
-    if not domain or not cookies:
-        return 0
-    installed = 0
-    for name, value in cookies.items():
-        if not name:
-            continue
-        cookiejar.set_cookie(
-            http.cookiejar.Cookie(
-                version=0,
-                name=str(name),
-                value=str(value),
-                port=None,
-                port_specified=False,
-                domain=domain,
-                domain_specified=True,
-                domain_initial_dot=domain.startswith("."),
-                path="/",
-                path_specified=True,
-                secure=secure,
-                expires=None,
-                discard=True,
-                comment=None,
-                comment_url=None,
-                rest={},
-            )
-        )
-        installed += 1
-    return installed
+    if context.title and info.get("extractor_key") in {None, "Generic"}:
+        return context.title
+    title = info.get("title")
+    return str(title).strip() if title else None
 
 
 def _playlist_report(failed_entries: list[str]) -> str:
@@ -421,6 +395,8 @@ class MediaEngine:
 
         def _before_video(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> None:
             """Give a video that the folder has in another quality a name of its own."""
+            if (title := media_title(info, task.context)) is not None:
+                info["title"] = title
             if category is not MediaCategory.VIDEO:
                 return
             path = Path(ydl.prepare_filename(info))
@@ -668,7 +644,9 @@ class MediaEngine:
 
         if task.context.proxy:
             ydl_opts["proxy"] = task.context.proxy
-        http_headers = build_ytdlp_http_headers(task.context.headers, task.context.referer)
+        http_headers = build_ytdlp_http_headers(
+            task.context.headers, task.context.referer, task.context.user_agent
+        )
         if http_headers:
             ydl_opts["http_headers"] = http_headers
 
@@ -717,10 +695,7 @@ class MediaEngine:
                         sleep=_sleep,
                         processes=processes,
                     ) as ydl:
-                        if task.context.cookies:
-                            apply_context_cookies(
-                                ydl.cookiejar, validated_url, task.context.cookies
-                            )
+                        fill_cookie_jar(ydl.cookiejar, task.context.cookies)
                         ydl.download([validated_url])
                     break
                 except (yt_dlp.utils.DownloadError, RequestError) as exc:

@@ -23,7 +23,6 @@ from uniload_core.config import CoreConfig
 from uniload_core.database import TaskDatabase
 from uniload_core.engines import DownloadController, TurboEngine
 from uniload_core.engines.connection import parse_retry_after
-from uniload_core.engines.media_engine import apply_context_cookies
 from uniload_core.inspector import LinkInspector
 from uniload_core.manager import DownloadManager
 from uniload_core.models import (
@@ -31,6 +30,7 @@ from uniload_core.models import (
     EngineKind,
     MediaCategory,
     ProbeResult,
+    SiteCookie,
     TaskStatus,
 )
 from uniload_core.netpin import apply_resolve_pins
@@ -42,6 +42,7 @@ from uniload_core.security import (
     validate_media_info_urls,
     which_without_cwd,
 )
+from uniload_core.site_session import fill_cookie_jar
 from uniload_core.storage import (
     _SanitizingLogFilter,
     create_staging_dir,
@@ -346,7 +347,7 @@ async def test_single_stream_rejects_misaligned_resume(
 
 def test_context_cookies_scoped_to_site() -> None:
     jar = http.cookiejar.CookieJar()
-    assert apply_context_cookies(jar, "https://www.example.com/v", {"sid": "1"}) == 1
+    fill_cookie_jar(jar, [SiteCookie("sid", "1", ".example.com")])
     (cookie,) = list(jar)
     assert cookie.domain == ".example.com"
     assert cookie.name == "sid"

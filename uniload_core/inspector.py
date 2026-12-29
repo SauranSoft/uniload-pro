@@ -21,8 +21,8 @@ from uniload_core.config import (
 )
 from uniload_core.engines.cancellation import run_detached
 from uniload_core.engines.media_engine import (
-    apply_context_cookies,
     build_ytdlp_http_headers,
+    media_title,
 )
 from uniload_core.error_text import describe_error, describe_media_error, error_chain
 from uniload_core.file_marks import FileMarks, is_html, mime_type, parse_server_checksum
@@ -34,7 +34,7 @@ from uniload_core.models import (
     ProbeResult,
     RequestContext,
 )
-from uniload_core.netpin import apply_resolve_pins, apply_scoped_cookies
+from uniload_core.netpin import apply_resolve_pins
 from uniload_core.security import (
     complete_url,
     extract_filename_from_disposition,
@@ -49,6 +49,7 @@ from uniload_core.security import (
     validate_redirect,
     validate_url,
 )
+from uniload_core.site_session import fill_cookie_jar, identity_headers
 from uniload_core.storage import classify_media_category
 from uniload_core.system_proxy import as_curl_proxies, proxy_for
 from uniload_core.ytdlp_guard import open_youtube_dl
@@ -92,8 +93,8 @@ _VAGUE_MIME_TYPES: Final[frozenset[str]] = frozenset(
     {"", "application/octet-stream", "binary/octet-stream", "text/plain"}
 )
 # Playlists of pieces, which only yt-dlp can put together
-_HLS_TYPES: Final[frozenset[str]] = frozenset(
-    {"application/vnd.apple.mpegurl", "application/x-mpegurl"}
+_STREAM_TYPES: Final[frozenset[str]] = frozenset(
+    {"application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml"}
 )
 # Extensions of programs on the server: what they send is described by its type
 _SCRIPT_SUFFIXES: Final[frozenset[str]] = frozenset(
@@ -120,6 +121,10 @@ class RefusedError(InspectionError):
 class WebPageError(InspectionError):
     """The link leads to a web page without a video that can be downloaded."""
 
+    def __init__(self, reason: str, *, is_ordinary_page: bool = True) -> None:
+        super().__init__(reason)
+        self.is_ordinary_page = is_ordinary_page  # False: a video is there, but not to be had
+
 
 class _NoMediaError(InspectionError):
     """yt-dlp cannot get a video from an address; the text says why."""
@@ -142,7 +147,12 @@ def _media_site_key(info: dict[str, Any], fallback: str) -> str:
     return sanitize_folder_name("Youtube" if key == "YoutubeTab" else key, fallback=fallback)
 
 
-def _derive_site_key(url: str) -> str:
+def _duration(info: dict[str, Any]) -> float | None:
+    seconds = info.get("duration")
+    return float(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else None
+
+
+def derive_site_key(url: str) -> str:
     """Extract a clean folder-safe site key from a URL hostname."""
     host = urllib.parse.urlsplit(url).hostname or "General"
     if host.startswith("www."):
@@ -168,7 +178,7 @@ def _with_extension(filename: str, content_type: str | None) -> str:
     return sanitize_filename(f"{filename}{extension}") if extension else filename
 
 
-def _derive_filename(
+def derive_filename(
     final_url: str,
     content_disposition: str | None,
     content_type: str | None,
@@ -185,26 +195,27 @@ def _derive_filename(
     return sanitize_filename(f"download{_extension_for(content_type) or '.bin'}")
 
 
-def _is_hls(probe: ProbeResult) -> bool:
-    """True for the playlist of an HLS video, but not for a .m3u list of radio stations."""
+def _is_stream(probe: ProbeResult) -> bool:
+    """True for the playlist of an HLS or DASH video, but not for a .m3u list of stations."""
     suffixes = {
         Path(name).suffix.lower()
         for name in (probe.filename, urllib.parse.urlsplit(probe.final_url).path)
     }
     if ".m3u" in suffixes:
         return False
-    return ".m3u8" in suffixes or mime_type(probe.content_type) in _HLS_TYPES
+    return bool(suffixes & {".m3u8", ".mpd"}) or mime_type(probe.content_type) in _STREAM_TYPES
 
 
 def _build_request_headers(
     context: RequestContext,
     *,
     include_range_probe: bool = False,
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     """Assemble consistent browser headers for a single session identity."""
-    headers: dict[str, str] = {
+    headers: dict[str, str | None] = {
         "Accept": "*/*",
         "Accept-Language": DEFAULT_ACCEPT_LANGUAGE,
+        **identity_headers(context),
     }
     if context.referer:
         headers["Referer"] = context.referer
@@ -351,7 +362,7 @@ class LinkInspector:
                 ctx,
                 requested_mode=requested_mode,
             )
-        if _is_hls(http_result):
+        if _is_stream(http_result):
             try:
                 return await self._probe_media_on_page(
                     http_result.final_url, ctx, requested_mode=requested_mode
@@ -370,7 +381,7 @@ class LinkInspector:
         async with AsyncSession(
             impersonate=context.impersonate or self._config.impersonate_profile,
         ) as session:
-            apply_scoped_cookies(session, validated_url, context.cookies)
+            fill_cookie_jar(session.cookies.jar, context.cookies)
             probe_headers = _build_request_headers(context, include_range_probe=True)
             status_code, resp_headers, final_url = await self._send_probe_request(
                 session,
@@ -401,10 +412,10 @@ class LinkInspector:
         supports_ranges = status_code == 206 and total_bytes is not None
         checksum_algo, checksum_value = parse_server_checksum(lowered)
 
-        filename = _derive_filename(final_url, content_disposition, content_type)
+        filename = derive_filename(final_url, content_disposition, content_type)
         category = classify_media_category(filename, content_type=content_type)
         # The site of the link itself: after a redirect it is often a nameless storage server
-        site_key = _derive_site_key(validated_url)
+        site_key = derive_site_key(validated_url)
         final_host = urllib.parse.urlsplit(final_url).hostname
         is_strict_host = host_matches_any(final_host, STRICT_SINGLE_THREAD_DOMAINS)
 
@@ -445,7 +456,7 @@ class LinkInspector:
         self,
         session: AsyncSession,
         start_url: str,
-        headers: dict[str, str],
+        headers: dict[str, str | None],
         *,
         own_proxy: str | None = None,
     ) -> tuple[int, dict[str, str], str]:
@@ -509,7 +520,7 @@ class LinkInspector:
             if requested_mode == "audio" or host_matches_any(hostname, _AUDIO_FIRST_HOSTS)
             else MediaCategory.VIDEO
         )
-        site_key = _derive_site_key(validated_url)
+        site_key = derive_site_key(validated_url)
 
         if not fetch_formats:
             return ProbeResult(
@@ -559,6 +570,7 @@ class LinkInspector:
             filename=filename,
             site_key=extractor_key,
             title=title,
+            duration_sec=_duration(info),
             formats=formats,
             is_playlist=is_playlist,
             playlist_count=playlist_count,
@@ -577,13 +589,15 @@ class LinkInspector:
         except _NoMediaError as exc:
             if exc.is_ordinary_page:
                 raise WebPageError(tr("core.inspect.page_without_video")) from exc
-            raise WebPageError(tr("core.inspect.page_video_failed", reason=exc)) from exc
+            raise WebPageError(
+                tr("core.inspect.page_video_failed", reason=exc), is_ordinary_page=False
+            ) from exc
 
         formats = _extract_ytdlp_formats(info)
         if not formats and not info.get("entries") and not info.get("url"):
             raise WebPageError(tr("core.inspect.page_without_video"))
 
-        title = str(info.get("title") or _derive_site_key(url)).strip()
+        title = media_title(info, context) or derive_site_key(url)
         category = (
             MediaCategory.AUDIO if requested_mode == "audio" else MediaCategory.VIDEO
         )
@@ -594,8 +608,9 @@ class LinkInspector:
             engine=EngineKind.MEDIA,
             category=category,
             filename=sanitize_filename(f"{title}.{ext}", fallback=f"media.{ext}"),
-            site_key=_media_site_key(info, _derive_site_key(url)),
+            site_key=_media_site_key(info, derive_site_key(url)),
             title=title,
+            duration_sec=_duration(info),
             formats=formats,
             is_playlist=info.get("_type") == "playlist",
         )
@@ -616,15 +631,16 @@ class LinkInspector:
         }
         if context.proxy:
             ydl_opts["proxy"] = context.proxy
-        http_headers = build_ytdlp_http_headers(context.headers, context.referer)
+        http_headers = build_ytdlp_http_headers(
+            context.headers, context.referer, context.user_agent
+        )
         if http_headers:
             ydl_opts["http_headers"] = http_headers
 
         enforce = not (self._config.allow_private_ips or context.proxy)
         try:
             with open_youtube_dl(ydl_opts, enforce_ssrf=enforce, proxy=context.proxy) as ydl:
-                if context.cookies:
-                    apply_context_cookies(ydl.cookiejar, url, context.cookies)
+                fill_cookie_jar(ydl.cookiejar, context.cookies)
                 extracted = ydl.extract_info(url, download=False)
         except (yt_dlp.utils.DownloadError, RequestError) as exc:
             logger.info("yt-dlp probe declined %s: %s", sanitize_url_for_log(url), exc)

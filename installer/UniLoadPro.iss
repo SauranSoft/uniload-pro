@@ -78,6 +78,12 @@ ru.SelectLanguageLabel=Выберите язык установки. UniLoad Pro
 kk.KeepUserData=Жүктелген файлдар, тарих пен баптаулар өшірілмейді.
 ru.KeepUserData=Скачанные файлы, история и настройки не удаляются.
 en.KeepUserData=Downloaded files, history and settings are not deleted.
+kk.EraseBrowser=Кірістірілген браузердің деректерін де жою керек пе? Сайттарға кіру деректері, сақталған құпия сөздер, бетбелгілер мен кірген беттер тарихы жойылады.
+ru.EraseBrowser=Удалить и данные встроенного браузера? Будут стёрты вход на сайты, сохранённые пароли, закладки и история посещений.
+en.EraseBrowser=Delete the data of the built-in browser too? Site logins, saved passwords, bookmarks and visited pages will be erased.
+kk.EraseBrowserFailed=Браузер деректері толық жойылмады. Мына қалтаны өзіңіз жойыңыз:
+ru.EraseBrowserFailed=Данные браузера удалены не полностью. Удалите эту папку сами:
+en.EraseBrowserFailed=Some data of the browser is still there. Please delete this folder yourself:
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -106,7 +112,16 @@ Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  BrowserDir: String;
 begin
-  if (CurUninstallStep = usPostUninstall) and not UninstallSilent() then
-    MsgBox(CustomMessage('KeepUserData'), mbInformation, MB_OK);
+  if (CurUninstallStep <> usPostUninstall) or UninstallSilent() then
+    Exit;
+  { The same folder as get_local_data_dir() in uniload_core\storage.py, "browser" inside it }
+  BrowserDir := ExpandConstant('{localappdata}\UniLoadPro\browser');
+  if DirExists(BrowserDir) then
+    if MsgBox(CustomMessage('EraseBrowser'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      if not DelTree(BrowserDir, True, True, True) then
+        MsgBox(CustomMessage('EraseBrowserFailed') + #13#10 + BrowserDir, mbError, MB_OK);
+  MsgBox(CustomMessage('KeepUserData'), mbInformation, MB_OK);
 end;

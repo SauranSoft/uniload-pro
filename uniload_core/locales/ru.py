@@ -205,6 +205,26 @@ MESSAGES: Final[dict[str, str]] = {
     "settings.language.restart_text": (
         "Язык интерфейса изменится после перезапуска. Перезапустить UniLoad Pro сейчас?"
     ),
+    "settings.section.browser": "Браузер",
+    "settings.browser.home": "&Домашняя страница:",
+    "settings.browser.home.hint": (
+        "Если поле пустое, открывается главная страница выбранной поисковой системы."
+    ),
+    "settings.browser.home.wrong": "Адрес домашней страницы введён с ошибкой. Пример: example.com",
+    "settings.browser.search": "&Поисковая система:",
+    "settings.browser.search.accessible": "Поисковая система",
+    "settings.browser.search.duckduckgo": "DuckDuckGo",
+    "settings.browser.search.google": "Google",
+    "settings.browser.search.bing": "Bing",
+    "settings.browser.search.yandex": "Яндекс",
+    "settings.browser.login": "Передавать загрузкам &вход на сайт",
+    "settings.browser.login.hint": (
+        "Загрузка из браузера получает cookies своего сайта, поэтому скачивается и то, "
+        "что открывается только после входа. Без этого файлы за входом получает сам "
+        "браузер, а видео могут не скачаться."
+    ),
+    "settings.browser.passwords": "Предлагать &сохранять пароли",
+    "settings.browser.clear": "&Очистить данные браузера…",
     "settings.section.updates": "Обновления",
     "settings.updates.check_at_start": "&Проверять обновления при запуске",
     "settings.updates.hint": (
@@ -230,16 +250,17 @@ MESSAGES: Final[dict[str, str]] = {
     "about.whats_new_heading": "Что нового в версии {version}",
     "about.whats_new_accessible": "Список изменений в этой версии",
     "about.whats_new_body": (
-        "15.3.1\n"
-        "• Видео: из потоков одного размера берётся лучший, другое качество сохраняется "
-        "отдельным файлом, вертикальные видео скачиваются в выбранном размере.\n"
-        "• Для музыки всегда доступны MP3 320, MP3 192 и WAV.\n"
-        "• Компьютер не засыпает, пока идёт загрузка.\n"
-        "• Если диск отключён или заполнен, очередь останавливается и ждёт кнопки «Продолжить».\n"
-        "• Повторы в списке ссылок пропускаются, прерванные загрузки не теряются после ответа "
-        "«Нет».\n"
-        "• Настройки открываются во время загрузки, а подробности показывают выбранную запись.\n"
-        "• FFmpeg докачивается после обрыва и слушается паузы."
+        "16.0.0\n"
+        "• Встроенный браузер: кнопка «Браузер» рядом с кнопкой «Проверить и скачать». В "
+        "нём есть вкладки, поиск, закладки и история.\n"
+        "• Кнопка «Скачать» внизу браузера показывает видео и аудио, которые нашлись на "
+        "странице.\n"
+        "• Файлы с сайтов идут прямо в очередь программы, в том числе доступные только "
+        "после входа.\n"
+        "• Поле ссылки само решает: видео и файлы скачиваются, обычная страница "
+        "открывается в браузере.\n"
+        "• В настройках появился раздел «Браузер»: домашняя страница, поисковая система, "
+        "пароли, очистка данных."
     ),
     "about.third_party_heading": "Сторонние компоненты",
     "about.third_party_body": (
@@ -365,6 +386,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "core.turbo.file_changed": "Файл на сервере изменился, загрузка начата заново.",
     "core.turbo.moving": "Перенос в папку: {name}",
+    "core.turbo.browser_failed": (
+        "Файл не получен до конца: браузеру пришлось прервать загрузку. Откройте страницу в "
+        "браузере и скачайте файл ещё раз."
+    ),
     "core.turbo.file_busy": "Файл {name} занят другой программой, перенос повторяется.",
     "core.turbo.other_file": (
         "Новая ссылка ведёт к другому файлу. Прежняя ссылка осталась без изменений."
@@ -422,11 +447,14 @@ MESSAGES: Final[dict[str, str]] = {
     "main.url.placeholder": "Вставьте ссылку на файл, видео или музыку и нажмите Enter...",
     "main.url.accessible": "Быстрый ввод ссылки для загрузки",
     "main.url.description": (
-        "Вставьте ссылку и нажмите Enter, чтобы проверить её и выбрать качество."
+        "Вставьте ссылку и нажмите Enter. Видео или файл можно будет скачать, обычная страница "
+        "откроется в браузере."
     ),
     "main.add": "Проверить и скачать",
     "main.add.accessible": "Проверить ссылку и начать загрузку",
     "main.add.tooltip": "Открыть окно проверки ссылки (Ctrl+N)",
+    "main.browser": "Браузер",
+    "main.browser.accessible": "Открыть встроенный браузер. Если в поле есть ссылка, откроется она",
     "main.import": "Импорт (.txt)",
     "main.import.accessible": "Импортировать список ссылок из текстового файла",
     "main.import.tooltip": "Импорт списка ссылок (Ctrl+O)",
@@ -446,6 +474,7 @@ MESSAGES: Final[dict[str, str]] = {
     "main.status.ready": "Готово к работе",
     "main.status.disk_free": "Свободно: {free}  |  ",
     "main.busy_title": "Загрузка активна",
+    "main.link.checking": "Проверка ссылки...",
     "main.starting": "Запуск загрузки...",
     "main.moving": "Перенос готового файла...",
     "main.save_elsewhere_title": "Куда сохранить файл {name}",
@@ -797,4 +826,111 @@ MESSAGES: Final[dict[str, str]] = {
     "app_update.busy_text": (
         "Обновить программу можно, когда закончится текущая загрузка или после её отмены."
     ),
+    # Browser
+    "browser.name": "Браузер",
+    "browser.back": "Назад",
+    "browser.forward": "Вперёд",
+    "browser.reload": "Обновить",
+    "browser.stop": "Остановить",
+    "browser.home": "Домой",
+    "browser.address": "Адрес или поиск",
+    "browser.address.description": "Введите адрес сайта или слова для поиска и нажмите Enter",
+    "browser.tabs": "Вкладки",
+    "browser.new_tab": "Новая вкладка",
+    "browser.page": "Страница",
+    "browser.loading": "Страница загружается",
+    "browser.load_failed": "Страница не открылась: {host}",
+    "browser.certificate": "Сайт {host} заблокирован: его сертификат неверный",
+    "browser.popup_refused": "Сайт хотел сам открыть новое окно, браузер его не открыл",
+    "browser.zoom": "Масштаб {percent} %",
+    "browser.find": "Найти на странице",
+    "browser.find.next": "Следующее",
+    "browser.find.previous": "Предыдущее",
+    "browser.find.close": "Закрыть поиск",
+    "browser.find.result": "Совпадение {number} из {count}",
+    "browser.find.nothing": "Ничего не найдено",
+    "browser.permission": "Сайт {host} просит доступ: {device}. Разрешить?",
+    "browser.device.microphone": "микрофон",
+    "browser.device.camera": "камера",
+    "browser.device.location": "местоположение",
+    "browser.device.clipboard": "чтение буфера обмена",
+    "browser.device.downloads": "скачивание нескольких файлов",
+    "browser.page_crashed": "Страница перестала работать. Открыть её заново?",
+    "browser.engine_crashed": (
+        "Браузер перестал работать, его окно закрыто. Откройте браузер ещё раз."
+    ),
+    "browser.no_engine": (
+        "Браузер не запустился. Проверьте, установлен ли компонент Windows «Microsoft "
+        "Edge WebView2»."
+    ),
+    "browser.download": "Скачать",
+    "browser.download.found": "Скачать, найдено: {count}",
+    "browser.download.accessible": "Показать видео и аудио, которые нашлись на странице",
+    "browser.download.added": "Передано в загрузки",
+    "browser.menu": "Меню",
+    "browser.bookmark.add": "Добавить закладку",
+    "browser.bookmark.remove": "Удалить закладку",
+    "browser.bookmark.added": "Закладка добавлена",
+    "browser.bookmark.removed": "Закладка удалена",
+    "browser.bookmark.failed": "Закладки не изменились: файл недоступен",
+    "browser.bookmarks": "Закладки",
+    "browser.history": "История",
+    "browser.settings": "Настройки браузера",
+    "browser.help": "Справка",
+    "browser.places.search": "Поиск по названию и адресу",
+    "browser.places.empty": "Ничего не найдено",
+    "browser.places.open": "Открыть",
+    "browser.places.delete": "Удалить",
+    "browser.places.deleted": "Удалено",
+    "browser.places.delete_all": "Удалить всё",
+    "browser.places.delete_all.question": "Удалить всю историю посещений? Закладки останутся.",
+    "browser.places.not_deleted": "Удалить не удалось: файл недоступен. Попробуйте ещё раз.",
+    "browser.clear.title": "Очистка данных браузера",
+    "browser.clear.label": "Что удалить:",
+    "browser.clear.history": "&История посещений",
+    "browser.clear.sites": "&Cookies и данные сайтов, в том числе вход",
+    "browser.clear.passwords": "&Сохранённые пароли и данные форм",
+    "browser.clear.cache": "&Временные файлы страниц",
+    "browser.clear.hint": (
+        "Без cookies придётся заново войти на сайты, а загрузки в очереди потеряют вход. "
+        "Закладки и скачанные файлы не удаляются."
+    ),
+    "browser.clear.button": "Удалить",
+    "browser.clear.working": "Данные удаляются",
+    "browser.clear.done": "Данные браузера удалены.",
+    "browser.clear.failed": (
+        "Удалить все данные не удалось. Закройте браузер и попробуйте ещё раз."
+    ),
+    "browser.account_warning": (
+        "Вы входите в аккаунт Google. После входа видео с YouTube будут скачиваться от "
+        "имени этого аккаунта, и YouTube может его ограничить или заблокировать. "
+        "Открытые видео скачиваются и без входа. Передачу входа загрузкам можно "
+        "отключить в настройках браузера."
+    ),
+    "browser.setup.title": "Компонент для браузера",
+    "browser.setup.text": (
+        "Браузеру нужен компонент Windows «Microsoft Edge WebView2», на этом компьютере "
+        "его нет. Программа скачает установщик с сайта Microsoft (около 2 МБ) и проверит "
+        "его подпись. Сам компонент установщик скачает отдельно."
+    ),
+    "browser.setup.install": "Скачать и установить",
+    "browser.setup.downloading": "Скачивается установщик Microsoft",
+    "browser.setup.verifying": "Проверяется подпись Microsoft",
+    "browser.setup.installing": "Компонент устанавливается, это может занять несколько минут",
+    "browser.setup.bad_signature": (
+        "У файла нет верной подписи Microsoft. Он удалён, ничего не установлено."
+    ),
+    "browser.setup.download_failed": "Установщик не скачался: {error}",
+    "browser.setup.failed": "Компонент не установился: {error}",
+    "browser.found.title": "Найдено на странице",
+    "browser.found.label": "Что скачать",
+    "browser.media.nameless": "Видео без названия",
+    "browser.media.kind.page": "видео со страницы",
+    "browser.media.kind.page_audio": "аудио со страницы",
+    "browser.media.kind.hls": "видеопоток {container}",
+    "browser.media.kind.dash": "видеопоток {container}",
+    "browser.media.kind.video": "видео {container}",
+    "browser.media.kind.audio": "аудио {container}",
+    "browser.media.size_about": "примерно {size}",
+    "browser.media.size_unknown": "размер неизвестен",
 }

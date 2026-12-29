@@ -51,6 +51,8 @@ _REQUIRED_LICENSE_FILES: Final[tuple[str, ...]] = (
     "QT_LGPL_NOTICE.txt",
     "LGPL-3.0.txt",
     "GPL-3.0.txt",
+    "WebView2-LICENSE.txt",
+    "comtypes-LICENSE.txt",
 )
 _LOCK_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)")
 _EXCLUDED_DEV_MODULES: Final[tuple[str, ...]] = (
