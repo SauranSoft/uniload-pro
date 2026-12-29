@@ -352,7 +352,7 @@ class _Transfer(QObject):
     def _follow(self) -> BrowserFileState:
         file, operation = self.file, self._operation
         if file.wish is Wish.CANCEL:
-            operation.Cancel()
+            self._command(operation.Cancel)
             return BrowserFileState.FAILED
         state = int(operation.State)
         file.received = int(operation.BytesReceived)

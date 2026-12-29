@@ -756,6 +756,9 @@ class BrowserWindow(QWidget):
             self.page.window_moved()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._is_closing:
+            super().closeEvent(event)
+            return
         self._is_closing = True
         if self.isFullScreen():
             self._show_full_screen(False)
@@ -764,5 +767,10 @@ class BrowserWindow(QWidget):
             self._login_page = self.page
         for page in list(self._watches):
             self._shut_down(page, keep=page is self._login_page)
-        super().closeEvent(event)
+        if self._resting:
+            # Qt destroys the window of Windows after a close, and the engine draws into it
+            event.ignore()
+            self.hide()
+        else:
+            super().closeEvent(event)
         self.closed.emit()
