@@ -86,13 +86,14 @@ def _api() -> Any:
     """
     if sys.platform != "win32":
         raise WebViewError("WebView2 needs Windows.")
-    generated = types.ModuleType("comtypes.gen")
-    generated.__path__ = [tempfile.gettempdir()]
-    sys.modules.setdefault("comtypes.gen", generated)
+    import comtypes  # noqa: PLC0415 - Windows only
+
+    generated: Any = types.ModuleType("comtypes.gen")
+    generated.__path__ = [tempfile.gettempdir()]  # It must be a folder that can be written to
+    sys.modules["comtypes.gen"] = comtypes.gen = generated
     import comtypes.client  # noqa: PLC0415 - Windows only
 
-    package = sys.modules["comtypes.gen"]
-    package.__path__ = []
+    generated.__path__ = [str(_ASSETS)]
     comtypes.client.gen_dir = None
     return comtypes.client.GetModule(str(_ASSETS / "WebView2.tlb"))
 
@@ -113,8 +114,11 @@ def _take_text(pointer: ctypes.c_wchar_p) -> str:
 
 def _text(source: Any, interface: str, name: str) -> str:
     """Read a text property; comtypes itself would never free the text."""
+    wanted = f"_{interface}__com__get_{name}".lower()
+    # A type library knows one spelling of a word: Uri here is uri in some interfaces
+    method = next(item for item in dir(type(source)) if item.lower() == wanted)
     pointer = ctypes.c_wchar_p()
-    getattr(source, f"_{interface}__com__get_{name}")(ctypes.byref(pointer))
+    getattr(source, method)(ctypes.byref(pointer))
     return _take_text(pointer)
 
 

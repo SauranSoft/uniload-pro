@@ -406,6 +406,9 @@ def test_missing_engine_is_explained(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="The engine is a part of Windows")
 def test_interfaces_of_the_engine_are_built_in_memory() -> None:
+    files = set(webview2._ASSETS.iterdir())
     api = webview2._api()
     assert api.ICoreWebView2_28 is not None
-    assert getattr(sys.modules["comtypes.gen"], "__path__", None) == []
+    # Code that another program could change must never be loaded from a cache folder
+    assert sys.modules["comtypes.gen"].__path__ == [str(webview2._ASSETS)]
+    assert set(webview2._ASSETS.iterdir()) == files
