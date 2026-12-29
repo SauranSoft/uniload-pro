@@ -218,6 +218,14 @@ class BrowserWindow(QWidget):
             self._with_key(f"browser.bookmark.{'remove' if is_saved else 'add'}", "Ctrl+D")
         )
         self.action_bookmark.setEnabled(is_web_address(address))
+        QTimer.singleShot(0, self._select_first_command)
+
+    def _select_first_command(self) -> None:
+        """Say that the menu is open: until something is selected, a screen reader is silent."""
+        menu = self.btn_menu.menu()
+        if menu.isVisible() and menu.activeAction() is None:
+            first = next(action for action in menu.actions() if action.isEnabled())
+            menu.setActiveAction(first)
 
     def _build_find_bar(self) -> QFrame:
         self.find_bar = QFrame()

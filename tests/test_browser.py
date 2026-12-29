@@ -489,8 +489,9 @@ def test_login_of_a_closed_browser_stays_for_the_queue(main_window: UniLoadV13Wi
 
 
 def test_results_reach_the_user_in_the_browser(
-    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
+    main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch, spoken: list[str]
 ) -> None:
+    monkeypatch.setattr(v13_app, "announce", lambda _widget, text: spoken.append(text))
     boxes: list[str] = []
     monkeypatch.setattr(messages, "info", lambda _parent, title, _text: boxes.append(title))
     monkeypatch.setattr(v13_app, "play_ui_sound", lambda _name: None)
@@ -501,6 +502,7 @@ def test_results_reach_the_user_in_the_browser(
     main_window._report("Done", "2 files", is_problem=False)
     assert boxes == []
     assert browser.lbl_status.text() == "Done. 2 files"
+    assert spoken.count("Done. 2 files") == 1
     monkeypatch.setattr(browser, "isActiveWindow", lambda: False)
     main_window._report("Done", "2 files", is_problem=False)
     assert boxes == ["Done"]
@@ -522,6 +524,16 @@ def test_bookmark_of_the_page_is_added_and_removed(
     window.toggle_bookmark()
     assert window._places.bookmarks() == []
     assert spoken == [tr("browser.bookmark.added"), tr("browser.bookmark.removed")]
+
+
+def test_menu_opens_at_its_first_command(window: BrowserWindow) -> None:
+    menu = window.btn_menu.menu()
+    # Nothing to save on an empty page, so the first command is off
+    _page(window).address = "about:blank"
+    menu.popup(window.pos())
+    _wait(lambda: menu.activeAction() is not None)
+    assert menu.activeAction() is menu.actions()[1]
+    menu.close()
 
 
 def test_visited_pages_are_in_the_history_and_open_from_it(

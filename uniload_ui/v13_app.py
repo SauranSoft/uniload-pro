@@ -587,9 +587,11 @@ class UniLoadV13Window(QMainWindow):
 
     def _show_result(self, text: str, timeout_ms: int = 4000) -> None:
         """Tell how a download has ended, in the browser if the user is there."""
-        self._show_status_message(text, timeout_ms)
+        self.statusBar().showMessage(text, timeout_ms)
         if self._browser is not None and self._is_browsing:
             self._browser.tell(text)
+        else:
+            announce(self, text)
 
     def _refresh_environment_status(self) -> None:
         files_root = get_category_root_dir(self.manager.paths, MediaCategory.FILE)
