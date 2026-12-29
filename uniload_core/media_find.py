@@ -37,6 +37,8 @@ _WHOLE_FILES: Final[frozenset[str]] = frozenset(
     {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".mp3", ".m4a", ".ogg", ".oga", ".opus"}
     | {".flac", ".wav", ".aac"}
 )
+# A file opened by its address comes as a document first and as media then
+_DATA_TYPES: Final[frozenset[str]] = frozenset({"Media", "Fetch", "XHR"})
 _PIECES: Final[frozenset[str]] = frozenset({".ts", ".m4s", ".cmfv", ".cmfa", ".m2ts"})
 _PIECE_TYPES: Final[frozenset[str]] = frozenset({"video/mp2t", "video/iso.segment"})
 _PIECE_NAME_RE: Final = re.compile(
@@ -204,6 +206,8 @@ class MediaFinder:
         self._bandwidth: dict[str, int] = {}
         self._refused: set[str] = set()
         self._alike: dict[str, set[str]] = {}
+        self._scripted: set[str] = set()  # Files that a script has loaded
+        self._has_stream = False
 
     @property
     def items(self) -> list[FoundMedia]:
@@ -217,6 +221,8 @@ class MediaFinder:
         self._items.clear()
         for known in (self._pages, self._parts, self._bandwidth, self._refused, self._alike):
             known.clear()
+        self._scripted.clear()
+        self._has_stream = False
 
     def add_page(self, page: FoundMedia) -> None:
         """Add what yt-dlp found by the address of the page or of a player built into it."""
@@ -235,6 +241,7 @@ class MediaFinder:
         suffix = _suffix(reply.url)
         if (
             reply.status not in {200, 206}
+            or reply.resource_type not in _DATA_TYPES
             or family not in {"video", "audio"}
             or kind in _PIECE_TYPES
             or suffix in _PIECES
@@ -264,7 +271,7 @@ class MediaFinder:
 
     def _is_whole_file(self, reply: NetworkReply, key: str, suffix: str, size: int | None) -> bool:
         """Tell a file that a script has loaded from a piece of a stream."""
-        if reply.status != 200 or size is None or suffix not in _WHOLE_FILES:
+        if self._has_stream or reply.status != 200 or size is None or suffix not in _WHOLE_FILES:
             return False
         if _PIECE_NAME_RE.search(urllib.parse.urlsplit(reply.url).path):
             return False
@@ -272,6 +279,7 @@ class MediaFinder:
         alike = self._alike.setdefault(pattern, set())
         alike.add(key)
         if len(alike) <= _MAX_ALIKE:
+            self._scripted.add(key)
             return True
         for other in alike:
             self._items.pop(other, None)
@@ -286,6 +294,11 @@ class MediaFinder:
             if ("<MPD" if is_dash else "#EXTM3U") not in text:
                 return
             info = read_dash(text) if is_dash else read_hls(text, reply.url)
+        # On a page with a stream the files that a script loads are its pieces
+        self._has_stream = True
+        for piece in self._scripted:
+            self._items.pop(piece, None)
+        self._scripted.clear()
         whole = self._parts.get(key, key)
         if info.is_live or info.is_protected:
             # Neither can be saved, and offering them would only lead to an error

@@ -83,6 +83,7 @@ def test_size_is_that_of_the_whole_file() -> None:
         _reply("https://r1.googlevideo.com/videoplayback?id=1", kind="Fetch"),
         _reply("https://cdn.example/a.mp4", kind="Fetch", status=206),
         _reply("https://cdn.example/seg-12.mp4", kind="Fetch"),
+        _reply("https://cdn.example/opened.mp4", kind="Document"),
         _reply("https://cdn.example/v/init.mp4", kind="XHR"),
     ],
 )
@@ -94,6 +95,19 @@ def test_numbered_files_of_a_script_are_pieces_of_a_stream() -> None:
     pieces = [_reply(f"https://cdn.example/v/{n}.mp4", kind="Fetch") for n in range(1, 6)]
     assert _names(pieces[0]) == ["1.mp4"]
     assert _names(*pieces) == []
+
+
+@pytest.mark.parametrize("is_list_first", [True, False])
+def test_files_of_a_script_next_to_a_stream_are_its_pieces(is_list_first: bool) -> None:
+    finder = MediaFinder()
+    stream = _reply("https://cdn.example/a.m3u8")
+    if is_list_first:
+        finder.add_playlist(stream, _LIST)
+    finder.add_reply(_reply("https://cdn.example/bbb_720_2.m4v", kind="XHR"))
+    finder.add_reply(_reply("https://cdn.example/trailer.mp4"))
+    if not is_list_first:
+        finder.add_playlist(stream, _LIST)
+    assert [item.url for item in finder.items] == [stream.url, "https://cdn.example/trailer.mp4"]
 
 
 def test_lists_of_streams_are_told_from_lists_of_stations() -> None:
