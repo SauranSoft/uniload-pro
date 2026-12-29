@@ -20,6 +20,7 @@ from uniload_core.models import (
     MediaCategory,
     MediaFormat,
     ProbeResult,
+    RequestContext,
     SiteCookie,
 )
 from uniload_core.web_address import DEFAULT_HOME_PAGE, address_to_open
@@ -437,6 +438,23 @@ def test_browser_closes_with_the_program(main_window: UniLoadV13Window) -> None:
     assert page.calls[-1] == ("shut_down",)
 
 
+def test_login_of_a_closed_browser_stays_for_the_queue(main_window: UniLoadV13Window) -> None:
+    main_window.btn_browser.click()
+    browser = main_window._browser
+    assert browser is not None
+    page = _page(browser)
+    context = RequestContext(from_browser=True)
+    (task,) = main_window.manager.enqueue(["https://site.example/a.zip"], context=context)
+    main_window._held = [task.task_id]
+    browser.close()
+    assert page.calls[-1] == ("rest",)
+    assert main_window._page_with_login() is page
+    main_window._forget_waiting([task.task_id])
+    QTest.qWait(20)
+    assert page.calls[-1] == ("shut_down",)
+    assert main_window._page_with_login() is None
+
+
 def test_missing_engine_is_explained(
     main_window: UniLoadV13Window, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -751,12 +769,12 @@ def test_closed_tab_stays_until_its_file_is_complete(window: BrowserWindow) -> N
     assert window.tabs.count() == 1
     assert page.calls[-1] == ("rest",)
     ended: list[bool] = []
-    window.files_ended.connect(lambda: ended.append(True))
+    window.released.connect(lambda: ended.append(True))
     window.close()
-    assert window.has_files
+    assert window.is_in_use
     page.has_files = False
     page.files_ended.emit()
-    assert not window.has_files
+    assert not window.is_in_use
     QTest.qWait(20)
     assert page.calls[-1] == ("shut_down",)
     assert ended == [True]

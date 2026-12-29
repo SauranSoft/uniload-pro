@@ -98,6 +98,7 @@ from uniload_ui.about_dialog import AboutDialog
 from uniload_ui.add_dialog import AddDownloadDialog
 from uniload_ui.app_update_dialog import AppUpdateDialog
 from uniload_ui.browser_login import BrowserLogin
+from uniload_ui.browser_page import BrowserPage
 from uniload_ui.browser_window import BrowserWindow
 from uniload_ui.components_dialog import ComponentsDialog
 from uniload_ui.details_panel import DetailsPanel
@@ -167,11 +168,11 @@ class UniLoadV13Window(QMainWindow):
         self._owns_manager = owns_manager
         self._active_worker: SingleDownloadWorker | None = None
         self._browser: BrowserWindow | None = None
-        # Closed browser windows that still get files for the queue
+        # Closed browser windows that the queue still needs
         self._former_browsers: set[BrowserWindow] = set()
         self._login = BrowserLogin(
             get_local_data_dir() / "browser",
-            lambda: self._browser.page if self._browser is not None else None,
+            self._page_with_login,
             self,
         )
         self._link_check: InspectWorker | None = None
@@ -608,6 +609,9 @@ class UniLoadV13Window(QMainWindow):
 
     def _update_command_buttons(self) -> None:
         running = self.is_downloading
+        if self._active_worker is None and not self._waiting_ids:
+            for browser in list(self._former_browsers):
+                browser.release_login()
         self.btn_pause.setEnabled(running or bool(self._held))
         self.btn_cancel.setEnabled(running)
         self.btn_restart.setEnabled(running)
@@ -832,6 +836,7 @@ class UniLoadV13Window(QMainWindow):
                 return False
             browser.download_requested.connect(self.start_single_download)
             browser.closed.connect(self._on_browser_closed)
+            browser.needs_login = self._needs_login
             self._browser = browser
             browser.open_tab(text)
         elif text:
@@ -843,11 +848,24 @@ class UniLoadV13Window(QMainWindow):
         browser, self._browser = self._browser, None
         if browser is None:
             return
-        if browser.has_files:
+        if browser.is_in_use:
             self._former_browsers.add(browser)
-            browser.files_ended.connect(lambda: self._forget_browser(browser))
+            browser.released.connect(lambda: self._forget_browser(browser))
         else:
             browser.deleteLater()
+
+    def _page_with_login(self) -> BrowserPage | None:
+        """Return a page to read the cookies from, if there is one."""
+        if self._browser is not None:
+            return self._browser.page
+        pages = (browser.resting_page for browser in self._former_browsers)
+        return next((page for page in pages if page is not None), None)
+
+    def _needs_login(self) -> bool:
+        """Tell if a waiting download will use the login of the browser."""
+        requests = map(self._request_of, self._waiting_ids)
+        contexts = (request.context for request in requests if request is not None)
+        return any(context is not None and context.from_browser for context in contexts)
 
     def _forget_browser(self, browser: BrowserWindow) -> None:
         self._former_browsers.discard(browser)

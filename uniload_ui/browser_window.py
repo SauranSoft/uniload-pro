@@ -69,7 +69,7 @@ class BrowserWindow(QWidget):
     """A window of its own, so that the downloads stay in sight."""
 
     closed = Signal()
-    files_ended = Signal()  # The closed window is not needed any more
+    released = Signal()  # The queue does not need the closed window any more
     download_requested = Signal(object)  # DownloadRequest
 
     def __init__(
@@ -84,6 +84,9 @@ class BrowserWindow(QWidget):
         self._login = login
         # Closed tabs whose file is not complete yet: the engine downloads only with its page
         self._resting: set[BrowserPage] = set()
+        # Sites forget many logins when the last page is closed, but the queue may need them
+        self.needs_login: Callable[[], bool] = lambda: False
+        self._login_page: BrowserPage | None = None
         self._watches: dict[BrowserPage, MediaWatch] = {}
         self._environment: WebEnvironment | None = None
         if make_page is None:
@@ -322,9 +325,9 @@ class BrowserWindow(QWidget):
         else:
             self._say_tab()
 
-    def _shut_down(self, page: BrowserPage) -> None:
+    def _shut_down(self, page: BrowserPage, *, keep: bool = False) -> None:
         self._watches.pop(page).stop()
-        if page.has_files:
+        if keep or page.has_files:
             self._resting.add(page)
             page.files_ended.connect(lambda: self._let_go(page))
             page.rest()
@@ -333,19 +336,30 @@ class BrowserWindow(QWidget):
         page.deleteLater()
 
     def _let_go(self, page: BrowserPage) -> None:
-        if page not in self._resting:
+        if page not in self._resting or page is self._login_page or page.has_files:
             return
         self._resting.remove(page)
         # Not from inside a call of the page
         QTimer.singleShot(0, page.shut_down)
         QTimer.singleShot(0, page.deleteLater)
         if not self._resting:
-            QTimer.singleShot(0, self.files_ended.emit)
+            QTimer.singleShot(0, self.released.emit)
 
     @property
-    def has_files(self) -> bool:
-        """Tell if a closed window still downloads something for the queue."""
+    def is_in_use(self) -> bool:
+        """Tell if the queue still needs a closed window: for a file or for its login."""
         return bool(self._resting)
+
+    @property
+    def resting_page(self) -> BrowserPage | None:
+        """A page of a closed window that still knows the login."""
+        return next(iter(self._resting), None)
+
+    def release_login(self) -> None:
+        """No download will ask for the login any more."""
+        page, self._login_page = self._login_page, None
+        if page is not None:
+            self._let_go(page)
 
     def stop_files(self) -> None:
         """The program ends: nobody waits for the files any more."""
@@ -746,7 +760,9 @@ class BrowserWindow(QWidget):
         if self.isFullScreen():
             self._show_full_screen(False)
         save_place(self, self._manager.db, _GEOMETRY_KEY)
+        if self.needs_login():
+            self._login_page = self.page
         for page in list(self._watches):
-            self._shut_down(page)
+            self._shut_down(page, keep=page is self._login_page)
         super().closeEvent(event)
         self.closed.emit()

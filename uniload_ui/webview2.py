@@ -335,6 +335,14 @@ class _Transfer(QObject):
             self._timer.stop()
             self.ended.emit()
 
+    @staticmethod
+    def _command(command: Callable[[], None]) -> None:
+        """Tell the engine; it refuses a command that it is still carrying out."""
+        try:
+            command()
+        except Exception as exc:
+            logger.info("The browser is not ready for a command: %s", exc)
+
     def close(self) -> None:
         """The page is closing, and the engine stops with it."""
         self._is_over = True
@@ -352,17 +360,17 @@ class _Transfer(QObject):
             return BrowserFileState.DONE
         if state == _DOWNLOAD_RUNS:
             if file.wish is Wish.PAUSE:
-                operation.Pause()
+                self._command(operation.Pause)
             return BrowserFileState.RUNS
         reason = int(operation.InterruptReason)
         if reason == _PAUSED:
             if file.wish is Wish.GO_ON:
-                operation.Resume()
+                self._command(operation.Resume)
             return BrowserFileState.RUNS
         if reason in _CONNECTION_LOST and operation.CanResume:
             if file.wish is Wish.GO_ON and time.monotonic() >= self._resume_at:
                 self._resume_at = time.monotonic() + _RESUME_SEC
-                operation.Resume()
+                self._command(operation.Resume)
             return BrowserFileState.WAITS
         logger.error("The browser did not download a file: reason %d.", reason)
         file.is_disk_full = reason == _NO_SPACE
